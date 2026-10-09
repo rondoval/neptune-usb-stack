@@ -299,7 +299,8 @@ has allocated, placed (parent, port, speed) and reset, or in `psdEnumerateHardwa
    speed each allow one value; only full speed has a choice), and pushed to the backend. A normal
    root hub has no link: it starts as full speed, so its own value is taken;
 3. the full device descriptor, after which a normal root hub with `bcdUSB` 2.00 or above becomes
-   high speed (hub.usbclass marks full- and low-speed devices below it for split transactions); a
+   high speed (a root hub has no transaction translator: full- and low-speed devices on its own
+   ports need no split transactions, only those behind an external high-speed hub do); a
    full-speed controller's stays full speed, and the SuperSpeed root hub is flagged before
    enumeration. Then BOS facts (LPM, BESL, U1/U2 exit latencies, container id) when
    `bcdUSB` is above 2.00; the strings, the clone count and `pd_IDString`;

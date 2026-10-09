@@ -162,7 +162,9 @@ stateDiagram-v2
 
 - **Speed** is decided from the status after reset. High speed, once seen, is never downgraded by
   a later retry. A low/full-speed device behind a USB 2.0 hub is marked as needing split
-  transactions, so the library fills the TT fields when it builds pipes.
+  transactions, so the library fills the TT fields when it builds pipes. A root hub is the
+  exception: it has no transaction translator, because the controller talks full and low speed on
+  its own ports, so a device plugged straight into one is never marked.
 - **Address 0.** On a legacy HCD, a device being enumerated sits at USB address 0, so only one may
   do so at a time across all hubs. The class-wide lock is held for the whole of `nConfigurePort`
   (rule 3). On a context HCD the controller assigns addresses atomically and the lock is skipped.
