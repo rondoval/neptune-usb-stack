@@ -126,9 +126,9 @@ install(FILES ${CMAKE_SOURCE_DIR}/dist/Install
 # via configure_file and dropped in the drawer root next to Install. Mirrors
 # emu68-driver-stack's @DEBUG_BACKEND@ ReadMe.
 #
-# No variant needs an FPU: the stack itself has no floating point at all, and the only
-# code that does - the gamma table in the optional USBPencam/USBSonixcam - is soft-float
-# in the 68020 build and emulated by 68040.library/68060.library on an LC part.
+# No variant needs an FPU: every variant is soft-float (see build.sh). The only code that
+# would use an FPU is the optional USBPencam/USBSonixcam gamma table; soft-float computes
+# it without one.
 if(M68K_CPU STREQUAL "68020")
     set(CPU_DESCRIPTION
         "For the 68020 and 68030. No FPU required. This build also runs on a\n  68040 or 68060, but the matching archive is tuned for those.")
