@@ -82,6 +82,10 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   debug information left in, some relocation formats, and drives with 1024- or 2048-byte
   blocks. Such a partition used to get the filesystem from ROM instead, or none.
 * **A damaged RDB is no longer used:** its own checksum is checked now, like its other blocks'.
+* **USB network adapters** (asixeth, cdceth, davicometh, ethwrap, lan78xx, moschipeth,
+  pegasuseth, rndis) answer a TCP/IP stack's device query whatever the size of its query
+  block: stacks built with the older SANA-II headers ask with a smaller one, which could be
+  refused. Stacks asking with the current size now also learn the largest raw packet.
 
 # Release notes - Neptune 6.3
 
