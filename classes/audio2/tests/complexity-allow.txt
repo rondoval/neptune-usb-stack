@@ -1,0 +1,2 @@
+# Functions allowed a cyclomatic complexity up to 15 (the limit is 10), one per line:
+# <function name> <why splitting it would make it harder to read>

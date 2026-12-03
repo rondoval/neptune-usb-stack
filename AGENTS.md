@@ -27,8 +27,16 @@ AROS baseline: `AROS-BASELINE`, extraction tagged `aros-extract-base`.
 `BACKEND=pistorm|serial|off`, `DEBUG=<level>`, `CPU=68020|68040|68060` (non-default CPUs build in
 `build-020/`, `build-060/`). `scripts/docker-build.sh` owns the image tag; CI uses it too.
 
-After editing C, build and confirm **zero errors and zero warnings**. There is no test suite;
-correctness is verified on the real Amiga.
+After editing C, build and confirm **zero errors and zero warnings**. Correctness is verified on the
+real Amiga; the one exception is `usbaudio2` (`classes/audio2/`), whose host suite runs with
+`classes/audio2/tests/run.sh host` (add `--coverage` for the coverage gates). It builds the class's
+pure and ports files for the host with ASan and UBSan, checks the code gates (cyclomatic complexity
+at most 10, no duplicated code, kernel-doc on every function, includes only down the subsystem
+layers of its design §2, written from the class's root), runs the golden dumps on the host and,
+through the toolchain image and vamos, on m68k, and binds every fixture through the class's ports on
+a simulated device. Its documents are in `docs/usbaudio2/`: "design §n" in its comments is
+`design.md` there, "arch §n" `architecture.md`, "tests §n" `test-strategy.md`. CI runs it as `audio2-host-tests`. `run.sh hw --tier smoke` runs on the Amiga
+(the CM4 with the UMC204HD) from `RAM:uac2`, after the user agreed to the round.
 
 Build traps:
 - Common flags come from `cmake/toolchain.cmake` and the root `CMakeLists.txt`; per-target files

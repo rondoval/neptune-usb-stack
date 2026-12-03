@@ -1,0 +1,64 @@
+function
+  product external-clock ids 1234:5678 bcd 1.00 speed high
+  adc 2.00 protocol 20 category 08 interfaces 0 count 3 control 0 status 00 0
+  fault none, open clock first
+  request pause 0 ms
+  interface pause 0 ms
+  rate limits 0
+  control fixes 0
+  status remaps 0
+  model 1080 bytes
+dropped
+  none
+entities
+  9 clock source attributes 03 string 0
+  1 input terminal type 0101 clock 11 channels 2 (FL FR) names 0 string 0
+  2 feature unit sources 1 string 0
+  3 output terminal type 0301 sources 2 clock 11 string 0
+  4 input terminal type 0605 clock 11 channels 2 (FL FR) names 0 string 0
+  6 output terminal type 0101 sources 4 clock 11 string 0
+  10 clock source attributes 00 string 0
+  11 clock selector sources 9 10 string 0
+clocks
+  source 10 path 11:2 fixed current 48000 validity not read
+    rates 48000
+  terminal 1 domain 1
+  terminal 6 domain 1
+  table 356 bytes
+streams
+  interface 1 playback terminal 1 zero 0 active 0 valid 0
+    alternate 1: usable formats 00000001 bits 16 subslot 2 channels 2 (FL FR) names 0
+      data 01 sync adaptive usage data payload 200 every 1 x 125 us
+      lock 0 none flags 02 pitch 0 rates 0 to 0
+  interface 2 capture terminal 6 zero 0 active 0 valid 0
+    alternate 1: usable formats 00000001 bits 16 subslot 2 channels 2 (FL FR) names 0
+      data 82 sync async usage data payload 200 every 1 x 125 us
+      lock 0 none flags 02 pitch 0 rates 0 to 0
+controls
+  entity 9 frequency channel 0 rw owner class not read
+  entity 9 validity channel 0 r owner nobody not read
+  entity 2 mute channel 0 rw owner ahi value 0 default
+  entity 2 volume channel 0 rw owner ahi value 0 default range failed
+  entity 10 frequency channel 0 r owner nobody not read
+  entity 10 validity channel 0 r owner nobody not read
+  entity 11 clock selector channel 0 rw owner class not read
+port map
+  pair 0 playback 1 record 2 domain 1
+    mode 0adc0000 stereo bits 16 rates 48000
+    single output Speakers
+    output Speakers
+    input Channels 1-2
+    input Channel 1
+    input Channel 2
+    level output on entity 2 volume channel 0 mute entity 2 mute channel 0
+    level input on none mute none
+    level monitor on none mute none
+states
+  binding ready
+  requests 9 failed 4 retries 0 timeouts 0
+  set interface 0 retries 0
+  controls reads 3 writes 0 failed 3
+  stored values applied 0 skipped 0 failed 0
+  status none
+  lost 0 strings and replies
+open pairs

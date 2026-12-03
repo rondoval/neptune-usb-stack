@@ -14,7 +14,7 @@ Neptune.
 ## What you get
 
 - **Plug and play** - devices appear and disappear as you connect them.
-- **30 USB class drivers** - input, storage, networking, serial, printing, audio, MIDI and
+- **31 USB class drivers** - input, storage, networking, serial, printing, audio, MIDI and
   video ([list](#class-drivers)).
 - **USB 3.0 SuperSpeed** - SuperSpeed hubs, and UAS mass storage with several commands in
   flight.
@@ -149,7 +149,7 @@ Each is `DEVS:USBClasses/<name>.usbclass`.
 | **Serial & modem** | `cdcacm`, `serialpl2303` (PL2303), `serialcp210x` (CP210x) |
 | **Printer** | `printer` (provides `usbparallel.device`) |
 | **Networking (SANA-II)** | `cdceth`, `asixeth` (ASIX), `pegasus` (Pegasus), `dm9601eth` (Davicom DM9601), `moschipeth` (MosChip), `ethwrap`, `rndis`, `lan78xx` (Microchip LAN78xx) |
-| **MIDI & audio** | `simplemidi`, `camdusbmidi` (CAMD), `usbaudio` (USB audio → `ahi.device`) |
+| **MIDI & audio** | `simplemidi`, `camdusbmidi` (CAMD), `usbaudio2` (USB Audio 2.0 → `ahi.device`), `usbaudio` (USB Audio 1.0 → `ahi.device`) |
 | **Video** | `usbvideo` (UVC webcams: Motion-JPEG, uncompressed, H.264, H.265 (untested); provides `usbvideo.device`) |
 | **Other** | `bluetooth`, `stir4200` (IrDA), `palmpda`, `arosx` (Xbox gamepad) |
 
@@ -251,7 +251,9 @@ tagged `aros-extract-base`.
 
 In [`docs/`](docs/): the architecture documents - start with
 [neptune.library-architecture.md](docs/neptune.library-architecture.md), then one per major
-class (`hub`, `hubss`, `hid`, `massstorage`, `usbaudio`, `usbvideo`); the context interface
-Neptune speaks to `xhci.device`, [neptune-context-hcd-abi.md](docs/neptune-context-hcd-abi.md);
+class (`hub`, `hubss`, `hid`, `massstorage`, `usbaudio`, `usbvideo`), and for `usbaudio2` a
+folder, [docs/usbaudio2/](docs/usbaudio2/): its architecture, design, test strategy, the device
+behaviour it works with, and notes on the devices it was tested on; the context interface Neptune
+speaks to `xhci.device`, [neptune-context-hcd-abi.md](docs/neptune-context-hcd-abi.md);
 the [porting playbook](docs/porting-playbook.md); and the reference manuals `neptune.doc`,
 `neptune_class.doc` and `usbhardware.doc`.

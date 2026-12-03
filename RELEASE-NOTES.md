@@ -4,6 +4,34 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
 
 **Upgrading from 6.3:** run the installer.
 
+## USB Audio 2.0 devices
+
+* **New class, `usbaudio2.usbclass`:** audio interfaces, DACs and headsets built to USB Audio
+  2.0 appear as AHI modes named after the device, such as "UMC204HD 192k: HiFi stereo". They
+  play, record, or both at once, at the rates the device offers (tested up to 192 kHz), in 16
+  or 24 bits. USB Audio 1.0 devices stay with `usbaudio.usbclass`.
+* **AHI's controls reach the device:** output volume, input gain, monitor volume, and the choice
+  of input and output.
+* **Settings per device** (Settings in Neptune USB):
+  * Device: what the class made of the device: its channels, rates, clock, AHI modes and fixes.
+  * Playback: latency, the highest rate and the clock source.
+  * Controls: the device's other controls, such as trims, mutes and phantom power.
+  * Equalizer, for a device that has one: a slider per band.
+  * Status: the jacks, the device's clock, the streams and their counters.
+  * Fixes: the device's built-in fixes, on or off.
+* **Unplugging a device while a program plays** doesn't hang the program: it plays on into
+  silence until it stops, and a recording gets silence. Plugged back in, the device's modes return.
+* **To report a device,** working or not: open its Settings, press *Save report* on the Device
+  page, and send the file it saves.
+* **Needs** a host controller driver with real-time isochronous transfers, such as
+  `xhci.device` 6.5 or later from the Emu68 driver stack.
+* **Tested on one device,** a Behringer UMC204HD. Never run on a device:
+  * adaptive and synchronous devices;
+  * 5.1 and 7.1;
+  * record-only devices such as USB microphones;
+  * graphic equalizers and delay controls;
+  * the fixes for MOTU interfaces and for some TEAC devices and headsets.
+
 ## Emu68 SD cards in a USB card reader
 
 * An Emu68 SD card keeps its Amiga partitions inside *virtual drives*: partitions (MBR type
