@@ -86,6 +86,9 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   pegasuseth, rndis) answer a TCP/IP stack's device query whatever the size of its query
   block: stacks built with the older SANA-II headers ask with a smaller one, which could be
   refused. Stacks asking with the current size now also learn the largest raw packet.
+* **Unplugging a USB MIDI device or a Bluetooth dongle could stop all of USB** until a reboot,
+  Neptune USB included: when its last transfer had failed, `camdusbmidi.usbclass` or
+  `bluetooth.usbclass` kept resending it to the gone device and never let go of it.
 * **The firmware window of a USB device** (`dfu.usbclass`, opened by Settings in Neptune USB)
   no longer sends a request meant for devices in firmware-update mode to a device that did not
   answer its status request, and no longer offers Download and Upgrade for a device that is not

@@ -9,6 +9,8 @@
 
 #include "bluetooth.class.h"
 
+#define EVENT_RETRY_MS 20   /* pause before a failed event transfer is sent again */
+
 /* /// "Lib Stuff" */
 static const STRPTR libname = CLASS_NAME;
 
@@ -668,6 +670,8 @@ void nBTTask()
                     psdAbortPipe(ncp->ncp_EPACLOutPipe);
                 }
             }
+            BOOL eventretry = FALSE;
+
             while((pp = (struct PsdPipe *) GetMsg(ncp->ncp_TaskMsgPort)))
             {
                 KPRINTF(1, ("Pipe back %08lx\n", pp));
@@ -686,14 +690,11 @@ void nBTTask()
                         if(ioerr)
                         {
                             /* The partial event cannot be trusted; restart
-                               reception at an event boundary. Leaving the
-                               request unissued would stop all event delivery. */
+                               reception at an event boundary, after this
+                               loop. Leaving the request unissued would stop
+                               all event delivery. */
                             bem->bem_Msg.mn_Length = 0;
-                            /* Not at once: a pipe that fails every transfer
-                               would otherwise spin this task and flood the
-                               error log. */
-                            psdDelayMS(20);
-                            psdSendPipe(ncp->ncp_EPEventIntPipe, &bem->bem_Event, ncp->ncp_EPEventIntMaxPktSize);
+                            eventretry = TRUE;
                             continue;
                         }
                         bem->bem_Msg.mn_Length += len;
@@ -795,6 +796,18 @@ void nBTTask()
                     }
                     ncp->ncp_ReadPending = NULL;
                 }
+            }
+            if(eventretry && ncp->ncp_CurrEventMsg)
+            {
+                /* Once per wake-up, after the port is empty: a transfer resent
+                   inside the loop comes straight back when its device is gone
+                   (Neptune fails it at once), so the loop would never end and
+                   the task never see the CTRL-C its release waits on. Not at
+                   once either: a pipe that fails every transfer would spin
+                   this task and flood the error log. */
+                psdDelayMS(EVENT_RETRY_MS);
+                psdSendPipe(ncp->ncp_EPEventIntPipe, &ncp->ncp_CurrEventMsg->bem_Event,
+                            ncp->ncp_EPEventIntMaxPktSize);
             }
 
             while((ioreq = (struct IOBTHCIReq *) GetMsg(&ncp->ncp_Unit.unit_MsgPort)))
