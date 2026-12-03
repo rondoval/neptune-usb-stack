@@ -96,6 +96,9 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
 
 ## Bug fixes
 
+* **A device no class has taken is no longer put to sleep** when power saving is on. Some, such
+  as the Realtek RTL8761B Bluetooth dongle, then stopped answering until they were unplugged, so
+  a class loaded later could not take them.
 * **With Simple SCSI on, the commands it filters out** are refused the way a drive refuses a
   command it does not know, instead of with an error that tools took for a missing unit.
 

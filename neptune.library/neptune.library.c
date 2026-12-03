@@ -11080,12 +11080,39 @@ void pDeviceTask()
 }
 /* \\\ */
 
+/* /// "pIsBound()" */
+/* TRUE when a class has the device, or an interface of its current
+   configuration.  Called with the base lock held. */
+static BOOL pIsBound(struct PsdDevice *pd)
+{
+    struct PsdInterface *pif;
+
+    if(pd->pd_DevBinding) {
+        return TRUE;
+    }
+    pif = (struct PsdInterface *) pd->pd_CurrentConfig->pc_Interfaces.lh_Head;
+    while(pif->pif_Node.ln_Succ) {
+        if(pif->pif_IfBinding) {
+            return TRUE;
+        }
+        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
+    }
+    return FALSE;
+}
+/* \\\ */
+
 /* /// "pIdleSuspendSweep()" */
 /* One pass of the idle auto-suspend sweep, run once a second by the event
    handler task while power saving is on: suspend every configured non-hub
-   device that has no IO in flight (pd_IOBusyCount), has been idle for longer
-   than pgc_SuspendTimeout and whose bound classes all say they can take it
-   (pgc_ForceSuspend overrides that for a device that can remote-wake).
+   device that a class has bound, that has no IO in flight (pd_IOBusyCount),
+   has been idle for longer than pgc_SuspendTimeout and whose bound classes all
+   say they can take it (pgc_ForceSuspend overrides that for a device that can
+   remote-wake, but not the binding).
+
+   A device no class has taken stays awake: nobody uses it, and nobody would
+   serve its wake.  Some devices also do not come back from a suspend until
+   they are power-cycled (a Realtek RTL8761B Bluetooth controller among them),
+   and could then never be bound by a class loaded later.
 
    Hubs stay excluded, deliberately.  A suspended hub cannot see its own
    disconnection - EP1 is aborted and re-armed from exactly one place gated on
@@ -11125,6 +11152,9 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             }
             if(pd->pd_NotifyCfg.ntc_NoAutoSuspend) {
                 continue; /* the user pinned this one awake */
+            }
+            if(!pIsBound(pd)) {
+                continue; /* no class has taken it: see above */
             }
             if(pd->pd_IOBusyCount) {
                 continue;
