@@ -86,6 +86,12 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   pegasuseth, rndis) answer a TCP/IP stack's device query whatever the size of its query
   block: stacks built with the older SANA-II headers ask with a smaller one, which could be
   refused. Stacks asking with the current size now also learn the largest raw packet.
+* **The firmware window of a USB device** (`dfu.usbclass`, opened by Settings in Neptune USB)
+  no longer sends a request meant for devices in firmware-update mode to a device that did not
+  answer its status request, and no longer offers Download and Upgrade for a device that is not
+  in that mode. The window now says the device did not answer.
+* **The USB-in-ROM script refuses modules Emu68 already carries**, such as `gic400.library`:
+  Emu68 starts its own copy, and a second one in the Kickstart only got in the way.
 
 # Release notes - Neptune 6.3
 
