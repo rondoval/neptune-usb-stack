@@ -314,7 +314,7 @@ swap on either side), the knobs at the marks in the suite's README. A loopback r
 in. The rig's `DUPLEX` plays the signals (`SIGNAL=PAIR`: the tone
 on the left, 5/4 of it on the right; `CLICK`: a click a second from the first mixed frame;
 `LEVELS`: AHI's output volume stepped). The recordings are analysed on the host
-(`tests/harness/signal.py`):
+(`tests/harness/loopback.py`):
 - **the fixture:** the first test checks input 1's peak, clear of the noise and of clipping;
 - **rate:** a tone's frequency, from its zero crossings with hysteresis, is right within 0.01 %,
   so a wrong rate between the two directions or a converter taking the wrong frames shows. Both

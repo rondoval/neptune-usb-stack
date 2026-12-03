@@ -11,7 +11,7 @@ import pytest
 from harness.amiga import RAM
 from harness.dump import Dump
 from hw.test_record import recorded_in_time
-from harness.signal import (CLIPPED, DISTORTION_DB, PARABOLA_THIRD_DB, SIGNAL_LEAST, channels, click_trips,
+from harness.loopback import (CLIPPED, DISTORTION_DB, PARABOLA_THIRD_DB, SIGNAL_LEAST, channels, click_trips,
                             frequency, glitches, harmonic_db, level_db, peak, rms, settled)
 
 SIXTEEN_BIT, HIFI = '0x0adc0000', '0x0adc0001'

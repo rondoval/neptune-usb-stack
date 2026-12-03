@@ -5,7 +5,7 @@
  * What PLAY and DUPLEX play, as 16-bit mono sounds of one second that AHI
  * loops: a tone, a click, and DUPLEX's signals made of them. The loopback
  * tier records them back and judges them on the host (tests/harness/
- * signal.py, tests/hw/test_loopback.py), which knows their shapes: the
+ * loopback.py, tests/hw/test_loopback.py), which knows their shapes: the
  * tone's parabolic half periods, the click on each second's first frame,
  * the level steps. PAIR's partner the rig reports ("partner").
  */
