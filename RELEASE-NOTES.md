@@ -42,8 +42,9 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   `USBAddClasses`, then save in Neptune USB. A fresh installation loads it by itself.
 * **`bluetooth.usbclass` is gone.** It claimed the same dongles and had no stack behind it;
   the installer removes it.
-* The class is built only when Harald's developer files are at hand
-  (`NEPTUNE_HARALD_SDK`, see `scripts/docker-build.sh`).
+* **Forcing a class on a device in Neptune USB works for a class that takes one of the device's
+  interfaces,** as `bthci.usbclass` does: the device's interfaces are offered to that class. The
+  forced binding used to fail, and no other class was asked either.
 
 ## Emu68 SD cards in a USB card reader
 

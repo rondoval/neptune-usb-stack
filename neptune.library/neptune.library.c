@@ -8014,6 +8014,8 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
     BOOL mainif;
     STRPTR owner;
     UBYTE ownerbuf[64];   /* forced class name, a copy (pCopyForcedBinding) */
+    UBYTE devownerbuf[64]; /* the class forced on the device, when it took no device binding */
+    STRPTR devowner = NULL;
 
     KPRINTF(5, ("psdClassScan()\n"));
 
@@ -8053,16 +8055,21 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
                         pd->pd_ClsBinding = puc;
                         puc->puc_UseCnt++;
                         psdSendEvent(EHMB_ADDBINDING, pd, NULL);
-                    } else {
-                        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                       "Forced device binding of %s to %s failed.", pd->pd_ProductStr, owner);
                     }
                     break;
                 }
                 puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
             }
-            /* no more scanning required, abort here */
-            break;
+            if(pd->pd_DevBinding) {
+                /* no more scanning required, abort here */
+                break;
+            }
+            /* The forced class took no device binding: it may be one that binds
+               interfaces. The scan below offers the device's interfaces to that
+               class alone; the failure is reported only when that binds nothing. */
+            strncpy((char *) devownerbuf, (const char *) owner, sizeof(devownerbuf) - 1);
+            devownerbuf[sizeof(devownerbuf) - 1] = 0;
+            devowner = devownerbuf;
         }
 
         /* Second attempt */
@@ -8105,6 +8112,14 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
                                             puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
                                             continue;
                                         }
+                                    } else if(devowner) {
+                                        /* a class forced on the device: only it is asked, and
+                                           it chooses which of the interfaces are its own */
+                                        if(strcmp((const char *) devowner, puc->puc_ClassName)) {
+                                            puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
+                                            continue;
+                                        }
+                                        binding = (APTR) usbDoMethod(UCM_AttemptInterfaceBinding, pif);
                                     } else {
                                         binding = (APTR) usbDoMethod(UCM_AttemptInterfaceBinding, pif);
                                     }
