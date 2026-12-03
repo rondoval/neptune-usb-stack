@@ -365,6 +365,11 @@
 (foreach "DEVS/USBClasses" "#?.usbclass"
     (P_delv6 (tackon "DEVS:USBClasses" (P_oldclass @each-name))))
 
+; bluetooth.usbclass is gone: bthci.usbclass serves the same dongles, as the transport of the
+; Harald stack, and the two must not both claim one.
+(P_delv6 "DEVS:USBClasses/bluetooth.usbclass")
+(P_delv6 "DEVS:USBClasses/bluetooth.class")
+
 ;==========================================================================
 ; Auto-start
 ;==========================================================================

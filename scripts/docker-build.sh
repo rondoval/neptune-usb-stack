@@ -30,6 +30,9 @@
 #   NEPTUNE_BUILD_DIR       CMake build directory, relative to the workspace (default: build)
 #   NEPTUNE_INSTALL_DIR     Install prefix (--target install), relative to the workspace
 #                            (default: install)
+#   NEPTUNE_HARALD_SDK      Harald's installed SDK include dir (devices/hcitransport.h, which
+#                            bthci.class is built against); default ../harald/install/SDK/include
+#                            beside this checkout.  Absent: bthci.class is left out.
 #   NEPTUNE_SKIP_MUI38_CHECK
 #                            Set to 1 to skip the MUI 3.8 subset check
 #                            (scripts/check-mui38.py), which keeps the GUI fleet runnable
@@ -45,6 +48,13 @@ if ! command -v docker >/dev/null 2>&1; then
 	exit 1
 fi
 
+# Harald's SDK headers are another project's installed files: mounted read-only when they are there.
+HARALD_SDK=${NEPTUNE_HARALD_SDK:-"${ROOT}/../harald/install/SDK/include"}
+HARALD_MOUNT=()
+if [ -f "${HARALD_SDK}/devices/hcitransport.h" ]; then
+	HARALD_MOUNT=(-v "$(cd -- "${HARALD_SDK}" && pwd):/harald-sdk:ro")
+fi
+
 # Must contain no single quote.  `sh -ec` runs it, so the first failing step aborts the build;
 # "$@" is whatever the caller passed us, forwarded to `cmake --build`.
 BUILD_RECIPE='
@@ -56,6 +66,7 @@ cmake -S . -B "$BD" \
 	-DCMAKE_INSTALL_PREFIX="$ID" \
 	-DMUI_INCLUDE_DIR="$MUI_INCLUDE_DIR" \
 	-DSANA2_INCLUDE_DIR="$SANA2_INCLUDE_DIR" \
+	-DHARALD_INCLUDE_DIR=/harald-sdk \
 	${NEPTUNE_CONFIGURE_ARGS:-}
 
 cmake --build "$BD" -j"$(nproc)" "$@"
@@ -74,6 +85,7 @@ cmake --build "$BD" -j"$(nproc)" "$@"
 # The trailing `sh` is $0 for the recipe, so "$@" inside it starts at our first argument.
 docker run --rm \
 	-v "${ROOT}:/work" \
+	"${HARALD_MOUNT[@]}" \
 	-w /work \
 	-u "$(id -u):$(id -g)" \
 	-e HOME=/tmp \

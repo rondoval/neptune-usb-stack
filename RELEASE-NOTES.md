@@ -32,6 +32,19 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   * graphic equalizers and delay controls;
   * the fixes for MOTU interfaces and for some TEAC devices and headsets.
 
+## Wireless adapters for Harald
+
+* **New class, `bthci.usbclass`:** a USB Bluetooth dongle becomes a unit of `bthci.device`,
+  the transport that the Harald stack uses. The class only carries packets between the dongle
+  and the stack; pairing, keyboards, mice and sound are Harald's, which is installed
+  separately.
+* **If your saved settings list the classes to load,** add the new one once: run
+  `USBAddClasses`, then save in Neptune USB. A fresh installation loads it by itself.
+* **`bluetooth.usbclass` is gone.** It claimed the same dongles and had no stack behind it;
+  the installer removes it.
+* The class is built only when Harald's developer files are at hand
+  (`NEPTUNE_HARALD_SDK`, see `scripts/docker-build.sh`).
+
 ## Emu68 SD cards in a USB card reader
 
 * An Emu68 SD card keeps its Amiga partitions inside *virtual drives*: partitions (MBR type
@@ -86,9 +99,9 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   pegasuseth, rndis) answer a TCP/IP stack's device query whatever the size of its query
   block: stacks built with the older SANA-II headers ask with a smaller one, which could be
   refused. Stacks asking with the current size now also learn the largest raw packet.
-* **Unplugging a USB MIDI device or a Bluetooth dongle could stop all of USB** until a reboot,
-  Neptune USB included: when its last transfer had failed, `camdusbmidi.usbclass` or
-  `bluetooth.usbclass` kept resending it to the gone device and never let go of it.
+* **Unplugging a USB MIDI device could stop all of USB** until a reboot, Neptune USB included:
+  when its last transfer had failed, `camdusbmidi.usbclass` kept resending it to the gone device
+  and never let go of it.
 * **The firmware window of a USB device** (`dfu.usbclass`, opened by Settings in Neptune USB)
   no longer sends a request meant for devices in firmware-update mode to a device that did not
   answer its status request, and no longer offers Download and Upgrade for a device that is not

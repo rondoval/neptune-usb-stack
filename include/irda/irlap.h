@@ -79,4 +79,4 @@
 # pragma pack()
 #endif
 
-#endif /* BLUETOOTH_HCI_H */
+#endif /* IRDA_IRLAP_H */
