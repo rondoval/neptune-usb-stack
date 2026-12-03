@@ -72,7 +72,7 @@ The folders are listed lowest first; a file uses its own folder and the folders 
 
 | Folder | Block (arch §4) | Host | Uses |
 |---|---|---|---|
-| `common/` | the generic blocks: descriptor walker (§4.2), step runner, paced EP0 policy (§5.1), status listener, RT-ISO wrapper, binding-task lifecycle; small generic helpers (bit sets, branch hints, counts, alignment and the barrier between contexts, time units, string buffer, a task's timer) | pure: `cls_desc`, `cls_steps`, `cls_strbuf` and the header-only helpers; ports: `cls_ep0`; Amiga: `cls_ep0_psd`, `cls_iso`, `cls_status_psd`, `cls_task`, `cls_timer` | - |
+| `common/` (in `neptune_class/`) | the generic blocks: descriptor walker (§4.2), step runner, paced EP0 policy (§5.1), status listener, RT-ISO wrapper, binding-task lifecycle; small generic helpers (bit sets, branch hints, counts, alignment and the barrier between contexts, time units, string buffer, a task's timer) | pure: `cls_desc`, `cls_steps`, `cls_strbuf` and the header-only helpers; ports: `cls_ep0`; Amiga: `cls_ep0_psd`, `cls_iso`, `cls_status_psd`, `cls_task`, `cls_timer` | - |
 | `model/` | function model (§3), with the wire layouts, the descriptor set (§4.1), the names for numbers (`uac_types.h`), the results (`UACERR_*`), the control-kind table, the bounded graph walk and the names of terminals, units and channels (§14.7) | pure | `common/` |
 | `ports/` | ports (§17.1): their tables (`uac_port.h`) and the Amiga adapters of the system, AHI and isochronous ports (`uac_amiga`); the other adapters sit in `common/` and `front/` | `uac_port.h` pure; `uac_amiga` Amiga | `common/`, `model/` |
 | `quirks/` | quirk table (§13) | pure | `common/`, `model/` |
@@ -97,8 +97,9 @@ The folders are listed lowest first; a file uses its own folder and the folders 
   includes `usbaudio2.h`. The host suite's include gate checks all three (tests §11). The AHI front
   end calls the glue back through `uacGlueCommand()` and `uacGlueAttr()`, which `ahi/uac_ahi.h`
   declares and the glue defines, so it never sees a unit.
-- **`common/` holds the generic blocks:** they mention no audio type, and move beside
-  `classes/common.h` after the 2.0 bring-up as a folder move (arch §12 decision 5).
+- **`common/` holds the generic blocks:** they mention no audio type, and are the class
+  framework's, in `neptune_class/common/` (arch §12 decision 5). Their includes are written
+  `"common/cls_*.h"`; the class names the ones it compiles with `BLOCKS` in its CMakeLists.
 - **Prefixes:** `uac` for the audio files' functions and `Uac` for their types; `cls` and `Cls` for
   the generic blocks. File names keep their prefixes, so they stay unique across folders.
 - **Names for numbers** (`model/uac_types.h`): a field, parameter or local that holds one of the

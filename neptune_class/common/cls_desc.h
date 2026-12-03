@@ -5,7 +5,7 @@
  *              class blocks: descriptor walker
  *----------------------------------------------------------------------------
  * Steps through a configuration's descriptors as received. Generic: no
- * class type appears here (design §2: it moves beside classes/common.h).
+ * class type appears here.
  */
 
 #include <exec/types.h>

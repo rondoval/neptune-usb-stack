@@ -5,7 +5,7 @@
  * Opened from Neptune USB (design §14): the class window (UCM_OpenCfgWindow)
  * holds the defaults, the device window (UCM_OpenBindingCfgWindow) one
  * device's settings and controls. Each is a task of its own, with its MUI
- * base reached through tc_UserData (classes/mui_base.h).
+ * base reached through tc_UserData (neptune_class/mui_base.h).
  *
  * The device window is a client of its binding task: it reads the device
  * through the task's commands and holds no pointer into the model, so a

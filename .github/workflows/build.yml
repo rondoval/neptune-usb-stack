@@ -85,3 +85,30 @@ jobs:
             audio2-host-tests.xml
             classes/audio2/tests/.build/fuzz-*/crash-*
           if-no-files-found: warn
+
+  # bthci's host suite (classes/bthci/tests/README.md): unit, property, the m68k leg under vamos, the code
+  # gates and the coverage gates. The hardware side is Harald's rig.
+  bthci-host-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Tools (amitools for vamos, the toolchain image for the m68k leg)
+        run: |
+          pip install amitools
+          docker pull ghcr.io/rondoval/amiga-build-container:gcc-v16.2
+
+      - name: Host tiers with coverage
+        env:
+          CI: "1"
+        run: classes/bthci/tests/run.sh host --coverage --junitxml="$PWD/bthci-host-tests.xml"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bthci-host-tests
+          path: bthci-host-tests.xml
+          if-no-files-found: warn

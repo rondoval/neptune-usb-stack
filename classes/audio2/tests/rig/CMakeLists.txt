@@ -9,6 +9,7 @@ target_compile_options(USBAudio2Test PRIVATE
     -DNEPTUNE_BASE_NAME=ps)
 target_include_directories(USBAudio2Test PRIVATE
     ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/neptune_class    # the class framework: the blocks usbaudio2.h includes
     ${CMAKE_CURRENT_SOURCE_DIR}/../..)   # the class's folder: usbaudio2.h and its includes
 target_link_libraries(USBAudio2Test PRIVATE neptune_headers neptune_class_headers)
 nep_debug_finalize(USBAudio2Test)

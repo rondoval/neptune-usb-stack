@@ -2,13 +2,12 @@
 # function (protocol 0x20); usbaudio.class keeps ADC 1.0. The sources sit in one folder per subsystem, lowest
 # first, and their includes are written from this folder ("model/uac_model.h"); the glue is usbaudio2.class.c
 # and glue/.
-# tests/ is the test suite (tests/run.sh): only its rig, tests/rig, is built here. PRI -120, as usbaudio.class:
-# never in ROM.
+# The generic blocks it builds on are the class framework's (neptune_class/common/, design §2). tests/ is the
+# test suite (tests/run.sh): only its rig, tests/rig, is built here. PRI -120, as usbaudio.class: never in ROM.
 add_neptune_class(usbaudio2 BASETYPE NepAudio2Base PRI -120 GUI
     INCLUDE usbaudio2.h
+    BLOCKS desc steps strbuf ep0 ep0_psd task status_psd iso timer
     SOURCES
-        common/cls_desc.c common/cls_steps.c common/cls_strbuf.c common/cls_ep0.c
-        common/cls_ep0_psd.c common/cls_task.c common/cls_status_psd.c common/cls_iso.c common/cls_timer.c
         model/uac_set.c model/uac_model.c model/uac_kinds.c model/uac_graph.c model/uac_names.c
         ports/uac_amiga.c
         quirks/uac_quirks.c

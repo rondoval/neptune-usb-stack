@@ -75,9 +75,11 @@ function(generate_sfd_headers basename out_gen_dir)
 endfunction()
 
 # Shared helper: define a USB class driver - a freestanding .class library built from the
-# shared classes/class_main.c skeleton + <name>.class.c. Call from the class's dir:
+# shared neptune_class/class_main.c skeleton + <name>.class.c, and the shared class blocks it
+# names (neptune_class/common/cls_<block>.c). Call from the class's dir:
 #
 #   add_neptune_class(bootmouse BASETYPE NepHidBase GUI DEFINES HAS_LIBOPEN)
+#   add_neptune_class(bthci BASETYPE NepHciBase SOURCES dev.c BLOCKS task)
 #
 # The class version is the distribution version (NEPTUNE_VERSION/REVISION, global) -
 # the fleet ships in lockstep, so there is nothing to state per class.
@@ -95,12 +97,13 @@ endfunction()
 #           AMIGALIB  links -lamiga without MUI (a non-GUI class that still uses amiga.lib stubs)
 # One-val:  BASETYPE (required); INCLUDE (default "<name>.h"); PRI (default NEP_CLASS_PRI)
 # Multi:    SOURCES   extra .c beyond <name>.class.c + the skeleton
+#           BLOCKS    shared class blocks to compile in, by name: task -> neptune_class/common/cls_task.c
 #           DEFINES   extra -D (HAS_LIBOPEN, HAS_LIBCLOSE, DISKLABELS, ...)
 #           DEPS      extra link targets (e.g. sana2_headers for the ethernet family)
 set(NEP_CLASS_PRI -45)
 
 function(add_neptune_class name)
-    cmake_parse_arguments(PC "GUI;AMIGALIB" "BASETYPE;PRI;INCLUDE" "SOURCES;DEFINES;DEPS" ${ARGN})
+    cmake_parse_arguments(PC "GUI;AMIGALIB" "BASETYPE;PRI;INCLUDE" "SOURCES;BLOCKS;DEFINES;DEPS" ${ARGN})
     if(NOT PC_INCLUDE)
         set(PC_INCLUDE "${name}.h")
     endif()
@@ -113,9 +116,14 @@ function(add_neptune_class name)
     # installs the whole fleet without a hand-maintained roster. See cmake/Packaging.cmake.
     set_property(GLOBAL APPEND PROPERTY NEPTUNE_CLASS_TARGETS ${tgt})
 
+    set(_blocks "")
+    foreach(_block IN LISTS PC_BLOCKS)
+        list(APPEND _blocks ${CMAKE_SOURCE_DIR}/neptune_class/common/cls_${_block}.c)
+    endforeach()
+
     add_executable(${tgt}
-        ${name}.class.c ${PC_SOURCES}
-        ${CMAKE_SOURCE_DIR}/classes/class_main.c
+        ${name}.class.c ${PC_SOURCES} ${_blocks}
+        ${CMAKE_SOURCE_DIR}/neptune_class/class_main.c
         )
     add_dependencies(${tgt} neptune_sfd_headers)
 
@@ -135,7 +143,8 @@ function(add_neptune_class name)
 
     target_include_directories(${tgt} PRIVATE
         ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/classes            # shared common.h / debug.h
+        ${CMAKE_SOURCE_DIR}/neptune_class      # the class framework: common.h, mui_base.h, common/cls_*.h
+        ${CMAKE_SOURCE_DIR}/classes            # the family headers: sana2_query.h, usbmidi.h
         ${CMAKE_CURRENT_SOURCE_DIR})
 
     set(_amiga "")
@@ -192,7 +201,8 @@ include(cmake/NeptuneModuleLayout.cmake)
 # Link-time optimization, opted in per target.
 include(cmake/NeptuneLto.cmake)
 
-# --- Components (neptune_class first: neptune.library + the classes consume its headers) ---
+# --- Components (neptune_class first: neptune.library + the classes consume its headers; the classes
+# also build on its skeleton and blocks, through add_neptune_class()) ---
 add_subdirectory(neptune_class)
 add_subdirectory(neptune.library)
 add_subdirectory(romstartup)

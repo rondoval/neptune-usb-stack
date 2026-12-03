@@ -235,8 +235,9 @@ flowchart BT
 - the length-checked descriptor walker;
 - the step runner of rule 8.
 
-Each sits in its own files behind its own header, with no audio types in either, so it can move to
-the classes' shared code, beside `classes/common.h`, as a file move.
+Each sits in its own files behind its own header, with no audio types in either. They are the
+classes' shared code, in `neptune_class/common/`: a class compiles a block in by naming it in
+`add_neptune_class(... BLOCKS ...)`.
 
 ---
 
@@ -731,8 +732,8 @@ The decisions the design rests on:
    one is asked (§10.1).
 3. **3.0 configuration preference:** built in the 3.0 stage, not before (§9 item 1).
 4. **Diagnostics view:** in the 2.0 stage (§7.7).
-5. **Shared helpers:** the generic blocks stay apart from the audio code, so they can move to
-   Neptune's shared code (§4).
+5. **Shared helpers:** the generic blocks stay apart from the audio code, as Neptune's shared class
+   code in `neptune_class/common/` (§4).
 6. **AHI's 7.1 order:** FL, FR, RL, RR, SL, SR, C, LFE. A 5.1 device folds the missing pair into
    the one it has (§6.3).
 7. **Rates:** the device's rates up to 384 kHz. AHI's device-interface recording above 128 kHz is

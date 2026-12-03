@@ -69,6 +69,12 @@ Third-party code
     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
+  include/devices/hcitransport.h - the HCI transport interface of the Harald
+  Bluetooth stack, under the Mozilla Public License 2.0
+  (https://mozilla.org/MPL/2.0/), as its first line says. Its inline helpers
+  are compiled into bthci.usbclass; the file's source is this one, in this
+  repository.
+
   tools/mkv - a git submodule (https://github.com/rondoval/mkv-writer), linked
   into USBVideo: Copyright (c) 2026, rondoval, under the 3-clause BSD licence;
   see its LICENSE. Its EBML writing comes from libvpx v1.3.0, whose notice

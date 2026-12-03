@@ -21,7 +21,7 @@
  *
  * Each page keeps its state in a struct of its own in struct UacGui. Every
  * MUI call goes through the window task's own bases, found through
- * tc_UserData (classes/mui_base.h).
+ * tc_UserData (neptune_class/mui_base.h).
  */
 
 #include "common.h"

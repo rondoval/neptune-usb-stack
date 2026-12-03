@@ -76,7 +76,7 @@ int libOpen(struct NepHidBase * nh)
 
 int libClose(struct NepHidBase * nh)
 {
-    /* 0, not 1: our own LibClose() in classes/class_main.c decrements
+    /* 0, not 1: our own LibClose() in neptune_class/class_main.c decrements
        lib_OpenCnt before calling this hook, so 0 means "that was the last
        close" */
     if(nh->nh_Library.lib_OpenCnt == 0)

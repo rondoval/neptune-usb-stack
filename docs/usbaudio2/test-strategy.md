@@ -64,7 +64,9 @@ classes/audio2/tests/
   rig/                   the hardware suite's rig, USBAudio2Test (§9), built with the class
   harness/               Python: build, uacset, scenarios, bus runs, amiga (a Device over
                          amimcp), serial (the debug log), results (the rig's grammar),
-                         baselines, signal analysis, trace, report
+                         baselines, signal analysis, trace, report; on the class suites' shared
+                         harness, neptune_class/clstest (host build, NDK headers, code gates,
+                         coverage, the m68k leg), which harness/__init__.py puts on the path
   fixtures/              <name>.uacset and its golden <name>.dump; provenance in each file's
                          first comment line
   behaviour-facts.txt    the device facts the 2.0 class applies, one per line (§11)
@@ -84,8 +86,9 @@ classes/audio2/tests/
 
 ## 4. Host build and tools
 
-- **The host library:** `harness/build.py` compiles every pure and ports file of design §2, with
-  `host/*.c`, into `libuac_host.so`. Flags: `-std=gnu23 -O1 -g -fno-omit-frame-pointer
+- **The host library:** `harness/build.py` compiles every pure and ports file of design §2, the
+  host blocks of the class framework it compiles in (`neptune_class/common/`), with `host/*.c`,
+  into `libuac_host.so`, through the shared harness (`neptune_class/clstest/hostbuild.py`). Flags: `-std=gnu23 -O1 -g -fno-omit-frame-pointer
   -fsanitize=address,undefined -Wall -Wextra -Werror`. A second build adds `--coverage` (§11). A
   build is redone when a source changes.
 - **The AmigaOS types** come from the NDK 3.2's own headers, as system headers after the class's and

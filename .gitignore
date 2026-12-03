@@ -6,3 +6,6 @@ install-*/
 *.sym
 
 .vscode/
+# Python: the test suites' bytecode
+__pycache__/
+*.pyc

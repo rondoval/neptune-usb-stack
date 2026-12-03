@@ -21,19 +21,8 @@ from harness import build  # noqa: E402
 
 def pytest_configure(config):
     """Run pytest again with the ASan runtime preloaded, unless it already is."""
-    if os.environ.get('UAC_ASAN_PRELOADED'):
-        return
-    # the new process inherits the file descriptors: give back the terminal first
-    capture = config.pluginmanager.getplugin('capturemanager')
-    if capture:
-        capture.stop_global_capturing()
-    env = dict(os.environ)
-    env['LD_PRELOAD'] = build.asan_runtime()
-    env['UAC_ASAN_PRELOADED'] = '1'
-    # Python itself leaks by design; the library's leaks are checked by its own tests
-    env.setdefault('ASAN_OPTIONS', 'detect_leaks=0:abort_on_error=1')
-    env.setdefault('UBSAN_OPTIONS', 'print_stacktrace=1:halt_on_error=1')
-    os.execve(sys.executable, [sys.executable, '-m', 'pytest', *sys.argv[1:]], env)
+    from clstest import hostbuild
+    hostbuild.preload_asan(config, 'UAC_ASAN_PRELOADED')
 
 
 def pytest_addoption(parser):
@@ -102,16 +91,9 @@ def pytest_sessionfinish(session, exitstatus):
     from harness import coverage
     if 'host' in _session:
         _session['host'].lib.uac_host_coverage_flush()
+    from clstest import coverage as shared
     files = coverage.report()
-    reporter = session.config.pluginmanager.get_plugin('terminalreporter')
-    reporter.write_sep('-', 'coverage (lines %, branches %)')
-    for name, (lines, branches) in sorted(files.items()):
-        reporter.write_line(f'{name:24} {lines:6.1f} {branches:6.1f}')
-    failed = coverage.findings(files)
-    for finding in failed:
-        reporter.write_line('below the gate: ' + finding)
-    if failed and session.exitstatus == 0:
-        session.exitstatus = 1
+    shared.session_report(session, files, coverage.findings(files))
 
 
 @pytest.fixture(scope='session')

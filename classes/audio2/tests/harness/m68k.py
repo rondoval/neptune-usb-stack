@@ -1,50 +1,30 @@
 """The m68k leg (test-strategy §4): the dump and playback entry points built by the Neptune toolchain container
-as a libnix program, run under vamos."""
+as a libnix program, run under vamos (the class suites' shared leg, neptune_class/clstest/m68k.py)."""
 import pathlib
-import shutil
-import subprocess
+
+from clstest import framework
+from clstest import m68k as shared
 
 from harness import build
 
-IMAGE = build.IMAGE
 PROGRAM = build.OUT / 'dump68k'
 HOST_FILES = ['uacset.c', 'api.c', 'api_pure.c', 'simdev.c', 'hostports.c', 'simbus.c']
 PLAY_CASES = build.OUT / 'play68k.txt'
 MAIN = build.TESTS / 'm68k' / 'main68k.c'
 STACK_KIB = 64      # the host API keeps a binding, its 22 KB descriptor store included, on the stack
-FLAGS = ['-std=gnu23', '-O2', '-m68020', '-mcrt=nix20', '-Wall', '-Wextra', '-Werror', '-DUAC_M68K_LEG']
 
 
 def available():
     """Why the leg can't run here, or None when it can."""
-    if not shutil.which('docker'):
-        return 'docker is not installed'
-    if not shutil.which('vamos'):
-        return 'vamos is not installed'
-    images = subprocess.run(['docker', 'images', '-q', IMAGE], capture_output=True, text=True)
-    return None if images.stdout.strip() else f'the image {IMAGE} is not pulled'
+    return shared.available()
 
 
 def program():
     """Build dump68k in the container if a source changed, and return its path."""
     sources = build.class_sources() + [build.HOST / name for name in HOST_FILES] + [MAIN]
     inputs = sources + build.headers() + [pathlib.Path(__file__)]
-    if PROGRAM.exists() and all(p.stat().st_mtime <= PROGRAM.stat().st_mtime for p in inputs):
-        return PROGRAM
-    build.OUT.mkdir(exist_ok=True)
-    root = build.NEPTUNE
-
-    def inside(path):
-        return '/work/' + str(pathlib.Path(path).relative_to(root))
-
-    command = ['docker', 'run', '--rm', '-v', f'{root}:/work', '-w', '/work', '-u', f'{_uid()}:{_gid()}',
-               '-e', 'HOME=/tmp', IMAGE, 'm68k-amigaos-gcc', *FLAGS, f'-I{inside(root / "include")}',
-               f'-I{inside(build.CLASS)}', f'-I{inside(build.HOST)}', '-o', inside(PROGRAM),
-               *[inside(s) for s in sources]]
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode:
-        raise RuntimeError('m68k build failed:\n' + result.stdout + result.stderr)
-    return PROGRAM
+    includes = [framework.INCLUDE, framework.FRAMEWORK, build.CLASS, build.HOST]
+    return shared.build(PROGRAM, sources, includes, ['-DUAC_M68K_LEG'], inputs)
 
 
 def dumps(fixtures, summary=False):
@@ -52,13 +32,9 @@ def dumps(fixtures, summary=False):
     vamos maps the current drawer, not absolute host paths, so it runs in the tests drawer with relative names."""
     tests = build.TESTS
     names = [str(pathlib.Path(f).resolve().relative_to(tests)) for f in fixtures]
-    result = subprocess.run(['vamos', '-q', '-C', '68020', '-s', str(STACK_KIB), str(program().relative_to(tests)),
-                             *(['SUMMARY'] if summary else []), *names],
-                            capture_output=True, text=True, timeout=600, cwd=tests)
-    if result.returncode:
-        raise RuntimeError('dump68k failed:\n' + result.stdout + result.stderr)
+    output = shared.run(program(), [*(['SUMMARY'] if summary else []), *names], tests, STACK_KIB)
     found = {}
-    for chunk in result.stdout.split('=== ')[1:]:
+    for chunk in output.split('=== ')[1:]:
         name, _, text = chunk.partition('\n')
         found[pathlib.Path(name).name] = text
     return found
@@ -74,22 +50,8 @@ def plays(cases):
         data = struct.pack(f'>{len(frames) * slots}{code}', *[v for f in frames for v in f])
         flat = bytes(v for pair in route for v in pair)
         lines.append(f'{bits} {subslot} {int(gain is not None)} {gain or 0:x} {slots} {flat.hex()} {data.hex()}')
-    program()
+    PLAY_CASES.parent.mkdir(exist_ok=True)
     PLAY_CASES.write_text('\n'.join(lines) + '\n')
     tests = build.TESTS
-    result = subprocess.run(['vamos', '-q', '-C', '68020', '-s', str(STACK_KIB), str(PROGRAM.relative_to(tests)),
-                             'PLAY', str(PLAY_CASES.relative_to(tests))],
-                            capture_output=True, text=True, timeout=600, cwd=tests)
-    if result.returncode:
-        raise RuntimeError('dump68k PLAY failed:\n' + result.stdout + result.stderr)
-    return [None if line == 'none' else bytes.fromhex(line) for line in result.stdout.splitlines()]
-
-
-def _uid():
-    import os
-    return os.getuid()
-
-
-def _gid():
-    import os
-    return os.getgid()
+    output = shared.run(program(), ['PLAY', str(PLAY_CASES.relative_to(tests))], tests, STACK_KIB)
+    return [None if line == 'none' else bytes.fromhex(line) for line in output.splitlines()]
