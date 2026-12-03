@@ -905,11 +905,14 @@ control/bulk/interrupt/UAS, the controller pulls/pushes for clock-driven iso.
   and a stall or transaction error while a stream is being primed.)
 * **Endpoint halt on the device side** is cleared by the library, never by the HCD or the
   classes: a stalled bulk or interrupt completion is marked when it is delivered
-  (`pCompletePipe`) and the library's event task sends `CLEAR_FEATURE(ENDPOINT_HALT)`
-  (`pStallRecoverySweep`), unless a class clears it first through `psdClearEndpointHalt()` or a raw
-  EP0 request, which cancels the pending recovery. The HCD owns only the host side: it re-arms its
-  endpoint state when a wire clear-halt passes. This holds on the legacy backend too, where classic
-  HCDs follow the toggle contract of `usbhardware.doc`.
+  (`pCompletePipe`), and the library sends `CLEAR_FEATURE(ENDPOINT_HALT)` before the next
+  transfer to the endpoint goes out, on the task submitting it (`pClearHaltBeforeTransfer`). A
+  class does not clear a halt reported to it; a clear a protocol asks for on its own, through
+  `psdClearEndpointHalt()` or a raw EP0 request, stands for the library's. So nothing the class
+  submits reaches the endpoint before its clear has completed, on either backend; the HCD's hold
+  above keeps off it the transfers that were queued before the halt. The HCD owns only the host
+  side: it re-arms its endpoint state when a wire clear-halt passes. This holds on the legacy
+  backend too, where classic HCDs follow the toggle contract of `usbhardware.doc`.
 * **`CMD_FLUSH`** replies every outstanding request, on both backends.
 * **Ordering** is the stack's responsibility and is naturally satisfied: create before transfer,
   configure before the wire `SET_CONFIGURATION`, update-hub before addressing children. Because the ops

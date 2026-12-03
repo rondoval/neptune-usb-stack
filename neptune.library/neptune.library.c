@@ -1763,6 +1763,7 @@ struct PsdDevice * (psdAllocDevice)(struct PsdHardware * phw asm("a0"), struct P
         pd->pd_MaxPktSize0 = 8;
 
         pInitSem(ps, &pd->pd_Lock, "Device");
+        InitSemaphore(&pd->pd_ClearLock);
 
         NewList(&pd->pd_Configs);
         NewList(&pd->pd_Descriptors);
@@ -2744,7 +2745,6 @@ static const struct PsdHCDOps pLegacyHCDOps =
 
 static void pSubmitPipeReq(struct PsdPipe *pp, struct IORequest *ioreq, struct PsdBase *ps);
 static void pCompletePipe(struct PsdPipe *pp);
-static void pStallRecoverySweep(struct PsdBase *ps);
 
 static LONG pCtxDoOp(struct PsdBase *ps, struct PsdPipe *pp, UWORD cmd, APTR op, ULONG len)
 {
@@ -3616,87 +3616,6 @@ static void pClearEpHalt(struct PsdBase *ps, struct PsdPipe *pp, UWORD bit)
                    "Clearing halted endpoint %ld %s of %s failed: %s (%ld)",
                    epnum, isin ? "in" : "out", pd->pd_ProductStr,
                    psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-}
-
-/* Clear every endpoint halt still owed on one device (its pd_EpHaltMask bits).
-   pLinkPowerApply() shape: own port + transient EP0 pipe, no device lock -
-   lifetime comes from psdAllocPipe()'s pd_UseCnt, so pd must not be touched
-   after psdFreePipe(), which may run the deferred pFreeDevice(). */
-static void pStallRecoverDevice(struct PsdBase *ps, struct PsdDevice *pd)
-{
-    struct MsgPort *mp = CreateMsgPort();
-    struct PsdPipe *pp = mp ? psdAllocPipe(pd, mp, NULL) : NULL;
-
-    if(!pp) {
-        /* no port or pipe: drop the marks rather than retry in a tight loop;
-           a halt that still stands re-marks on the class's next submit */
-        ObtainSemaphore(&ps->ps_StallRecoverySem);
-        pd->pd_EpHaltMask = 0;
-        ReleaseSemaphore(&ps->ps_StallRecoverySem);
-    } else {
-        psdSetAttrs(PGA_PIPE, pp,
-                    PPA_NakTimeout, TRUE,
-                    PPA_NakTimeoutTime, 1000,
-                    TAG_END);
-        for(UWORD bit = 1; bit < 32; bit++) {
-            if(pTakeEpHalt(ps, pd, bit)) {
-                pClearEpHalt(ps, pp, bit);
-            }
-        }
-        psdFreePipe(pp); /* may collect a DELEXPUNGE device: pd is dead to us now */
-    }
-    if(mp) {
-        DeleteMsgPort(mp);
-    }
-}
-
-/* Clear the endpoint halts of one marked device per call.  Runs on the event
-   handler task (the one task that may block on the wire, like
-   pLinkPowerSweep).  The request flag is cleared first, so a stall landing
-   mid-sweep requests another sweep instead of being swallowed by this one.
-   One device, then back to the event loop with the request re-raised: a
-   device that re-stalls as fast as it is cleared (a class resubmitting onto a
-   persistently halted endpoint) must not trap the task in here. */
-static void pStallRecoverySweep(struct PsdBase *ps)
-{
-    struct PsdDevice *pd = NULL;
-
-    ps->ps_StallRecoveryReq = FALSE;   /* SMP: full fence after this store */
-
-    psdLockReadPBase();
-    while((pd = psdGetNextDevice(pd))) {
-        /* unlocked peek (TODO one CPU, see pd_EpHaltMask); a mark landing
-           after it re-raises ps_StallRecoveryReq for the next sweep */
-        if(!pd->pd_EpHaltMask) {
-            continue;
-        }
-        /* PDFF_SUSPENDED above all (see pLinkPowerSweep): a suspended
-           endpoint is quiesced, and psdDoPipe() would resume the device
-           just to send a clear.  Drop the marks; if the halt still stands
-           after resume, the class's resubmit re-stalls and re-marks. */
-        if((pd->pd_Flags & (PDFF_CONNECTED|PDFF_SUSPENDED|PDFF_DEAD|PDFF_DELEXPUNGE))
-           != PDFF_CONNECTED) {
-            ObtainSemaphore(&ps->ps_StallRecoverySem);
-            pd->pd_EpHaltMask = 0;
-            ReleaseSemaphore(&ps->ps_StallRecoverySem);
-            continue;
-        }
-        break;
-    }
-    psdUnlockPBase();
-
-    if(!pd) {
-        return;
-    }
-    /* pd outlives the unlock only because pFreeDevice() never frees a
-       PsdDevice (a removed one fails the clear as not connected) */
-    pStallRecoverDevice(ps, pd);
-
-    /* more devices may be marked: come straight back after the loop has
-       served its other work (an empty next pass simply ends it) */
-    ps->ps_StallRecoveryReq = TRUE;
-    SetSignal(1UL << ps->ps_EventHandler.ph_MsgPort->mp_SigBit,
-              1UL << ps->ps_EventHandler.ph_MsgPort->mp_SigBit);
 }
 
 static const struct PsdHCDOps pContextHCDOps =
@@ -6237,16 +6156,6 @@ static void pMarkStalledPipe(struct PsdPipe *pp)
     ObtainSemaphore(&ps->ps_StallRecoverySem);
     pd->pd_EpHaltMask |= PDEPHALT_MASK(pep->pep_EPNum, pep->pep_Direction);
     ReleaseSemaphore(&ps->ps_StallRecoverySem);
-
-    /* Order matters: mask, then flag (the sweep clears the flag, then reads
-       masks).  The wake is latency only (the loop polls the flag anyway), but a class
-       resubmitting onto the endpoint it left halted spins until the halt clears
-       - too long to wait for the 500 ms tick. */
-    ps->ps_StallRecoveryReq = TRUE;
-    if(ps->ps_EventHandler.ph_Task) {
-        Signal(ps->ps_EventHandler.ph_Task,
-               1UL << ps->ps_EventHandler.ph_MsgPort->mp_SigBit);
-    }
 }
 
 /* THE completion delivery funnel: every pipe finishes here, whatever path it
@@ -6374,12 +6283,7 @@ static void pSubmitPipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct IORequest *ioreq;
 
-    /* any clear-halt reaching the wire - psdClearEndpointHalt() or a
-       raw request from an out-of-tree class - drops the library's own pending
-       recovery of that endpoint (pStallRecoverySweep).  Without it every stall a
-       class handles itself would draw a second clear and a WARN blaming it; a
-       late duplicate would also reset the data toggle under resumed traffic. */
-    if(!pp->pp_Endpoint) {
+    if(!pp->pp_Endpoint && !(pp->pp_Flags & PFF_HALTCLEAR)) {
         struct UsbSetupData *usd = &pp->pp_IOReq.iouh_SetupData;
         if((usd->bmRequestType == (URTF_STANDARD|URTF_ENDPOINT)) &&
            (usd->bRequest == USR_CLEAR_FEATURE) &&
@@ -6642,11 +6546,16 @@ LONG (psdClearEndpointHalt)(struct PsdPipe * pp asm("a1"), ULONG epaddr asm("d0"
         return(UHIOERR_BADPARAMS);
     }
 
-    /* The pending recovery for this endpoint is cancelled by the pSubmitPipe
-       snoop, on the very request below. */
-    psdPipeSetup(pp, URTF_STANDARD|URTF_ENDPOINT,
-                 USR_CLEAR_FEATURE, UFS_ENDPOINT_HALT, epaddr);
-    return(psdDoPipe(pp, NULL, 0));
+    /* Under the device's pd_ClearLock, as the library's own clear: the
+       endpoint gets no other clear meanwhile, and its halt mark goes once
+       this one has completed, so the library sends no second one before the
+       next transfer to it.  A clear a class asks for is always sent. */
+    struct PsdDevice *pd = pp->pp_Device;
+
+    ObtainSemaphore(&pd->pd_ClearLock);
+    LONG ioerr = pSendHaltClear(ps, pp, epaddr);
+    ReleaseSemaphore(&pd->pd_ClearLock);
+    return(ioerr);
 }
 /* \\\ */
 
@@ -11349,11 +11258,6 @@ void pEventHandlerTask()
                                 /* someone changed the link power policy; this
                                    task is the one that may block on the wire */
                                 pLinkPowerSweep(ps);
-                            }
-                            if(ps->ps_StallRecoveryReq) {
-                                /* a stalled endpoint was delivered whose class
-                                   may never clear the halt (pMarkStalledPipe) */
-                                pStallRecoverySweep(ps);
                             }
                             while((pen = (struct PsdEventNote *) GetMsg(ph->ph_MsgPort))) {
                                 switch(pen->pen_Event) {

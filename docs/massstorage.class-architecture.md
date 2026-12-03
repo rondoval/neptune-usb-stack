@@ -86,8 +86,8 @@ flowchart TB
 | **UAS transport** | Tagged IUs over stream pipes; async tag engine plus a synchronous path; ABORT TASK ladder | `nScsiDirectUAS`, `nUasDoCommand`, `nUasSubmitTag`, `nUasReapTags`, `nUasProcessQuarantine`, `nUasDrainTags`, `nUasInitTags`, `struct UasTag` |
 | **Removable task** | Media polling, disk-change edges, mount dispatch, boot-gate verdict, auto-unmount | `nRemovableTask`, `nRTPollMedia`, `nRTMountPass`, `nRTDOSArrived`, `nIOCmdTunnel` (`massstorage_removable.c`) |
 | **Mount glue** | Builds one recipe per filesystem from config and calls the mounter | `nMountDrive`, `MSFsTable`, `nFillMountFS`, `nCDFSCaps` |
-| **Mounter** | Partition parsing, filesystem resolution, naming, node creation | `MountDrive`, `probe_unit`, `mnt_read_table`, `mnt_scan_rdb`, `mnt_scan_legacy`, `mnt_scan_cd`, `mnt_mount_volume`, `mnt_attach_fs` (`mounter/`) |
-| **Virtual drives** | `usbscsivd.device`: one unit per Emu68 virtual drive on a medium, forwarding to `usbscsi.device`; the write fence on the parent unit | `nh_VDrive`, `ncm_VDriveParent` (the unit's handle there), `nVDriveMediaChanged`, `nVDriveFence` (`dev.c`), `nReplyIO` (every reply), `VDriveRefresh` (`mounter/vdrive.c`), `VDriveWriteAllowed`, `VDriveScsiAllowed` (`mounter/vdrive_fence.c`), `VDriveComplete` (`mounter/vdrive_forward.c`) |
+| **Mounter** | Partition parsing, filesystem resolution, naming, node creation | `MountDrive`, `probe_unit`, `mnt_read_table`, `mnt_scan_rdb`, `mnt_scan_legacy`, `mnt_scan_cd`, `mnt_mount_volume`, `mnt_attach_fs` (`mounter/mount/`) |
+| **Virtual drives** | `usbscsivd.device`: one unit per Emu68 virtual drive on a medium, forwarding to `usbscsi.device`; the write fence on the parent unit | `nh_VDrive`, `ncm_VDriveParent` (the unit's handle there), `nVDriveMediaChanged`, `nVDriveFence` (`dev.c`), `nReplyIO` (every reply), `VDriveRefresh` (`mounter/vdrive/vdrive.c`), `VDriveWriteAllowed`, `VDriveScsiAllowed` (`mounter/vdrive/vdrive_fence.c`), `VDriveComplete` (`mounter/vdrive/vdrive_forward.c`) |
 | **Unmount and eject** | Reactive unmount of a gone unit; verified device-wide eject | `nUnmountPartition`, `nUnlistNextNode`, `nInhibitHandler`, `nHandlerVolume`, `nRetireHandler`, `nAbandonHandler`, `nRelistKeptNodes`, `nRemountKeptNodes`, `nSafeEjectDevice`, `nUnlistEjectNodes`, `nInhibitAll`, `nQuiesceDevice` (`massstorage_unmount.c`) |
 | **Config and GUI** | Per-device and per-LUN IFF chunks, reload on prefs change, MUI window | `ClsDevCfg`, `ClsUnitCfg`, `nLoadBindingConfig`, `nReapplyConfig`, `nStoreConfig`, `nGUITask`, `AutoDetectMaxTransfer` |
 
@@ -359,14 +359,18 @@ link's ceiling (~400 MB/s).
 
 | | BOT | CBI / CB | UAS |
 |---|---|---|---|
-| Stall | data or CSW stall: clear the halt, continue to status; CBW stall: `nBulkClear`, resend | data stall cleared and accepted; status stall cleared; ADSC stall: `nBulkClear`, resend | a pipe error like any other: tag quarantined |
+| Stall | data or CSW stall: accepted, the library clears it, continue to (or re-read) the status; CBW stall: clear bulk IN, resend | data and status stalls accepted, the library clears them; ADSC stall: `nBulkClear`, resend | a pipe error like any other: tag quarantined |
 | Transfer failure | `nBulkReset`: class reset (once it fails, never again on that device), then clear both bulk halts | `nBulkReset` with the CBI command-block reset | tag quarantined, ABORT TASK ladder (§5.6) |
 | NAK timeout | treated as any failure: reset, then the one autoretry | same | host-side kill, so quarantine |
 | Command retry | one, if the caller set the autoretry flag; not on NOT READY or ILLEGAL REQUEST sense | one, if requested | one, on UNIT ATTENTION only |
 | Device gone | `ncm_DenyRequests` or a CBW timeout ends the command as a phase error, no reset | same | `nUasClaimTag` bails when the engine is gone |
 
-Clearing a halt goes through the library's `psdClearEndpointHalt`, which also cancels the library's
-own pending stall recovery for that endpoint. The NAK timeout is a deadline on each transfer from
+A halt the library reported (a stalled transfer) is the library's to clear, and it clears it before
+the class's next transfer on the endpoint goes out: a clear of the class's own would be a second one,
+which some sticks answer by dropping the status block they had queued (a NAK timeout, then a phase
+error where a CHECK CONDITION was due). The clears the protocols ask for on their own (reset
+recovery, the `PFF_CLEAR_EP` quirk, bulk IN after a CBW stall) go through the library's
+`psdClearEndpointHalt`, which stands for the library's clear of that endpoint. The NAK timeout is a deadline on each transfer from
 submit, so it is in effect the command timeout (rule 8).
 
 ### 5.8 Media change and mounting

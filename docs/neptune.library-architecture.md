@@ -209,7 +209,7 @@ log line, and `psdParseCfg` and `psdAddHardware` refuse for any other caller
 not refused: Neptune's are `<name>.usbclass`, Poseidon's `<name>.class`, so ramlib never hands one
 stack the other's, and the class drawer scan (`include/classdir.h`) loads `*.usbclass` only. A
 class that provides an exec device does not start when a device of that name is already in the
-system (`nDevNameTaken()`, `classes/common.h`).
+system (`nDevNameTaken()`, `neptune_class/common.h`).
 
 **Apply** (`psdParseCfg`) reconciles the running stack with the settings' stack form: unlisted
 classes and controllers are removed, missing ones added (`psdAddClass`; `psdAddHardware` and
@@ -551,9 +551,11 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
   devices whose recorded decision differs, restarting from the head after each, which also keeps
   parents ahead of children as arming requires.
 - **Idle suspend** (`pIdleSuspendSweep`, once a second with power saving on): configured, non-hub,
-  not dead, suspended, app-bound or being freed, not pinned awake, nothing in flight, idle longer
-  than `pgc_SuspendTimeout`, and every bound class supports suspend (or force applies). The
-  activity stamp is zeroed before the attempt, so a failed suspend is not retried until fresh IO.
+  not dead, suspended, app-bound or being freed, not pinned awake, bound by a class, nothing in
+  flight, idle longer than `pgc_SuspendTimeout`, and every bound class supports suspend (or force
+  applies). A device no class has taken stays awake: nobody would serve its wake, and some devices
+  only come back from a suspend after a power cycle, so a class loaded later could never take them.
+  The activity stamp is zeroed before the attempt, so a failed suspend is not retried until fresh IO.
   Hubs are never auto-suspended (hub doc §6, rule 7).
 - **Power budget** (`psdCalculatePower`), the electrical side: after every enumeration, free and
   power-information change, each root's supply is distributed down the tree; an overdrawn device is

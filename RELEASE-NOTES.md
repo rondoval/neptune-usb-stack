@@ -99,6 +99,8 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
 * **A device no class has taken is no longer put to sleep** when power saving is on. Some, such
   as the Realtek RTL8761B Bluetooth dongle, then stopped answering until they were unplugged, so
   a class loaded later could not take them.
+* **A command a USB drive refuses comes back at once, with the drive's reason,** not after 20 to
+  30 seconds with none: a stall was cleared twice, and some drives then drop their answer.
 * **With Simple SCSI on, the commands it filters out** are refused the way a drive refuses a
   command it does not know, instead of with an error that tools took for a missing unit.
 
