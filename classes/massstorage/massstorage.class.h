@@ -34,7 +34,7 @@
 
 #include "massstorage.h"
 #include "dev.h"
-#include "mounter/vdrive.h"
+#include "mounter/vdrive/vdrive.h"
 
 #ifndef TD_READ64
 #define TD_READ64     24
@@ -86,6 +86,7 @@ BOOL nApplyFallback(struct NepClassMS *ncm, ULONG flag, CONST_STRPTR name,
 void nHexString(UBYTE *src, ULONG len, UBYTE *buf);
 
 LONG nScsiDirect(struct NepClassMS *ncm, struct SCSICmd *scsicmd);
+LONG nScsiClient(struct NepClassMS *ncm, struct SCSICmd *scsicmd);
 LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd);
 LONG nScsiDirectCBI(struct NepClassMS *ncm, struct SCSICmd *scsicmd);
 LONG nScsiDirectUAS(struct NepClassMS *ncm, struct SCSICmd *scsicmd);

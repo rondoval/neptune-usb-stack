@@ -392,7 +392,7 @@ struct NepClassMS
         ((struct Node *) (ncm))->ln_Succ;                                 \
         (ncm) = (struct NepClassMS *) ((struct Node *) (ncm))->ln_Succ)
 
-struct VDrive; /* mounter/vdrive.h */
+struct VDrive; /* mounter/vdrive/vdrive.h */
 
 struct NepMSBase
 {
@@ -433,7 +433,7 @@ struct NepMSDevBase
 };
 
 /* ROM-safe MUI base: the config-GUI subtask (nGUITask) carries the instance `ncm` in
-   tc_UserData; the shared accessor reaches ncm_MUIBase through it. See classes/mui_base.h. */
+   tc_UserData; the shared accessor reaches ncm_MUIBase through it. See neptune_class/mui_base.h. */
 #define MUI_BASE_USERDATA struct NepClassMS
 #define MUI_BASE_FIELD    ncm_MUIBase
 #include "mui_base.h"

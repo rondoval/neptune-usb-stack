@@ -2,7 +2,7 @@
 /* DEVICE STUFF */
 
 #define DEVNAME             "usbscsi.device"
-/* the virtual drives on its units (mounter/vdrive.h) */
+/* the virtual drives on its units (mounter/vdrive/vdrive.h) */
 #define VDNAME              "usbscsivd.device"
 
 #define DEVBASETYPEPTR struct NepMSDevBase *

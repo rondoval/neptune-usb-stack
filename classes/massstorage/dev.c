@@ -169,7 +169,7 @@ DEVBASETYPEPTR (devReserved)(struct NepMSDevBase * base asm("a6"))
 }
 
 /* The write fence: a virtual drive's blocks belong to usbscsivd.device, and on
-   our own unit they are read-only to everyone else (mounter/vdrive.h). Returns
+   our own unit they are read-only to everyone else (mounter/vdrive/vdrive.h). Returns
    0, or the error that completes the request. */
 static WORD nVDriveFence(struct NepClassMS *unit, struct IOStdReq *ioreq)
 {

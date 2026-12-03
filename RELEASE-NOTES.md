@@ -80,13 +80,30 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
 * **For programmers:** `usbvideo.device` has a new command, `NSCMD_UV_KEYFRAME`, that asks the
   camera for a key frame, and `<devices/usbvideodevice.h>` names `UVFCC_H265`.
 
+## USB drive geometry
+
+* **A USB drive's cylinders cover all of it,** on 4 KiB boundaries: a 64 GB stick is 59,153
+  cylinders × 32 heads × 64 sectors, to the last block. The old geometry could leave megabytes
+  beyond the last cylinder. `nvme.device` and the virtual drives use the same rule.
+* **Drives already partitioned are not affected:** an RDB keeps the geometry it was partitioned
+  with, and HDToolBox opens it as before; FAT, NTFS and other PC partitions (MBR or GPT) are
+  found by block number, never by geometry.
+* **A drive's own geometry is used only if it matches the drive's size exactly;** a made-up one
+  no longer switches on Simple SCSI.
+* **Fix Capacity** (for drives that report one block more than they have) is switched on only
+  when the drive cannot read its last block, no longer because its block count is odd.
+
 ## Bug fixes
+
+* **With Simple SCSI on, the commands it filters out** are refused the way a drive refuses a
+  command it does not know, instead of with an error that tools took for a missing unit.
 
 * **Some USB 2.0 hubs** (WCH `1A86:809D`, found in combo adapters) work: they answer the check
   after the switch to their faster multi-TT mode with no data, which Neptune took for a
   failure. A hub whose switch really fails now keeps working in its single-TT mode.
-* **A replugged USB drive** whose volume had stayed mounted (unmount on removal off) came back as
-  a second volume, `UMSD1:` beside `UMSD0:`; it now takes the existing one back.
+* **A USB drive that came back while its volume was still mounted** (unmount on removal off, or
+  a hub power cycle) got a second volume, `UMSD1:` beside `UMSD0:`, one more each time; it now
+  takes the existing one back. The fix for hub power cycles was contributed by pcotter72.
 * **A program that cancels a USB disk request** (`AbortIO()`) gets it back at once if the drive
   has not started it, instead of after the drive has done it.
 * **USB CD/DVD drives on machines with the CD filesystem only in the Kickstart:** a disc

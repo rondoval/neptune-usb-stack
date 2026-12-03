@@ -355,7 +355,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                         scsicmd->scsi_Actual = 0;
                         umscsw.bCSWStatus = USMF_CSW_FAIL;
                     }
-                    scsicmd->scsi_Status = umscsw.bCSWStatus;
+                    /* the SCSI status byte, not the CSW's: any failure is
+                       CHECK CONDITION, its sense data fetched below */
+                    scsicmd->scsi_Status = umscsw.bCSWStatus ? SCSI_CHECK_CONDITION : SCSI_GOOD;
                     if(umscsw.bCSWStatus)
                     {
                         if(umscsw.bCSWStatus == USMF_CSW_PHASEERR)

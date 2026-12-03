@@ -9,7 +9,7 @@
 
 #include "massstorage.class.h"
 
-#include "mounter/mounter.h"   /* MountDrive() result for the stats message */
+#include "mounter/mount/mounter.h" /* MountDrive() result for the stats message */
 
 extern const STRPTR libname;
 
