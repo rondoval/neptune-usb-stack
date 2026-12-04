@@ -728,7 +728,13 @@ psdClearEndpointHalt
           neptune.library-architecture.md, not here.
         - When a bulk or interrupt transfer ends with UHIOERR_STALL (or
           BABBLE, XACTERROR or SPLITERROR), the library clears the endpoint
-          halt itself. The transfer still returns its error.
+          halt itself, before the next transfer on that endpoint goes out:
+          psdDoPipe() and psdSendPipe() send the clear first and wait for
+          it, on the calling task. The transfer that halted still returns
+          its error. Do not clear that halt again: a second clear makes
+          some devices drop data they had queued. A clear a protocol asks
+          for on its own (a reset recovery) goes through
+          psdClearEndpointHalt(), and the library then sends none.
         - The tags Neptune adds are listed under psdGetAttrs().
 
 

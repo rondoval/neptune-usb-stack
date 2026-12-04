@@ -220,9 +220,6 @@ struct PsdBase
     BOOL                ps_CfgChangeMute; /* Don't generate config changed events */
     struct SignalSemaphore ps_ReentrantLock; /* Lock for non-reentrant stuff */
     struct SignalSemaphore ps_NotifyLock;   /* Lock for non-reentrant stuff */
-    struct SignalSemaphore ps_StallRecoverySem; /* Guards pd_EpHaltMask (every device).  Leaf-level:
-                                             held only for the mask reads/writes themselves, never
-                                             across a wire transfer or while taking another lock. */
     struct SignalSemaphore ps_MemPoolSem; /* Guards ps_MemPool and ps_MemAllocated: every task of
                                              the stack allocates there, and exec does not arbitrate
                                              a pool. Leaf-level. */
@@ -480,7 +477,9 @@ struct PsdDevice
                                              transfer to it (pClearHaltBeforeTransfer), or a class's
                                              (psdClearEndpointHalt; a raw request drops it as it is
                                              submitted, the pSubmitPipe snoop).
-                                             Writes under ps_StallRecoverySem; reads may peek
+                                             Writes under Forbid() (pMarkStalledPipe,
+                                             pUnmarkEpHalt): completion delivery marks it and may
+                                             not wait for pd_ClearLock.  Reads may peek
                                              unlocked.  Portability: that peek assumes one CPU
                                              (an aligned ULONG load cannot tear) - SMP wants an
                                              atomic load. */

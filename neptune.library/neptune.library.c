@@ -84,7 +84,6 @@ int libInit(struct PsdBase * ps)
 
         InitSemaphore(&ps->ps_ReentrantLock);
         InitSemaphore(&ps->ps_NotifyLock);
-        InitSemaphore(&ps->ps_StallRecoverySem);
         InitSemaphore(&ps->ps_MemPoolSem);
 
         if((ps->ps_MemPool = CreatePool(MEMF_CLEAR|MEMF_PUBLIC, 16384, 1024))) {
@@ -3567,38 +3566,70 @@ static STRPTR pStallOwnerName(struct PsdDevice *pd, UWORD epnum, UWORD isin)
     return((STRPTR) "no class");
 }
 
-/* Test-and-clear one pd_EpHaltMask bit.  No retry on a failed clear: if the
-   endpoint halts again, delivery re-marks it.  Bits 0/16 (EP0) are never set.
-   One bit at a time, not the whole mask: a class clearing another endpoint
-   itself meanwhile still cancels that one (pSubmitPipe snoop) instead of
-   drawing a late duplicate under its resumed traffic.  The unlocked peek
-   keeps the semaphore to the bits actually marked; a bit it misses re-raises
-   ps_StallRecoveryReq.  Portability: one CPU (see pd_EpHaltMask). */
-static BOOL pTakeEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
+/* How long the library's clear of a halted endpoint waits for an answer the
+   device keeps NAKing: a working device answers a control request at once. */
+#define HALT_CLEAR_NAK_MS 1000
+
+/* Drop endpoints' halt marks: their clear has completed, failed or not, or a
+   class outside the tree sends its own.  No retry on a failed clear: if the
+   endpoint halts again, completion delivery marks it again.  Under Forbid(),
+   as the marking in pMarkStalledPipe(): the endpoints share the mask, and
+   neither the marking nor the snoop holds pd_ClearLock. */
+static void pUnmarkEpHalt(struct PsdDevice *pd, ULONG mask)
 {
-    if(!((pd->pd_EpHaltMask >> bit) & 1)) {
-        return(FALSE);
-    }
-    ObtainSemaphore(&ps->ps_StallRecoverySem);
-    BOOL marked = (pd->pd_EpHaltMask >> bit) & 1;
-    pd->pd_EpHaltMask &= ~(1UL << bit);
-    ReleaseSemaphore(&ps->ps_StallRecoverySem);
-    return(marked);
+    Forbid();
+    pd->pd_EpHaltMask &= ~mask;
+    Permit();
 }
 
-/* Send one CLEAR_FEATURE(ENDPOINT_HALT) and log the outcome.  An ordinary
-   control transfer on the normal pipe path: legacy HCDs snoop it to reset
-   their data toggle (usbhardware.doc), context HCDs re-arm the endpoint
-   host-side. */
-static void pClearEpHalt(struct PsdBase *ps, struct PsdPipe *pp, UWORD bit)
+/* Send one CLEAR_FEATURE(ENDPOINT_HALT) on a default pipe and drop the
+   endpoint's mark once it has completed; returns its error.  The caller holds
+   the device's pd_ClearLock: the endpoint gets no other clear meanwhile, and a
+   task submitting to it while it is marked waits on the lock until this one
+   has completed (pClearHaltBeforeTransfer).  PFF_HALTCLEAR keeps the
+   pSubmitPipe snoop from dropping the mark early, as the request is
+   submitted.  An ordinary control transfer on the normal pipe path: legacy
+   HCDs snoop it to reset their data toggle (usbhardware.doc), context HCDs
+   re-arm the endpoint host-side. */
+static LONG pSendHaltClear(struct PsdBase *ps, struct PsdPipe *pp, ULONG epaddr)
 {
-    struct PsdDevice *pd = pp->pp_Device;
+    psdPipeSetup(pp, URTF_STANDARD|URTF_ENDPOINT,
+                 USR_CLEAR_FEATURE, UFS_ENDPOINT_HALT, epaddr);
+    pp->pp_Flags |= PFF_HALTCLEAR;
+    LONG ioerr = psdDoPipe(pp, NULL, 0);
+
+    pp->pp_Flags &= ~PFF_HALTCLEAR;
+    pUnmarkEpHalt(pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
+    return(ioerr);
+}
+
+/* The library's clear of one marked endpoint, and its log line.  It goes out
+   on a short-lived default pipe of the calling task's own, as
+   pCtxDoOpOnDevice() does.  The caller holds pd_ClearLock and a pipe of its
+   own on the device, so the psdFreePipe() here cannot collect the device.
+   Without a port or a pipe the mark goes all the same: the transfer goes out,
+   and a halt that still stands is marked again at its completion. */
+static void pClearEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
+{
+    struct MsgPort *mp = CreateMsgPort();
+    struct PsdPipe *pp = mp ? psdAllocPipe(pd, mp, NULL) : NULL;
     LONG epnum = (LONG) PDEPHALT_EPNUM(bit);
     UWORD isin = (UWORD) PDEPHALT_ISIN(bit);
+    LONG ioerr = UHIOERR_OUTOFMEMORY;
 
-    psdPipeSetup(pp, URTF_STANDARD|URTF_ENDPOINT,
-                 USR_CLEAR_FEATURE, UFS_ENDPOINT_HALT, PDEPHALT_ADDR(bit));
-    LONG ioerr = psdDoPipe(pp, NULL, 0);
+    if(pp) {
+        psdSetAttrs(PGA_PIPE, pp,
+                    PPA_NakTimeout, TRUE,
+                    PPA_NakTimeoutTime, HALT_CLEAR_NAK_MS,
+                    TAG_END);
+        ioerr = pSendHaltClear(ps, pp, PDEPHALT_ADDR(bit));
+        psdFreePipe(pp);
+    } else {
+        pUnmarkEpHalt(pd, 1UL << bit);
+    }
+    if(mp) {
+        DeleteMsgPort(mp);
+    }
 
     if(!ioerr) {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
@@ -6117,17 +6148,60 @@ static void pTransferBegin(struct PsdPipe *pp, struct PsdBase *ps)
 }
 /* \\\ */
 
+/**
+ * pClearHaltBeforeTransfer - send a halted endpoint's clear before a transfer to it
+ * @pp: the pipe the transfer goes out on
+ * @ps: library base
+ *
+ * The library's one clear of a halted endpoint (library doc 5.8) goes out
+ * on the task submitting the next transfer to it, as pTransferBegin() wakes
+ * a suspended device: call after pTransferBegin(), right before the submit.
+ * Completion delivery marked the endpoint (pMarkStalledPipe).  The clear
+ * runs under the device's pd_ClearLock and drops the mark once it has
+ * completed, so another task submitting to the endpoint meanwhile waits on
+ * the lock, then finds nothing to clear: one clear per halt, and no transfer
+ * to the endpoint before it has completed.  Bulk and interrupt pipes only: a
+ * mark never names EP0, and an isochronous endpoint of another alternate
+ * setting may share a marked address.  The common case, a device with no
+ * mark at all, costs one test; the unlocked peeks assume one CPU (see
+ * pd_EpHaltMask).  A mark is set at the completion delivering the halt,
+ * before the class can see it.
+ */
+static void pClearHaltBeforeTransfer(struct PsdPipe *pp, struct PsdBase *ps)
+{
+    struct PsdEndpoint *pep = pp->pp_Endpoint;
+    struct PsdDevice *pd = pp->pp_Device;
+
+    if(!pd->pd_EpHaltMask || !pep ||
+       ((pep->pep_TransType != USEAF_BULK) && (pep->pep_TransType != USEAF_INTERRUPT))) {
+        return;
+    }
+    UWORD bit = PDEPHALT_BIT(pep->pep_EPNum, pep->pep_Direction);
+
+    if(!((pd->pd_EpHaltMask >> bit) & 1)) {
+        return;
+    }
+    ObtainSemaphore(&pd->pd_ClearLock);
+    if((pd->pd_EpHaltMask >> bit) & 1) {
+        pClearEpHalt(ps, pd, bit);
+    }
+    ReleaseSemaphore(&pd->pd_ClearLock);
+}
+/* \\\ */
+
 /* Note a halted bulk/interrupt endpoint at completion delivery: most classes
  * never send the CLEAR_FEATURE(ENDPOINT_HALT) the device needs, so the
- * event handler task clears it on their behalf (pStallRecoverySweep).  The
+ * library sends it on their behalf, before the next transfer to the endpoint
+ * goes out (pClearHaltBeforeTransfer).  The
  * device halted it (STALL), or the host controller did (BABBLE, XACTERROR,
  * SPLITERROR - usbhcd_common.h): then the device's endpoint runs, but its data
  * toggle or sequence number no longer matches the one the HCD just reset, and
  * the clear resyncs it.  A stream pipe is no exception: an error halts the
  * whole pipe and every stream on it, and the halt is removed the same way
  * (USB 3.2 4.4.6.4); the clear also puts the device's stream state machine
- * back to its start.  A context HCD sends nothing on the endpoint until the
- * clear has completed, so it never lands under traffic.  EP0 protocol stalls
+ * back to its start.  Transfers queued on the endpoint before it halted wait
+ * in a context HCD until the clear has completed, 2 s at most (ABI doc 11),
+ * so it does not land under them.  EP0 protocol stalls
  * clear themselves on the next SETUP and iso endpoints have no halt state, so
  * both stay out; so do root hubs (HCD-emulated endpoints).
  * Non-blocking: runs on whatever task delivers the completion. */
@@ -6135,7 +6209,6 @@ static void pMarkStalledPipe(struct PsdPipe *pp)
 {
     struct PsdEndpoint *pep = pp->pp_Endpoint;
     struct PsdDevice *pd = pp->pp_Device;
-    struct PsdBase *ps = pd->pd_Hardware->phw_Base;
     LONG ioerr = pp->pp_IOReq.iouh_Req.io_Error;
     BOOL halted = (ioerr == UHIOERR_STALL) || (ioerr == UHIOERR_BABBLE) ||
                   (ioerr == UHIOERR_XACTERROR) || (ioerr == UHIOERR_SPLITERROR);
@@ -6153,9 +6226,11 @@ static void pMarkStalledPipe(struct PsdPipe *pp)
         return;
     }
 
-    ObtainSemaphore(&ps->ps_StallRecoverySem);
+    /* Forbid(), not pd_ClearLock: completion delivery may not wait for a
+       clear, and the endpoints share the mask (pUnmarkEpHalt) */
+    Forbid();
     pd->pd_EpHaltMask |= PDEPHALT_MASK(pep->pep_EPNum, pep->pep_Direction);
-    ReleaseSemaphore(&ps->ps_StallRecoverySem);
+    Permit();
 }
 
 /* THE completion delivery funnel: every pipe finishes here, whatever path it
@@ -6283,15 +6358,19 @@ static void pSubmitPipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct IORequest *ioreq;
 
+    /* a raw clear-halt from a class outside the tree drops the endpoint's
+       halt mark as it is submitted: the class clears the endpoint itself, and
+       the library's own clear before its next transfer would be a second one,
+       which resets the data toggle again and makes some devices drop what
+       they had queued.  A clear sent under pd_ClearLock (PFF_HALTCLEAR)
+       drops the mark once it has completed instead (pSendHaltClear). */
     if(!pp->pp_Endpoint && !(pp->pp_Flags & PFF_HALTCLEAR)) {
         struct UsbSetupData *usd = &pp->pp_IOReq.iouh_SetupData;
         if((usd->bmRequestType == (URTF_STANDARD|URTF_ENDPOINT)) &&
            (usd->bRequest == USR_CLEAR_FEATURE) &&
            (usd->wValue == AROS_WORD2LE(UFS_ENDPOINT_HALT))) {
             UWORD epaddr = AROS_WORD2LE(usd->wIndex);
-            ObtainSemaphore(&ps->ps_StallRecoverySem);
-            pp->pp_Device->pd_EpHaltMask &= ~PDEPHALT_MASKADDR(epaddr);
-            ReleaseSemaphore(&ps->ps_StallRecoverySem);
+            pUnmarkEpHalt(pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
         }
     }
 
@@ -6343,6 +6422,7 @@ LONG (psdDoPipe)(struct PsdPipe * pp asm("a1"), APTR data asm("a0"), ULONG len a
            It also wakes a suspended device, which can use this pipe, so data
            and length are filled in after it. */
         pTransferBegin(pp, ps);
+        pClearHaltBeforeTransfer(pp, ps);
         pp->pp_IOReq.iouh_Data = data;
         pp->pp_IOReq.iouh_Length = len;
         if(!pp->pp_Endpoint) {
@@ -6366,6 +6446,7 @@ void (psdSendPipe)(struct PsdPipe * pp asm("a1"), APTR data asm("a0"), ULONG len
     KPRINTF(2, ("psdSendPipe(0x%08lx, 0x%08lx, %ld)\n", pp, data, len));
     if(pd->pd_Flags & PDFF_CONNECTED) {
         pTransferBegin(pp, ps);  /* before the submit, data and length: see psdDoPipe() */
+        pClearHaltBeforeTransfer(pp, ps);
         pp->pp_IOReq.iouh_Data = data;
         pp->pp_IOReq.iouh_Length = len;
         if(!pp->pp_Endpoint) {
