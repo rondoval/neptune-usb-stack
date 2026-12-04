@@ -38,7 +38,7 @@
 #     BACKEND=<pistorm|serial|off>  debug sink (default pistorm; releases ship off)
 #     DEBUG=<level>                 min KPRINTF level (default 1 = verbose; higher = quieter)
 #     CPU=<68020|68040|68060>       target CPU (default 68040)
-#     FPU=<soft|hard>               FPU code generation (default: soft for 68020, hard otherwise)
+#     FPU=<soft|hard>               FPU code generation (default soft; releases ship soft)
 #     LTO=<on|off>                  link-time optimization (default on); off is for bisecting a
 #                                   suspected miscompile, not for releases
 #     NEPTUNE_CONFIGURE_ARGS=...   extra -D flags, appended last so they win

@@ -134,6 +134,8 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
 * **Settings saved while USB ran from the Kickstart now work when it runs from disk:** the hub,
   mass storage and boot keyboard and mouse classes listed there weren't loaded, so no USB device
   came up. A class that can't be loaded is now named in the log. Contributed by pcotter72.
+* **The 040 and 060 archives run on a 68LC040 or 68LC060** (no FPU): their programs (the CLI
+  tools, Neptune USB, USBEject) exited at once with return code 20. Contributed by erique.
 
 # Release notes - Neptune 6.3
 
