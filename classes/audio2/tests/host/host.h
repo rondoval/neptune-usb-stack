@@ -21,6 +21,7 @@ struct HostSet
 
 struct HostSet *hostSetRead(const char *text, ULONG length, char *error, ULONG errorSize);
 void hostSetFree(struct HostSet *set);
+UBYTE hostSetProtocol(const struct UacDescSet *set);
 
 #define HOST_RULES       64
 #define HOST_RULE_BYTES  64

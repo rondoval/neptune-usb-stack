@@ -12,8 +12,10 @@
 
 #include "host.h"
 #include "common/cls_count.h"
+#include "common/cls_desc.h"
 #include "common/cls_memory.h"
 #include "diag/uac_diag.h"
+#include "model/uac_wire.h"
 
 #define HOST_SET_VERSION   1
 #define HOST_COUNT_MAX     0xffff   /* strings and replies: UWORD counts */
@@ -604,4 +606,30 @@ struct HostSet *hostSetRead(const char *text, ULONG length, char *error, ULONG e
 void hostSetFree(struct HostSet *set)
 {
     free(set);
+}
+
+/**
+ * hostSetProtocol() - Read the protocol code of a set's bound AudioControl
+ * interface, as the glue reads it from the interface it is offered.
+ * @set: the descriptor set.
+ *
+ * Return: the bInterfaceProtocol of the interface's alternate 0; 0xff if
+ * the set has no such interface.
+ */
+UBYTE hostSetProtocol(const struct UacDescSet *set)
+{
+    struct ClsDescWalk walk;
+
+    clsDescBegin(&walk, set->uds_Image, set->uds_ImageLength);
+    while(clsDescNext(&walk))
+    {
+        const struct Usb2InterfaceDesc *interface = (const struct Usb2InterfaceDesc *) walk.cdw_Desc;
+
+        if((walk.cdw_Type == UDT_INTERFACE) && (walk.cdw_Length >= sizeof(*interface)) &&
+           (interface->bInterfaceNumber == set->uds_ControlInterface) && !interface->bAlternateSetting)
+        {
+            return interface->bInterfaceProtocol;
+        }
+    }
+    return 0xff;
 }

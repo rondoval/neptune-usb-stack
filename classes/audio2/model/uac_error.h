@@ -31,7 +31,8 @@ enum UacError
     UACERR_CONTROL = -16,       /* the device refused the control's request */
     UACERR_NO_ROW = -17,        /* no such control row */
     UACERR_NO_RECORD = -18,     /* the pair has no record half to start */
-    UACERR_LAST = UACERR_NO_RECORD  /* the last error: a new one goes before this line, and this moves to it */
+    UACERR_NO_STREAMS = -19,    /* the function has no AudioStreaming interface: nothing for the class to serve */
+    UACERR_LAST = UACERR_NO_STREAMS /* the last error: a new one goes before this line, and this moves to it */
 };
 
 #endif /* UAC_ERROR_H */

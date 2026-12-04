@@ -69,6 +69,7 @@ static const UWORD FixFlags[] =
     [UACX_WRITE_AT_BIND] = UACRF_AT_BIND,
     [UACX_RESOLUTION] = UACRF_FIXED_RES,
     [UACX_MINIMUM] = UACRF_FIXED_MIN,
+    [UACX_ROLE] = 0,         /* the port map's (uacQuirkRoleEntity()): nothing changes on the row */
 };
 
 /**
@@ -92,7 +93,7 @@ static void uacControlApplyFix(struct UacControlRow *row, const struct UacContro
         row->ucr_Res = fix->ucx_Res ? fix->ucx_Res : 1;
     }
     row->ucr_DbSpan = (fix->ucx_Fix == UACX_DB_SCALE) ? fix->ucx_Res : row->ucr_DbSpan;
-    row->ucr_AtBind = (fix->ucx_Fix == UACX_WRITE_AT_BIND) ? fix->ucx_Min : row->ucr_AtBind;
+    row->ucr_AtBind = (fix->ucx_Fix == UACX_WRITE_AT_BIND) ? fix->ucx_Value : row->ucr_AtBind;
 }
 
 /**
@@ -697,6 +698,47 @@ ULONG uacControlReadNamed(struct UacControlCache *cache, UacEntityId entity, enu
         }
     }
     return read;
+}
+
+/**
+ * uacControlMarkStale() - Take in that an entity changed, for a status
+ * message that names no control (design §12.4). A row AHI or the class owns
+ * is read at once, as at bind: its value is written back after a resume,
+ * which a row not read is not. Every other row is marked not read, and read
+ * when it is next wanted (a window lists it, a write needs its value):
+ * reading them all at once would cost a request per row for each message. A
+ * row already not read stays as it is, so a repeated message costs nothing
+ * there.
+ * @cache: the cache.
+ * @entity: the entity.
+ *
+ * Rows the quirk set leaves alone, or whose GET_CUR answers a constant,
+ * keep what they hold: they are never read. So does a row on its safe
+ * default, whose read failed: asking it again for each message would cost
+ * the retries each time.
+ */
+void uacControlMarkStale(struct UacControlCache *cache, UacEntityId entity)
+{
+    const struct UacEntity *unit = uacFindEntity(cache->ucc_Function, entity);
+    UWORD kept = UACRF_ALONE | UACRF_CONSTANT | UACRF_DEFAULT;
+
+    for(ULONG i = 0; unit && (i < unit->ue_ControlCount); i++)
+    {
+        ULONG row = unit->ue_FirstControl + i;
+        struct UacControlRow *state = &cache->ucc_Rows[row];
+
+        if((state->ucr_Flags & (UACRF_VALUE | kept)) != UACRF_VALUE)
+        {
+            continue;
+        }
+        if((state->ucr_Owner == UACN_AHI) || (state->ucr_Owner == UACN_CLASS))
+        {
+            uacControlRead(cache, row);
+            continue;
+        }
+        state->ucr_Flags = (UWORD) (state->ucr_Flags & ~UACRF_VALUE);
+        uacControlChanged(cache, state);
+    }
 }
 
 /**

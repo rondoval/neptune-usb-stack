@@ -51,7 +51,9 @@ struct UacVersion
     UacStatusDecoder uv_Status; /* turns a status message into an event */
     UBYTE uv_Protocol;          /* the AudioControl interface's bInterfaceProtocol */
     UBYTE uv_Retries;           /* of a failed control request */
-    UBYTE uv_Pad[2];            /* padding: rounds the size up to a multiple of four bytes */
+    UBYTE uv_StatusBytes;       /* a status message's size: a transfer brings as many as fit, and what is left
+                                   over is dropped; 0: a transfer is one message, whatever its length */
+    UBYTE uv_Pad;               /* padding: rounds the size up to a multiple of four bytes */
 };
 
 /* What the glue gives a bind */
@@ -299,6 +301,8 @@ extern const ULONG UacBindingMachineSize;
 extern const char *const UacBindingStateNames[];
 
 void uacBindingInit(struct UacBinding *binding, const struct UacBindRequest *request);
+const struct UacVersion *uacBindingVersion(UBYTE protocol);
+BOOL uacBindingServes(UBYTE protocol);
 LONG uacBind(struct UacBinding *binding);
 void uacPublish(struct UacBinding *binding);
 BOOL uacBindingEvent(struct UacBinding *binding, enum UacBindingEvent event);

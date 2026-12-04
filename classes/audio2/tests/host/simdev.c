@@ -16,8 +16,9 @@
  *   interface <number> <count|*> ignore                         SET_INTERFACE works, before a later rule fails it
  *
  * Numbers are hex, errors UHIOERR_* numbers in decimal. Without a rule a GET
- * answers what a SET stored, else the set's reply (its first bytes for a
- * shorter request), else a stall; a SET is stored.
+ * answers what a SET stored (for a 1.0 set, the SET of its attribute), else
+ * the set's reply (its first bytes for a shorter request), else a stall; a
+ * SET is stored.
  */
 
 #include <stdio.h>
@@ -27,6 +28,7 @@
 #include <devices/usbhcd_common.h>
 
 #include "host.h"
+#include "model/uac_wire10.h"
 
 #define HOST_EVERY      0xffffffffUL   /* a rule's count: always */
 
@@ -176,7 +178,9 @@ static struct HostRule *hostRuleFind(struct HostDevice *device, enum HostRuleKin
 }
 
 /**
- * hostStoredFind() - Find what a SET stored for a request.
+ * hostStoredFind() - Find what a SET stored for a request. A 1.0 device's
+ * GET of an attribute is its SET's code with bit 7 set, so the two name
+ * one value.
  * @device: the device.
  * @setup: the request.
  *
@@ -184,11 +188,13 @@ static struct HostRule *hostRuleFind(struct HostDevice *device, enum HostRuleKin
  */
 static struct HostStored *hostStoredFind(struct HostDevice *device, const struct ClsSetup *setup)
 {
+    UBYTE mask = (hostSetProtocol(device->hd_Set) == ADC_PROTOCOL_10) ? ADC1_REQUEST_GET : 0;
+
     for(ULONG i = 0; i < device->hd_StoredCount; i++)
     {
         struct HostStored *stored = &device->hd_Stored[i];
 
-        if((stored->hst_Request == setup->cs_Request) && (stored->hst_Value == setup->cs_Value) &&
+        if(((stored->hst_Request | mask) == (setup->cs_Request | mask)) && (stored->hst_Value == setup->cs_Value) &&
            (stored->hst_Index == setup->cs_Index))
         {
             return stored;

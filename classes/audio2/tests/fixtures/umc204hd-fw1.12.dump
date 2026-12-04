@@ -1,15 +1,16 @@
 function
   product UMC204HD 192k ids 1397:0508 bcd 1.12 speed high
-  adc 2.00 protocol 20 category 08 interfaces 0 count 3 control 0 status 00 0
+  adc 2.00 protocol 20 category 08 interfaces 0 1 2 control 0 status 00 0
   fault none, open clock first
   quirk partner search: table
   quirk playback first: table
   request pause 0 ms
   interface pause 0 ms
   rate limits 0
+  rate rules 0
   control fixes 0
   status remaps 0
-  model 1288 bytes
+  model 1384 bytes
 dropped
   none
 entities
@@ -26,7 +27,7 @@ clocks
     rates 44100 48000 88200 96000 176400 192000
   terminal 2 domain 1
   terminal 22 domain 1
-  table 376 bytes
+  table 144 bytes
 streams
   interface 1 playback terminal 2 zero 0 active 0 valid 0
     alternate 1: usable formats 00000001 bits 24 subslot 4 channels 4 (FL FR FC LFE) names 13

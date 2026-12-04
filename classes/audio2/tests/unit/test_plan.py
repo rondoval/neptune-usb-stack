@@ -81,6 +81,20 @@ def test_a_rate_no_alternate_carries_gets_no_plan(host):
 
 
 @pytest.mark.unit
+@pytest.mark.covers('design §7.4 payload', 'behaviour §5 packet sizes')
+@pytest.mark.parametrize('interface, endpoint, carried', [
+    (1, u.endpoint(0x01, u.ADAPTIVE_OUT, 24), True), (1, u.endpoint(0x01, u.SYNC_OUT, 24), True),
+    (1, u.endpoint(0x01, u.ASYNC_OUT, 24), False), (1, u.endpoint(0x01, u.ASYNC_OUT, 28), True),
+    (2, u.endpoint(0x82, u.ASYNC_IN, 24), True),
+], ids=['adaptive', 'synchronous', 'asynchronous', 'asynchronous with room', 'capture'])
+def test_only_playback_the_device_paces_needs_a_frame_above_the_nominal_count(host, interface, endpoint, carried):
+    """48 kHz at 8,000 intervals a second is 6 stereo 16-bit frames, 24 bytes."""
+    half = alternates(interface, [(2, 16, [endpoint])], terminal=1 if interface == 1 else 6)
+    text = function(**{'playback' if interface == 1 else 'capture': half})
+    assert (host.plan(text, interface, 48000) != {'error': 1}) == carried
+
+
+@pytest.mark.unit
 @pytest.mark.covers('design §8.4 service interval', 'behaviour §7')
 @pytest.mark.parametrize('speed, interval, ips', [('full', 4, 1000), ('high', 1, 8000), ('high', 2, 4000),
                                                   ('high', 4, 1000)])

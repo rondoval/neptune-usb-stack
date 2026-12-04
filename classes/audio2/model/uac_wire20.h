@@ -13,15 +13,7 @@
 
 #include "model/uac_wire.h"
 
-/* ADC 2.0 A.6: the interface protocol that names 2.0 */
-#define ADC2_PROTOCOL_VERSION_20   0x20
-
-/* ADC 2.0 A.8: class-specific descriptor types */
-#define ADC2_CS_INTERFACE          0x24
-#define ADC2_CS_ENDPOINT           0x25
-
-/* ADC 2.0 A.9: AudioControl descriptor subtypes */
-#define ADC2_AC_HEADER             0x01
+/* ADC 2.0 A.9: AudioControl descriptor subtypes; the header's is every version's ADC_AC_HEADER */
 #define ADC2_AC_INPUT_TERMINAL     0x02
 #define ADC2_AC_OUTPUT_TERMINAL    0x03
 #define ADC2_AC_MIXER_UNIT         0x04
@@ -34,11 +26,6 @@
 #define ADC2_AC_CLOCK_SELECTOR     0x0b
 #define ADC2_AC_CLOCK_MULTIPLIER   0x0c
 #define ADC2_AC_RATE_CONVERTER     0x0d
-
-/* ADC 2.0 A.10, A.13: AudioStreaming and endpoint descriptor subtypes */
-#define ADC2_AS_GENERAL            0x01
-#define ADC2_AS_FORMAT_TYPE        0x02
-#define ADC2_EP_GENERAL            0x01
 
 /* ADC 2.0 A.14: request codes */
 #define ADC2_CUR                   0x01
@@ -84,11 +71,8 @@
 #define ADC2_CONTROL_READ_ONLY     0x01
 #define ADC2_CONTROL_WRITABLE      0x03
 
-/* ADC 2.0 §4.10.1.2: class-specific endpoint bmAttributes and lock delay
-   units (0: undefined) */
+/* ADC 2.0 §4.10.1.2: class-specific endpoint bmAttributes */
 #define ADC2_EP_MAX_PACKETS_ONLY   0x80
-#define ADC2_LOCK_DELAY_MS         1
-#define ADC2_LOCK_DELAY_SAMPLES    2
 
 /* ADC 2.0 §6.1: status message bInfo */
 #define ADC2_STATUS_VENDOR         0x01
@@ -98,7 +82,6 @@
    control number (MCN); a mixer has n inputs times m outputs of them, at
    most 256 (§4.7.2.6), and crosspoint [u, v] is MCN (u - 1) * m + (v - 1) */
 #define ADC2_CONTROL_NUMBERS       256
-#define ADC2_MIXER_CONTROLS        256
 
 /* ADC 2.0 §4.1: a channel config's spatial positions are its bits 0 to 26;
    bit 31 is raw data */
@@ -117,7 +100,7 @@
 struct Adc2EntityDesc
 {
     UBYTE bLength;            /* bytes of this descriptor */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_*: which clock entity, terminal or unit */
     UBYTE bEntityID;          /* its ID, unique in the function, used in requests; 0 is reserved */
 };
@@ -135,8 +118,8 @@ struct Adc2Cluster
 struct Adc2AcHeaderDesc
 {
     UBYTE bLength;            /* bytes of this descriptor: 9 */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
-    UBYTE bDescriptorSubtype; /* ADC2_AC_HEADER */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
+    UBYTE bDescriptorSubtype; /* ADC_AC_HEADER */
     UBYTE bcdADC[2];          /* class release in binary-coded decimal, 0x0200; little-endian */
     UBYTE bCategory;          /* the function's primary use, a category code (ADC 2.0 A.7) */
     UBYTE wTotalLength[2];    /* bytes of this header and every entity descriptor after it, little-endian */
@@ -147,7 +130,7 @@ struct Adc2AcHeaderDesc
 struct Adc2ClockSourceDesc
 {
     UBYTE bLength;            /* bytes of this descriptor: 8 */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_CLOCK_SOURCE */
     UBYTE bClockID;           /* its ID, unique in the function, used in requests */
     UBYTE bmAttributes;       /* bits 1:0 clock type: external, fixed, variable, programmable; bit 2 SOF-locked */
@@ -161,7 +144,7 @@ struct Adc2ClockSourceDesc
 struct Adc2SelectorDesc
 {
     UBYTE bLength;            /* bytes of the whole descriptor */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_CLOCK_SELECTOR, ADC2_AC_SELECTOR_UNIT or ADC2_AC_MIXER_UNIT */
     UBYTE bEntityID;          /* its ID, unique in the function, used in requests */
     UBYTE bNrInPins;          /* input pins p, one source ID each after this head */
@@ -177,7 +160,7 @@ struct Adc2SelectorTail
 struct Adc2ClockMultiplierDesc
 {
     UBYTE bLength;            /* bytes of this descriptor: 7 */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_CLOCK_MULTIPLIER */
     UBYTE bClockID;           /* its ID, unique in the function, used in requests */
     UBYTE bCSourceID;         /* ID of the clock entity on its clock input pin */
@@ -189,7 +172,7 @@ struct Adc2ClockMultiplierDesc
 struct Adc2InputTerminalDesc
 {
     UBYTE bLength;              /* bytes of this descriptor: 17 */
-    UBYTE bDescriptorType;      /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;      /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype;   /* ADC2_AC_INPUT_TERMINAL */
     UBYTE bTerminalID;          /* its ID, unique in the function, used in requests */
     UBYTE wTerminalType[2];     /* terminal type code (Terminal Types 2.0), little-endian */
@@ -204,7 +187,7 @@ struct Adc2InputTerminalDesc
 struct Adc2OutputTerminalDesc
 {
     UBYTE bLength;            /* bytes of this descriptor: 12 */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_OUTPUT_TERMINAL */
     UBYTE bTerminalID;        /* its ID, unique in the function, used in requests */
     UBYTE wTerminalType[2];   /* terminal type code (Terminal Types 2.0), little-endian */
@@ -227,7 +210,7 @@ struct Adc2MixerTail
 struct Adc2FeatureUnitDesc
 {
     UBYTE bLength;            /* bytes of the whole descriptor: 6 + 4 * (channels + 1) */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_FEATURE_UNIT */
     UBYTE bUnitID;            /* its ID, unique in the function, used in requests */
     UBYTE bSourceID;          /* ID of the unit or terminal on its input pin */
@@ -237,7 +220,7 @@ struct Adc2FeatureUnitDesc
 struct Adc2RateConverterDesc
 {
     UBYTE bLength;            /* bytes of this descriptor: 8 */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_RATE_CONVERTER */
     UBYTE bUnitID;            /* its ID, unique in the function, used in requests */
     UBYTE bSourceID;          /* ID of the unit or terminal on its input pin */
@@ -250,7 +233,7 @@ struct Adc2RateConverterDesc
 struct Adc2EffectUnitDesc
 {
     UBYTE bLength;            /* bytes of the whole descriptor */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_EFFECT_UNIT */
     UBYTE bUnitID;            /* its ID, unique in the function, used in requests */
     UBYTE wEffectType[2];     /* effect type code (ADC 2.0 A.11), little-endian */
@@ -262,7 +245,7 @@ struct Adc2EffectUnitDesc
 struct Adc2ProcessingUnitDesc
 {
     UBYTE bLength;            /* bytes of the whole descriptor */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
     UBYTE bDescriptorSubtype; /* ADC2_AC_PROCESSING_UNIT or ADC2_AC_EXTENSION_UNIT */
     UBYTE bUnitID;            /* its ID, unique in the function, used in requests */
     UBYTE wProcessType[2];    /* process type (ADC 2.0 A.12), or an extension unit's vendor code; little-endian */
@@ -285,8 +268,8 @@ struct Adc2ExtensionTail
 struct Adc2AsGeneralDesc
 {
     UBYTE bLength;              /* bytes of this descriptor: 16 */
-    UBYTE bDescriptorType;      /* ADC2_CS_INTERFACE */
-    UBYTE bDescriptorSubtype;   /* ADC2_AS_GENERAL */
+    UBYTE bDescriptorType;      /* ADC_CS_INTERFACE */
+    UBYTE bDescriptorSubtype;   /* ADC_AS_GENERAL */
     UBYTE bTerminalLink;        /* ID of the terminal this interface connects to */
     UBYTE bmControls;           /* bit pairs: active alternate setting, valid alternate settings; read-only */
     UBYTE bFormatType;          /* the format type in use (FMT 2.0 A.1) */
@@ -298,8 +281,8 @@ struct Adc2AsGeneralDesc
 struct Fmt2TypeIFormatDesc
 {
     UBYTE bLength;            /* bytes of this descriptor: 6 */
-    UBYTE bDescriptorType;    /* ADC2_CS_INTERFACE */
-    UBYTE bDescriptorSubtype; /* ADC2_AS_FORMAT_TYPE */
+    UBYTE bDescriptorType;    /* ADC_CS_INTERFACE */
+    UBYTE bDescriptorSubtype; /* ADC_AS_FORMAT_TYPE */
     UBYTE bFormatType;        /* FMT2_FORMAT_TYPE_I */
     UBYTE bSubslotSize;       /* bytes of one audio subslot: 1, 2, 3 or 4 */
     UBYTE bBitResolution;     /* bits of the subslot actually used, at most 8 * bSubslotSize */
@@ -309,8 +292,8 @@ struct Fmt2TypeIFormatDesc
 struct Adc2CsEndpointDesc
 {
     UBYTE bLength;            /* bytes of this descriptor: 8 */
-    UBYTE bDescriptorType;    /* ADC2_CS_ENDPOINT */
-    UBYTE bDescriptorSubtype; /* ADC2_EP_GENERAL */
+    UBYTE bDescriptorType;    /* ADC_CS_ENDPOINT */
+    UBYTE bDescriptorSubtype; /* ADC_EP_GENERAL */
     UBYTE bmAttributes;       /* bit 7 (ADC2_EP_MAX_PACKETS_ONLY): packets must be wMaxPacketSize long */
     UBYTE bmControls;         /* bit pairs: pitch, data overrun, data underrun */
     UBYTE bLockDelayUnits;    /* unit of wLockDelay: 0 undefined, 1 milliseconds, 2 decoded PCM samples */

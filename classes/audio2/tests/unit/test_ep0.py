@@ -103,3 +103,34 @@ def test_a_script_line_that_does_not_read_is_refused(host):
     from harness.host import HostError
     with pytest.raises(HostError):
         host.ep0(SET, 'nonsense')
+
+
+ONCE, WHOLE = 1, 2                         # CLS_EP0F_*
+RUNT = 9
+
+
+@pytest.mark.unit
+@pytest.mark.covers('design §5.1', 'behaviour §3 retries')
+def test_a_request_sent_once_is_not_sent_again(host):
+    results, log, counters = run(host, [f'{GET_FREQUENCY} {ONCE:x}'], 'get 01 0100 0900 * !4', retries=5)
+    assert results == [(STALL, 0)]
+    assert len(log) == 1
+    assert counter(counters, 'retries') == 0 and counter(counters, 'failed') == 1
+
+
+@pytest.mark.unit
+@pytest.mark.covers('design §5.1', 'behaviour §3 short replies')
+def test_a_short_answer_that_had_to_be_whole_is_a_failed_attempt(host):
+    results, log, counters = run(host, [f'{GET_FREQUENCY} {WHOLE:x}'],
+                                 'get 01 0100 0900 2 80 bb\nget 01 0100 0900 * 80 bb 00 00', retries=5)
+    assert results == [(0, 4)]
+    assert len(log) == 3
+    assert counter(counters, 'retries') == 2
+
+
+@pytest.mark.unit
+@pytest.mark.covers('design §5.1', 'behaviour §3 short replies')
+def test_a_short_answer_that_never_comes_whole_fails(host):
+    results, log, _ = run(host, [f'{GET_FREQUENCY} {WHOLE:x}', GET_FREQUENCY], 'get 01 0100 0900 * 80 bb', retries=2)
+    assert results == [(RUNT, 0), (0, 2)]
+    assert len(log) == 4

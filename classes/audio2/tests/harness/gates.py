@@ -84,6 +84,24 @@ def include_findings():
     return findings
 
 
+# A version's wire layouts stay behind its seams (arch rule 2): its parser, its codec, and the one place that
+# knows the protocol codes, the binding's version table, which the glue asks (uacBindingServes())
+SEAM_CLIENTS = {'binding/uac_bind.c'}
+
+
+def seam_findings():
+    """Class files that include a version's wire header (model/uac_wire<NN>.h) without being that version's
+    parser or codec, or the version table."""
+    findings = []
+    for path in build.class_files('*.[ch]'):
+        name = str(path.relative_to(CLASS))
+        for version in re.findall(r'#\s*include\s+"model/uac_wire(\d+)\.h"', path.read_text(encoding='latin-1')):
+            own = re.fullmatch(rf'(front/uac_parse|codec/uac_codec){version}\w*\.[ch]', name)
+            if not own and name not in SEAM_CLIENTS:
+                findings.append(f'{name}: includes the {version[0]}.{version[1]} wire layouts outside its seams')
+    return findings
+
+
 def kind_findings():
     """The host files whose header doesn't say whether they are pure or ports (design §2, "Host"): the
     coverage gates go by it."""

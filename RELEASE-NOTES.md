@@ -4,12 +4,20 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
 
 **Upgrading from 6.3:** run the installer.
 
-## USB Audio 2.0 devices
+## USB Audio devices: a new class
 
 * **New class, `usbaudio2.usbclass`:** audio interfaces, DACs and headsets built to USB Audio
   2.0 appear as AHI modes named after the device, such as "UMC204HD 192k: HiFi stereo". They
   play, record, or both at once, at the rates the device offers (tested up to 192 kHz), in 16
-  or 24 bits. USB Audio 1.0 devices stay with `usbaudio.usbclass`.
+  or 24 bits.
+* **USB Audio 1.0 devices can use the new class too. Please try yours:** a later release will
+  remove `usbaudio.usbclass`, and a device that fails on the new class can only be fixed if it is
+  reported (see *To report a device* below). For now `usbaudio.usbclass` still takes these
+  devices unless you choose otherwise. To move one: in Neptune USB open the device's window,
+  right-click its *Audio Control* interface and pick `usbaudio2.usbclass`, then unplug the device
+  and plug it in again; save to keep the choice. AHI then lists the device under new mode names,
+  so a unit in the AHI preferences that used it has to be set again. *None* in the same menu
+  gives the device back to the old class.
 * **AHI's controls reach the device:** output volume, input gain, monitor volume, and the choice
   of input and output.
 * **Settings per device** (Settings in Neptune USB):
@@ -25,8 +33,14 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   page, and send the file it saves.
 * **Needs** a host controller driver with real-time isochronous transfers, such as
   `xhci.device` 6.5 or later from the Emu68 driver stack.
-* **Tested on one device,** a Behringer UMC204HD. Never run on a device:
-  * adaptive and synchronous devices;
+* **The UMC204HD's modes appear about ten seconds after it is plugged in.** The device needs
+  that time to start; asked sooner, it can stay silent until it is plugged in again.
+* **Devices that do not follow the standard** are listed in the README, each with the reason.
+* **Tested on two devices:** a Behringer UMC204HD (USB Audio 2.0) and a C-Media USB sound
+  dongle (USB Audio 1.0, IDs 08bb:2902). Never run on a device:
+  * synchronous devices;
+  * USB Audio 1.0 devices that have a feedback endpoint, or that report their own volume keys
+    and jacks to the computer;
   * 5.1 and 7.1;
   * record-only devices such as USB microphones;
   * graphic equalizers and delay controls;

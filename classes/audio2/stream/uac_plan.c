@@ -133,11 +133,55 @@ static ULONG uacBusPerSecond(const struct UacEndpoint *endpoint)
 }
 
 /**
+ * uacAltLists() - Tell whether a rate is among those an alternate lists
+ * itself.
+ * @alt: the alternate.
+ * @rate: the rate in Hz.
+ *
+ * Return: TRUE if it is in the list or inside the range, and for an
+ * alternate without rates of its own, whose rates are its clock's.
+ */
+static BOOL uacAltLists(const struct UacAlt *alt, ULONG rate)
+{
+    if(alt->ua_Flags & UACAF_RATE_RANGE)
+    {
+        return (rate >= alt->ua_Rates[0]) && (rate <= alt->ua_Rates[1]);
+    }
+    for(ULONG i = 0; i < alt->ua_RateCount; i++)
+    {
+        if(alt->ua_Rates[i] == rate)
+        {
+            return TRUE;
+        }
+    }
+    return !alt->ua_RateCount;
+}
+
+/**
+ * uacAltHeadroom() - Give the frames an interval may need above the
+ * nominal count: one on a playback endpoint the device's clock paces, since
+ * that clock may run a little faster than the host's and feedback then asks
+ * for the extra frame. None on an adaptive or synchronous endpoint, which
+ * runs at the rate the host sends or the bus gives; none on a capture
+ * endpoint, whose device can only send what its own packet size holds.
+ * @alt: the alternate.
+ *
+ * Return: the frames.
+ */
+static ULONG uacAltHeadroom(const struct UacAlt *alt)
+{
+    enum UacSyncType sync = alt->ua_Data.uep_Sync;
+    BOOL capture = (alt->ua_Data.uep_Address & USB2_EP_DIR_IN) != 0;
+
+    return (capture || (sync == UACSY_ADAPTIVE) || (sync == UACSY_SYNC)) ? 0 : 1;
+}
+
+/**
  * uacAltCarries() - Tell whether an alternate can carry a rate (design
- * §7.4): the most frames an interval can bring fit its payload, and the rate
- * is inside its limits. The most is the nominal count rounded up, plus one
- * for a device clock a little faster than the host's (feedback asks for
- * it).
+ * §7.4): the most frames an interval can bring fit its payload, the rate
+ * is inside its limits, and it is one the alternate lists, if it lists
+ * any. The most is the nominal count rounded up, plus its headroom
+ * (uacAltHeadroom()).
  * @alt: the alternate.
  * @rate: the rate in Hz.
  *
@@ -147,15 +191,24 @@ BOOL uacAltCarries(const struct UacAlt *alt, ULONG rate)
 {
     const struct UacEndpoint *data = &alt->ua_Data;
     ULONG perSecond = uacBusPerSecond(data) >> data->uep_IntervalShift;
-    ULONG frames = (rate + perSecond - 1) / perSecond + 1;
     ULONG frameBytes = (ULONG) alt->ua_Format.ufo_Subslot * alt->ua_Format.ufo_Channels;
     BOOL limited = alt->ua_RateMin || alt->ua_RateMax;
 
-    if(!perSecond || (frames * frameBytes > data->uep_Payload))
+    if(!perSecond)
     {
         return FALSE;
     }
-    return !limited || ((rate >= alt->ua_RateMin) && (rate <= alt->ua_RateMax));
+    ULONG frames = (rate + perSecond - 1) / perSecond + uacAltHeadroom(alt);
+
+    if(frames * frameBytes > data->uep_Payload)
+    {
+        return FALSE;
+    }
+    if(limited && ((rate < alt->ua_RateMin) || (rate > alt->ua_RateMax)))
+    {
+        return FALSE;
+    }
+    return uacAltLists(alt, rate);
 }
 
 /**

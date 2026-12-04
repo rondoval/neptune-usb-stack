@@ -261,6 +261,19 @@ def test_a_selector_on_the_record_path_gives_its_pins_as_inputs(host):
 
 
 @pytest.mark.unit
+@pytest.mark.covers('design §7.3 input gain')
+@pytest.mark.parametrize('pins, level', [([5], 'input on entity 5'), ([5, 20], 'input on none')],
+                         ids=['one pin', 'two pins'])
+def test_the_input_level_is_found_behind_a_selector_only_when_it_has_one_pin(host, pins, level):
+    """A selector with one pin chooses nothing, so the volume behind it serves the one input."""
+    ac = [u.input_terminal(20, 0x0603, 9, 2), u.selector_unit(21, pins), u.output_terminal(22, 0x0101, 21, 9)]
+    capture = [u.interface(2, 0, 0, subclass=2),
+               *u.streaming_alternate(2, 1, 22, 2, 2, 16, [u.endpoint(0x82, u.ASYNC_IN, 200)])]
+    dump = mapped(host, u.stereo_function(extra_ac=ac, capture=capture))
+    assert lines(dump, 'level')[1].startswith(level)
+
+
+@pytest.mark.unit
 @pytest.mark.covers('design §7.3 inputs', 'design §11.5 AHIC_Input')
 def test_a_selector_the_host_cannot_set_offers_channel_choices_instead(host):
     ac = [u.input_terminal(20, 0x0603, 9, 2), u.selector_unit(21, [5, 20], controls=0x01),
@@ -349,3 +362,47 @@ def test_channel_names_past_the_last_string_index_are_none(host):
     dump = mapped(host, u.six_channel_function(names=0xfd), names=(1, 2), strings=strings)
     outputs = lines(dump, 'output')
     assert outputs[:3] == ['Out 1-2', 'Channels 3-4', 'Channels 5-6'], outputs
+
+
+def maya44(host, **device):
+    """A 1.0 function whose graph alone would name other units: USB -> FU 8 -> FU 7 -> speaker; line -> FU 10 ->
+    FU 5 -> USB; line -> FU 2 -> speaker."""
+    from harness import uacset10 as v
+    paths = [v.input_terminal(1, 0x0101, 2, config=0x3), v.feature_unit(8, 1, [0x03, 0, 0]),
+             v.feature_unit(7, 8, [0x03, 0, 0]), v.output_terminal(3, 0x0301, 7),
+             v.input_terminal(4, 0x0603, 2, config=0x3), v.feature_unit(10, 4, [0x03, 0, 0]),
+             v.feature_unit(5, 10, [0x03, 0, 0]), v.output_terminal(6, 0x0101, 5),
+             v.feature_unit(2, 4, [0x03, 0, 0]), v.output_terminal(24, 0x0301, 2)]
+    capture = v.stream(2, 6, 2, [v.endpoint(0x82, v.SYNC, 200)])
+    return Dump(host.dump(v.text(v.headset_function(paths=paths, capture=capture), **device)))
+
+
+@pytest.mark.unit
+@pytest.mark.covers('UACX_ROLE', 'behaviour §10 control meanings', 'behaviour §15 control meanings')
+def test_a_unit_the_quirk_set_gives_a_role_is_that_level(host):
+    """The Maya44's feature unit 7 is the master playback, 10 the capture level and 2 the monitor; without the
+    rule the graph gives the first volume each walk reaches. That is unit 2 for the monitor either way: the
+    Corsair test below shows a monitor role that differs from the graph's answer."""
+    plain = lines(maya44(host), 'level')
+    assert [level.split(' volume')[0] for level in plain] == ['output on entity 8', 'input on entity 5',
+                                                              'monitor on entity 2']
+    fixed = maya44(host, vendor=0x0a92, product=0x0091)
+    assert [level.split(' volume')[0] for level in lines(fixed, 'level')] == [
+        'output on entity 7', 'input on entity 10', 'monitor on entity 2']
+    assert fixed.owners()[(7, 'volume', 0)] == 'ahi' and fixed.owners()[(8, 'volume', 0)] == 'user'
+
+
+@pytest.mark.unit
+@pytest.mark.covers('UACX_ROLE', 'behaviour §10 control meanings')
+def test_a_unit_with_a_role_is_never_another_level_s_answer(host):
+    """The Corsair headsets: unit 6, on the playback path, is the side tone, so the output level passes it by;
+    unit 3 is the capture level."""
+    from harness import uacset10 as v
+    paths = [v.input_terminal(1, 0x0101, 2, config=0x3), v.feature_unit(6, 1, [0x03, 0, 0]),
+             v.feature_unit(2, 6, [0x03, 0, 0]), v.output_terminal(9, 0x0301, 2),
+             v.input_terminal(4, 0x0201, 1, config=0x1), v.feature_unit(3, 4, [0x03, 0]),
+             v.output_terminal(8, 0x0101, 3)]
+    capture = v.stream(2, 8, 1, [v.endpoint(0x82, v.SYNC, 100)])
+    text = v.text(v.headset_function(paths=paths, capture=capture), vendor=0x1b1c, product=0x0a3d)
+    levels = [level.split(' volume')[0] for level in lines(Dump(host.dump(text)), 'level')]
+    assert levels == ['output on entity 2', 'input on entity 3', 'monitor on entity 6']

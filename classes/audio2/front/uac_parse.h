@@ -15,6 +15,8 @@
 typedef ULONG (*UacParser)(const struct UacDescSet *set, const struct UacQuirks *quirks, struct UacFunction *out,
                            ULONG room);
 
+ULONG uacParse10(const struct UacDescSet *set, const struct UacQuirks *quirks, struct UacFunction *out,
+                 ULONG room);
 ULONG uacParse20(const struct UacDescSet *set, const struct UacQuirks *quirks, struct UacFunction *out,
                  ULONG room);
 

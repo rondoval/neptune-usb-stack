@@ -1,13 +1,14 @@
 function
   product looped ids 1234:5678 bcd 1.00 speed high
-  adc 2.00 protocol 20 category 08 interfaces 0 count 3 control 0 status 00 0
+  adc 2.00 protocol 20 category 08 interfaces 0 1 2 control 0 status 00 0
   fault none, open clock first
   request pause 0 ms
   interface pause 0 ms
   rate limits 0
+  rate rules 0
   control fixes 0
   status remaps 0
-  model 1128 bytes
+  model 1208 bytes
 dropped
   none
 entities
@@ -26,7 +27,7 @@ clocks
     rates 44100 48000 96000 192000
   terminal 1 domain 1
   terminal 6 domain 1
-  table 368 bytes
+  table 136 bytes
 streams
   interface 1 playback terminal 1 zero 0 active 0 valid 0
     alternate 1: usable formats 00000001 bits 16 subslot 2 channels 2 (FL FR) names 0

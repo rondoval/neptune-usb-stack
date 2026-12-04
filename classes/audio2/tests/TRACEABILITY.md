@@ -2,20 +2,20 @@
 
 Written by `harness/trace.py` (test-strategy §11): every item the suite must cover, with the tests that cover it.
 
-**Uncovered: 0** of 115 items.
+**Uncovered: 0** of 117 items.
 
 ## arch rules
 
 | Item | Tests |
 |---|---|
 | rule 1: layers with one direction | `unit/test_code_gates.py::test_every_host_file_says_whether_it_is_pure_or_ports`, `unit/test_code_gates.py::test_every_include_goes_down_the_layers` |
-| rule 2: version in two seams | `scenario/test_bind.py::test_an_interface_of_another_protocol_is_declined`, `unit/test_parse20.py::test_the_legacy_order_quirk_opens_alternate_first` |
-| rule 3: pure, immutable model | `hw/test_full.py::test_the_forced_fix_is_in_force_after_the_next_bind`, `property/test_properties.py::test_rate_lists_are_sorted_unique_and_inside_the_caps`, `scenario/test_bind.py::test_a_clock_path_of_more_than_eight_selectors_gives_no_domain` and 36 more |
+| rule 2: version in two seams | `scenario/test_bind.py::test_an_interface_of_another_protocol_is_declined`, `scenario/test_bind.py::test_the_glue_takes_the_protocols_the_version_table_has`, `scenario/test_bind10.py::test_a_1_0_headset_binds_as_one_duplex_pair` and 3 more |
+| rule 3: pure, immutable model | `hw/test_full.py::test_the_forced_fix_is_in_force_after_the_next_bind`, `property/test_properties.py::test_rate_lists_are_sorted_unique_and_inside_the_caps`, `scenario/test_bind.py::test_a_clock_path_of_more_than_eight_selectors_gives_no_domain` and 62 more |
 | rule 4: one owner per state | `scenario/test_bind.py::test_a_ready_binding_refuses_an_unknown_command_and_a_dying_one_a_control_list_but_not_its_dump`, `scenario/test_controls.py::test_a_level_on_each_channel_passes_over_a_read_only_one`, `scenario/test_controls.py::test_the_window_sets_a_user_row_and_is_refused_the_rows_others_own` and 6 more |
-| rule 5: decide at open | `hw/test_smoke.py::test_a_packet_goes_every_microframe_with_the_rate_s_frames`, `hw/test_smoke.py::test_the_device_s_feedback_reads_as_the_rate_and_every_value_is_believed`, `hw/test_soak.py::test_an_hour_of_playback_stays_steady` and 20 more |
-| rule 6: quirks are data | `hw/test_full.py::test_the_forced_fix_is_in_force_after_the_next_bind`, `scenario/test_bind.py::test_a_fix_the_settings_force_on_takes_effect_at_bind`, `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind` and 14 more |
-| rule 7: facts checked where they enter | `fuzz/test_fuzz.py::test_the_parser_survives_every_mutation_of_a_fixture`, `hw/test_smoke.py::test_the_device_s_feedback_reads_as_the_rate_and_every_value_is_believed`, `hw/test_soak.py::test_an_hour_of_playback_stays_steady` and 51 more |
-| rule 8: teardown designed with setup | `hw/test_record.py::test_duplex_records_and_plays_on_one_clock`, `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `hw/test_smoke.py::test_no_pair_is_open_once_the_program_freed_its_audio` and 36 more |
+| rule 5: decide at open | `hw/test_smoke.py::test_a_packet_goes_every_microframe_with_the_rate_s_frames`, `hw/test_smoke.py::test_the_device_s_feedback_reads_as_the_rate_and_every_value_is_believed`, `hw/test_soak.py::test_an_hour_of_playback_stays_steady` and 22 more |
+| rule 6: quirks are data | `hw/test_full.py::test_the_forced_fix_is_in_force_after_the_next_bind`, `scenario/test_bind.py::test_a_fix_the_settings_force_on_takes_effect_at_bind`, `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind` and 17 more |
+| rule 7: facts checked where they enter | `fuzz/test_fuzz.py::test_the_1_0_parser_survives_every_mutation_of_a_set`, `fuzz/test_fuzz.py::test_the_parser_survives_every_mutation_of_a_fixture`, `hw/test_smoke.py::test_the_device_s_feedback_reads_as_the_rate_and_every_value_is_believed` and 112 more |
+| rule 8: teardown designed with setup | `hw/test_record.py::test_duplex_records_and_plays_on_one_clock`, `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `hw/test_smoke.py::test_no_pair_is_open_once_the_program_freed_its_audio` and 40 more |
 | rule 9: Half-Sync/Half-Async | `hw/test_loopback.py::test_a_recording_started_on_a_playing_stream_hears_the_tone_whole`, `hw/test_record.py::test_a_mode_that_only_plays_leaves_its_capture_endpoint_idle`, `hw/test_record.py::test_a_recording_gives_the_frames_its_time_promises` and 24 more |
 | rule 10: the binding task as Active Object | `scenario/test_bind.py::test_a_ready_binding_refuses_an_unknown_command_and_a_dying_one_a_control_list_but_not_its_dump`, `scenario/test_controls.py::test_a_wait_is_kept_until_the_cache_moves`, `scenario/test_stream.py::test_a_pair_open_twice_is_refused_and_commands_without_an_open_pair_too` |
 | rule 11: ports and adapters | `scenario/test_controls.py::test_a_wait_is_kept_until_the_cache_moves`, `unit/test_code_gates.py::test_every_host_file_says_whether_it_is_pure_or_ports`, `unit/test_code_gates.py::test_every_include_goes_down_the_layers` |
@@ -24,12 +24,12 @@ Written by `harness/trace.py` (test-strategy §11): every item the suite must co
 
 | Item | Tests |
 |---|---|
-| a mode's AHI entry goes before its object | `hw/test_smoke.py::test_the_class_lets_go_and_its_modes_leave_the_database`, `hw/test_smoke.py::test_the_modes_are_in_ahi_s_database`, `hw/test_soak.py::test_20_binds_and_releases_by_port_keep_no_more_memory_than_without_the_class` and 16 more |
-| registering reserves no bandwidth; close returns to zero | `hw/test_record.py::test_duplex_records_and_plays_on_one_clock`, `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `hw/test_smoke.py::test_no_pair_is_open_once_the_program_freed_its_audio` and 16 more |
-| hooks neither block nor mix | `hw/test_full.py::test_the_hifi_mode_plays_paced_by_the_capture_stream`, `hw/test_loopback.py::test_a_recording_started_on_a_playing_stream_hears_the_tone_whole`, `hw/test_record.py::test_a_mode_that_only_plays_leaves_its_capture_endpoint_idle` and 62 more |
+| a mode's AHI entry goes before its object | `hw/test_smoke.py::test_the_class_lets_go_and_its_modes_leave_the_database`, `hw/test_smoke.py::test_the_modes_are_in_ahi_s_database`, `hw/test_soak.py::test_20_binds_and_releases_by_port_keep_no_more_memory_than_without_the_class` and 17 more |
+| registering reserves no bandwidth; close returns to zero | `hw/test_record.py::test_duplex_records_and_plays_on_one_clock`, `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `hw/test_smoke.py::test_no_pair_is_open_once_the_program_freed_its_audio` and 19 more |
+| hooks neither block nor mix | `hw/test_full.py::test_the_hifi_mode_plays_paced_by_the_capture_stream`, `hw/test_loopback.py::test_a_recording_started_on_a_playing_stream_hears_the_tone_whole`, `hw/test_record.py::test_a_mode_that_only_plays_leaves_its_capture_endpoint_idle` and 65 more |
 | there is always a clock | `hw/test_hands.py::test_the_user_takes_the_device_away_while_a_program_plays`, `hw/test_unplug.py::test_unplug_by_port_while_playing_lets_the_program_play_into_silence`, `hw/test_unplug.py::test_unplug_by_port_while_recording_gives_silent_blocks_to_the_end` and 16 more |
-| release waits for AHI | `hw/test_smoke.py::test_the_class_lets_go_and_its_modes_leave_the_database`, `hw/test_soak.py::test_20_binds_and_releases_by_port_keep_no_more_memory_than_without_the_class`, `hw/test_unplug.py::test_a_release_while_a_program_plays_waits_for_its_close` and 14 more |
-| no suspend while a stream runs | `hw/test_unplug.py::test_suspend_is_refused_while_playing_and_a_resume_writes_the_controls_back`, `scenario/test_controls.py::test_a_resume_writes_a_mixer_s_crosspoints_with_the_channels_as_it_has_no_master`, `scenario/test_controls.py::test_a_resume_writes_the_cache_back_channels_first_and_masters_last` and 6 more |
+| release waits for AHI | `hw/test_smoke.py::test_the_class_lets_go_and_its_modes_leave_the_database`, `hw/test_soak.py::test_20_binds_and_releases_by_port_keep_no_more_memory_than_without_the_class`, `hw/test_unplug.py::test_a_release_while_a_program_plays_waits_for_its_close` and 15 more |
+| no suspend while a stream runs | `hw/test_unplug.py::test_suspend_is_refused_while_playing_and_a_resume_writes_the_controls_back`, `scenario/test_controls.py::test_a_resume_writes_a_mixer_s_crosspoints_with_the_channels_as_it_has_no_master`, `scenario/test_controls.py::test_a_resume_writes_the_cache_back_channels_first_and_masters_last` and 7 more |
 | levels in dB along the master cascade | `hw/test_controls.py::test_ahi_s_output_volume_goes_on_the_master_and_level_0_mutes`, `hw/test_loopback.py::test_output_volume_steps_land_on_their_levels`, `scenario/test_controls.py::test_a_level_on_each_channel_passes_over_a_read_only_one` and 20 more |
 | outputs switch by branch mutes | `scenario/test_controls.py::test_a_branch_mute_on_each_channel_is_set_on_each`, `scenario/test_controls.py::test_choosing_an_output_switches_the_branch_mutes`, `unit/test_portmap.py::test_a_branch_mute_on_each_channel_gives_every_channel_to_the_class` and 2 more |
 | indices from AHI checked | `unit/test_attr.py::test_an_index_beyond_the_count_gets_no_answer` |
@@ -40,7 +40,7 @@ Written by `harness/trace.py` (test-strategy §11): every item the suite must co
 | Item | Tests |
 |---|---|
 | Flow 8: capture transfers in error push nominal counts | `scenario/test_stream.py::test_an_implicit_partner_s_empty_intervals_count_as_nominal`, `scenario/test_stream.py::test_an_implicit_partner_s_failed_intervals_count_as_nominal` |
-| TEAC: re-select after a rate-family change, by the 2.0 order | `scenario/test_stream.py::test_an_explicit_pair_opens_clock_first_then_its_alternate_and_both_endpoints`, `unit/test_quirks.py::test_a_product_row_with_a_prefix_needs_the_prefix` |
+| TEAC: re-select after a rate-family change, by the 2.0 order | `scenario/test_bind10.py::test_a_pair_opens_alternate_first_then_tells_both_endpoints_the_rate`, `scenario/test_stream.py::test_an_explicit_pair_opens_clock_first_then_its_alternate_and_both_endpoints`, `unit/test_quirks.py::test_a_product_row_with_a_prefix_needs_the_prefix` and 1 more |
 | MaxPacketsOnly ignored | `sim/test_sync_bus.py::test_max_packets_only_is_ignored_on_playback` |
 | capture asks for the full payload | `unit/test_capture_ring.py::test_a_ring_sized_as_the_stream_service_sizes_it_takes_full_payload_intervals` |
 | an underrun never stops the transport | `sim/test_bus.py::test_an_underrun_never_stops_the_transport` |
@@ -52,9 +52,9 @@ Written by `harness/trace.py` (test-strategy §11): every item the suite must co
 
 | Item | Tests |
 |---|---|
-| UACQ_IGNORE_CTRL_ERRORS | `unit/test_codec.py::test_with_ignore_control_errors_a_failed_write_counts_as_done` |
+| UACQ_IGNORE_CTRL_ERRORS | `unit/test_codec.py::test_with_ignore_control_errors_a_failed_write_counts_as_done`, `unit/test_codec10.py::test_with_ignore_control_errors_a_failed_write_counts_as_done`, `unit/test_codec10.py::test_with_ignore_control_errors_no_finer_step_is_asked_for` |
 | UACQ_NO_SELECTOR_WRITE | `unit/test_quirks.py::test_the_manufacturer_prefix_decides_a_vendor_rule` |
-| UACQ_CLOCK_FIXED | `scenario/test_stream.py::test_a_fixed_clock_gets_no_rate_request` |
+| UACQ_CLOCK_FIXED | `scenario/test_bind10.py::test_with_clock_fixed_no_endpoint_is_told_the_rate`, `scenario/test_stream.py::test_a_fixed_clock_gets_no_rate_request` |
 | UACQ_SLOW_CLOCK | `scenario/test_stream.py::test_a_slow_clock_is_polled_until_valid`, `scenario/test_stream.py::test_a_slow_clock_whose_validity_read_fails_is_not_polled` |
 | UACQ_RATE_48K_ONLY | `scenario/test_controls.py::test_with_48_khz_only_the_clock_s_range_isn_t_asked_and_48_khz_is_all_it_offers` |
 | UACQ_ALT_RATE_PAIRS | `unit/test_parse20.py::test_focusrite_takes_the_top_rate_from_a_ten_byte_format_descriptor`, `unit/test_parse20.py::test_focusrite_without_the_descriptor_takes_pairs_by_alternate_number`, `unit/test_quirks.py::test_the_manufacturer_prefix_decides_a_vendor_rule` |
@@ -71,21 +71,23 @@ Written by `harness/trace.py` (test-strategy §11): every item the suite must co
 | UACQ_NEVER_ALT0 | `scenario/test_stream.py::test_never_alternate_0_leaves_the_alternate_at_close` |
 | UACQ_FIRST_REQUEST_DELAY | `scenario/test_bind.py::test_a_fix_the_settings_force_on_takes_effect_at_bind`, `scenario/test_bind.py::test_the_motu_m_series_rev_1_waits_four_seconds_before_its_first_request` |
 | UACQ_NO_SUSPEND | `scenario/test_suspend.py::test_the_quirk_no_suspend_refuses_always` |
+| UACQ_NO_RATE_READBACK | `scenario/test_bind10.py::test_with_no_rate_read_back_the_rate_is_set_and_never_read`, `unit/test_quirks.py::test_the_vendor_rules_for_rate_read_back_and_the_wrong_sync_types` |
+| UACQ_SYNC_AS_ADAPTIVE | `scenario/test_bind10.py::test_with_sync_as_adaptive_playback_runs_at_the_nominal_rate_without_its_synch_endpoint`, `unit/test_quirks.py::test_the_vendor_rules_for_rate_read_back_and_the_wrong_sync_types` |
 
 ## quirk fields
 
 | Item | Tests |
 |---|---|
-| uqe_Manufacturer | `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind`, `unit/test_quirks.py::test_a_device_row_for_control_fixes_keeps_what_its_vendor_row_gives`, `unit/test_quirks.py::test_a_device_row_replaces_its_vendor_row` and 3 more |
+| uqe_Manufacturer | `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind`, `unit/test_quirks.py::test_a_device_row_for_control_fixes_keeps_what_its_vendor_row_gives`, `unit/test_quirks.py::test_a_device_row_replaces_its_vendor_row` and 5 more |
 | uqe_RateLimits | `unit/test_parse20.py::test_presonus_rate_limits_go_on_each_alternate`, `unit/test_plan_quirks.py::test_rate_limits_keep_an_alternate_from_other_rates` |
-| uqe_ControlFixes | `scenario/test_controls.py::test_a_constant_cur_serves_the_last_write_and_a_value_goes_at_bind`, `scenario/test_controls.py::test_a_control_left_alone_is_neither_read_nor_written`, `scenario/test_controls.py::test_a_fixed_range_replaces_the_device_s_and_its_lowest_can_mute` and 9 more |
+| uqe_ControlFixes | `scenario/test_controls.py::test_a_constant_cur_serves_the_last_write_and_a_value_goes_at_bind`, `scenario/test_controls.py::test_a_control_left_alone_is_neither_read_nor_written`, `scenario/test_controls.py::test_a_fixed_range_replaces_the_device_s_and_its_lowest_can_mute` and 11 more |
 | uqe_StatusRemaps | `scenario/test_status.py::test_a_board_that_reports_from_the_wrong_ids_is_remapped` |
-| uqe_Product | `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind`, `unit/test_quirks.py::test_a_device_row_for_control_fixes_keeps_what_its_vendor_row_gives`, `unit/test_quirks.py::test_a_device_row_replaces_its_vendor_row` and 3 more |
-| uqe_Bits | `hw/test_full.py::test_the_forced_fix_is_in_force_after_the_next_bind`, `hw/test_full.py::test_the_hifi_mode_plays_paced_by_the_capture_stream`, `scenario/test_bind.py::test_a_fix_the_settings_force_on_takes_effect_at_bind` and 30 more |
-| uqe_SkipInterfaces | `unit/test_parse20.py::test_the_quirk_skip_mask_leaves_an_interface_out` |
-| uqe_Vendor | `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind`, `unit/test_quirks.py::test_a_device_row_for_control_fixes_keeps_what_its_vendor_row_gives`, `unit/test_quirks.py::test_a_device_row_replaces_its_vendor_row` and 3 more |
+| uqe_Product | `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind`, `unit/test_quirks.py::test_a_device_row_for_control_fixes_keeps_what_its_vendor_row_gives`, `unit/test_quirks.py::test_a_device_row_replaces_its_vendor_row` and 5 more |
+| uqe_Bits | `hw/test_full.py::test_the_forced_fix_is_in_force_after_the_next_bind`, `hw/test_full.py::test_the_hifi_mode_plays_paced_by_the_capture_stream`, `scenario/test_bind.py::test_a_fix_the_settings_force_on_takes_effect_at_bind` and 36 more |
+| uqe_SkipInterfaces | `unit/test_parse10.py::test_the_quirk_skip_mask_leaves_a_listed_1_0_interface_out`, `unit/test_parse20.py::test_the_quirk_skip_mask_leaves_an_interface_out` |
+| uqe_Vendor | `scenario/test_controls.py::test_a_fix_for_every_entity_reaches_every_control_of_its_kind`, `unit/test_quirks.py::test_a_device_row_for_control_fixes_keeps_what_its_vendor_row_gives`, `unit/test_quirks.py::test_a_device_row_replaces_its_vendor_row` and 5 more |
 | uqe_RequestPause | `scenario/test_bind.py::test_a_teac_device_pauses_after_every_request_at_bind`, `unit/test_ep0.py::test_the_pause_follows_every_request_failed_or_not`, `unit/test_quirks.py::test_a_device_row_for_control_fixes_keeps_what_its_vendor_row_gives` and 1 more |
-| uqe_InterfacePause | `unit/test_quirks.py::test_a_product_row_with_a_prefix_needs_the_prefix` |
+| uqe_InterfacePause | `unit/test_quirks.py::test_a_product_row_with_a_prefix_needs_the_prefix`, `unit/test_quirks.py::test_the_headsets_that_pause_after_set_interface_are_set_up_in_full_at_every_restart` |
 | uqe_PartnerEndpoint | `unit/test_plan_quirks.py::test_a_fixed_partner_from_the_quirk_table_is_taken_first` |
 | uqe_PartnerInterface | `unit/test_plan_quirks.py::test_a_fixed_partner_from_the_quirk_table_is_taken_first` |
 
@@ -94,9 +96,9 @@ Written by `harness/trace.py` (test-strategy §11): every item the suite must co
 | Item | Tests |
 |---|---|
 | UACCMD_DUMP | `golden/test_golden.py::test_the_dump_of_a_fixture_matches_its_golden_file`, `hw/test_smoke.py::test_the_dump_on_the_amiga_matches_the_host_s_golden_dump`, `unit/test_attr.py::test_a_long_name_is_cut_the_same_for_ahi_and_the_dump` and 1 more |
-| UACCMD_OPEN | `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `scenario/test_controls.py::test_the_highest_rate_setting_caps_an_open_at_once`, `scenario/test_record.py::test_a_pair_with_a_record_half_opens_it_with_the_playback` and 2 more |
+| UACCMD_OPEN | `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `scenario/test_bind10.py::test_a_pair_opens_alternate_first_then_tells_both_endpoints_the_rate`, `scenario/test_controls.py::test_the_highest_rate_setting_caps_an_open_at_once` and 3 more |
 | UACCMD_START | `hw/test_record.py::test_duplex_records_and_plays_on_one_clock`, `scenario/test_record.py::test_a_pair_that_only_plays_leaves_its_capture_endpoint_idle`, `scenario/test_record.py::test_a_recording_on_a_playing_pair_runs_the_capture_endpoint_until_it_stops` and 8 more |
-| UACCMD_STOP | `hw/test_record.py::test_duplex_records_and_plays_on_one_clock`, `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `hw/test_smoke.py::test_no_pair_is_open_once_the_program_freed_its_audio` and 16 more |
+| UACCMD_STOP | `hw/test_record.py::test_duplex_records_and_plays_on_one_clock`, `hw/test_smoke.py::test_each_mode_plays_at_48_khz_on_its_alternate_paced_by_the_feedback`, `hw/test_smoke.py::test_no_pair_is_open_once_the_program_freed_its_audio` and 19 more |
 | UACCMD_CLOSE | `hw/test_smoke.py::test_no_pair_is_open_once_the_program_freed_its_audio` |
 | UACCMD_CTRL_LIST | `scenario/test_controls.py::test_a_range_that_fails_is_not_asked_for_again_before_the_next_open`, `scenario/test_controls.py::test_a_trim_written_by_the_open_has_its_range_when_the_window_lists_it`, `scenario/test_controls.py::test_the_window_lists_every_row_and_a_shown_row_is_read_the_first_time` |
 | UACCMD_CTRL_SET | `scenario/test_controls.py::test_the_window_is_refused_a_control_left_alone`, `scenario/test_controls.py::test_the_window_sets_a_user_row_and_is_refused_the_rows_others_own`, `scenario/test_equalizer.py::test_a_band_is_written_alone_clamped_and_only_when_it_changes` and 1 more |
@@ -104,7 +106,7 @@ Written by `harness/trace.py` (test-strategy §11): every item the suite must co
 | UACCMD_STATUS | `scenario/test_status_page.py::test_a_function_without_a_control_polls_and_shows_nothing_to_read`, `scenario/test_status_page.py::test_a_snapshot_shows_the_jacks_signal_and_clocks_and_sends_no_request` |
 | UACCMD_WATCH | `scenario/test_record.py::test_watching_the_status_page_leaves_the_capture_endpoint_idle`, `scenario/test_status_page.py::test_a_function_without_a_control_polls_and_shows_nothing_to_read`, `scenario/test_status_page.py::test_watching_reads_the_jack_and_signal_rows_and_each_poll_reads_them_again` and 1 more |
 | UACCMD_CTRL_NAME | `unit/test_names.py::test_a_channel_is_named_by_its_position_else_by_its_number`, `unit/test_names.py::test_a_clock_selector_s_pins_are_its_clock_sources`, `unit/test_names.py::test_a_mixer_s_crosspoints_are_named_by_the_channels_they_join` and 9 more |
-| UACCMD_CTRL_BANDS | `scenario/test_equalizer.py::test_a_band_is_written_alone_clamped_and_only_when_it_changes`, `scenario/test_equalizer.py::test_a_band_of_a_row_that_is_no_equalizer_is_refused`, `scenario/test_equalizer.py::test_a_band_that_changes_moves_the_row_so_a_waiting_window_sees_it` and 13 more |
+| UACCMD_CTRL_BANDS | `scenario/test_equalizer.py::test_a_band_is_written_alone_clamped_and_only_when_it_changes`, `scenario/test_equalizer.py::test_a_band_of_a_row_that_is_no_equalizer_is_refused`, `scenario/test_equalizer.py::test_a_band_that_changes_moves_the_row_so_a_waiting_window_sees_it` and 18 more |
 
 ## state transitions
 

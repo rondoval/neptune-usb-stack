@@ -1,8 +1,7 @@
 # USB Audio Class driver - test strategy
 
-> **Status:** in force for the 2.0 stage; the suite is `classes/audio2/tests/` (§3). It says how
-> `usbaudio2.usbclass` is tested, from the first pure function to the regression suite the 2.0
-> stage ends with.
+> **Status:** in force for ADC 2.0 and ADC 1.0; the suite is `classes/audio2/tests/` (§3). It says
+> how `usbaudio2.usbclass` is tested, from the first pure function to its regression suite.
 >
 > **References:** "arch §n" is `architecture.md`, "design §n" is `design.md`, "behaviour §n" is
 > `device-behaviour.md`.
@@ -11,7 +10,7 @@
 
 ## 1. Purpose and principles
 
-**The 2.0 stage ends with a regression suite** that:
+**The class has a regression suite** that:
 - runs each tier with one command;
 - runs unattended, except the tiers that need hands or a screen, which say so;
 - judges every test from data, never by eye, except the by-ear and screen checks listed as such;
@@ -126,16 +125,20 @@ classes/audio2/tests/
 | Module | Tested |
 |---|---|
 | parser | each descriptor kind at its minimum length, one byte short, and with its variable parts; duplicate IDs; the IAD scope rules (behaviour §1); every drop and its reason; cluster fallbacks (behaviour §5); payload per speed; the quirk-driven facts |
+| 1.0 parser | every step of design §4.4 on sets written for it: a non-contiguous collection; a header listing a MIDIStreaming interface; a MIDI-only function; an unlisted streaming interface; 7-byte endpoint descriptors; a synch endpoint that pairs, one that doesn't, one on sync type "none"; a continuous rate range; rates of 0; one alternate per rate; the mono-labelled stereo alternate; a 5.1 function; a mixer unit; a feature unit of control size 1 and 2; each rate-rule kind |
+| codecs | 2.0's table and RANGE layouts; 1.0's table against design §5.4 value by value, the delay conversion both ways over its whole range, mixer bit index to channel numbers, MAX, MIN and RES as one subrange, the finest step |
+| status decoders | 2.0 messages; 1.0 words: several in a transfer, an odd last byte, each originator type, memory changed |
+| endpoint domains | the pairing rule against the table of design §6.4 |
 | graph walk | loops failed or skipped by policy; the 256-ID bound; every visitor's result on a selector path and a branching graph |
 | rates | the three RANGE layouts; bogus subranges; continuous ranges to standard rates; the 1,024 and 384 kHz caps; the 48 kHz quirk |
-| port map | pairs; modes per channel layout; AudioIDs; outputs, branches, inputs; channel choices and their names; owners; rates per mode; every GetAttr answer (`uacPortMapAttr`) |
+| port map | pairs; modes per channel layout; AudioIDs; outputs, branches, inputs; channel choices and their names; owners; a unit's role from the quirk set; rates per mode; every GetAttr answer (`uacPortMapAttr`) |
 | plan | alternate choice (format, bandwidth, ties); sync mode and the partner finders; geometry per speed and bInterval; the step tables chosen |
 | pacer | the packet pattern (44.1 kHz at full speed: nine packets of 44 frames and one of 45 every 10 ms, behaviour §7); exact totals over long runs |
 | feedback decoder | 10.14 and 16.16; values scaled by powers of two; the window; rejection and new detection; the frame-jump and skip-first variants |
 | implicit FIFO | priming; running dry; full; failed intervals |
 | converters | every routine against a plain reference; every route (mono, stereo on a pair, 7.1, both 5.1 folds); packing per subslot; the gain variants; capture offsets and mono |
 | dB | conversions both ways; the master cascade split; −∞; ranges |
-| quirks | product over vendor; the string prefix; forced bits on and off |
+| quirks | product over vendor; the string prefix; forced bits on and off; every device of behaviour §15's lists found in the table with what its list says (the test reads `device-behaviour.md`) |
 | settings | chunks written and read back; a shorter, older chunk gives defaults; a longer, newer one keeps its known fields |
 | state machines | every (state, event) pair: allowed ones reach their state, the others are refused |
 | step runner | a failure at each step undoes exactly the steps done |
@@ -146,6 +149,9 @@ classes/audio2/tests/
 - a 16-bit sample through a 16-bit route comes back unchanged;
 - every AHI slot of a 7.1 route reaches some device channel;
 - rate lists are sorted, unique and inside the caps;
+- every 1.0 status word is dropped or marks rows once;
+- a rate a mode publishes is in both halves' alternates;
+- a 1.0 delay survives the round trip through the codec's conversion;
 - the parser never reads outside the descriptor set (also fuzzed, §6).
 
 **Golden tests:** each fixture's descriptor set, with its replies, gives a dump (design §15.2), and
@@ -153,18 +159,25 @@ the dump must match its `<name>.dump`. `--update-golden` writes new ones; their 
 before it lands. The golden tests run on the host and in the m68k leg.
 
 **Fixtures:**
-- the UMC204HD's set, captured from the device (`devices/umc204hd-fw1.12/`);
+- the UMC204HD's set, captured from the device (`devices/umc204hd-fw1.12/`), and the C-Media
+  dongle's (`devices/cmedia-08bb-2902/`), with the replies it gave on the Amiga;
 - every later device's set, from its dump;
+- 1.0 functions written by hand as sets from the specifications' descriptor tables (§14): ADC
+  1.0's USB microphone and USB telephone (with its three selector units), and BAD 1.0's headphone,
+  microphone and headset. BAD 1.0 gives each descriptor as a table of fields, with mono and stereo
+  variants; the stereo headset with a stereo auxiliary input carries an up/down-mix processing
+  unit, which makes it the fixture for a processing unit left in its defaults;
+- 1.0 sets built in the tests themselves (`harness/uacset10.py`), one per parser rule;
 - hand-written sets for what no device at hand shows: a 7.1 layout, a 5.1 layout of each kind, a
   clock selector path with an external source, a looped graph, two playback streams on one clock,
-  a function with no streamable alternate, every format the 2.0 stage records as not streamable.
+  a function with no streamable alternate, every format the class records as not streamable.
 
 ---
 
 ## 6. Fuzzing
 
-- **Targets:** the parser (a whole descriptor set), the uacset reader, the 2.0 RANGE decoder with the rate list, the
-  status message decoder, the feedback decoder.
+- **Targets:** the 2.0 parser and the 1.0 parser (a whole descriptor set), the uacset reader, the
+  2.0 RANGE decoder with the rate list, the status decoders of both versions, the feedback decoder.
 - **Engines:** libFuzzer with the sanitizers where clang is installed (CI); everywhere, a
   deterministic mutation run in the host harness: bit flips, truncations and length-field edits over
   every fixture.
@@ -201,8 +214,18 @@ and the pairs' states; the counters; the dump.
   SET_INTERFACE at bind;
 - **replay:** a captured fixture with no scenario binds as it bound on the Amiga, and its replies
   are all used;
-- open, start, stop and close per sync mode and per open order: the exact request sequence;
-- each quirk bit run with and without it: the request logs differ exactly where the bit says;
+- open, start, stop and close per sync mode and per open order: the exact request sequence, the
+  1.0 order with the rate sent to the endpoint at every open and to both endpoints of a duplex
+  pair;
+- 1.0 requests: a control that fails n times and then answers is sent again up to 10 times, a
+  timeout never; the rate read-back policy (three failures, a read of 0, the quirk bit); a device
+  that stalls every SET_RES binds with the step it reported (the C-Media dongle's, compared with
+  its dump from the Amiga);
+- 1.0 status words: each answered once; stale rows read when listed, not before; repeats counted;
+- binding: a function without an AudioStreaming interface is declined at information level; the
+  UMC204HD's MIDI function, whose 1.0 header names a 2.0 interface, is declined;
+- each quirk bit, rate-rule kind and fix kind run with and without it: the request logs or the
+  model differ exactly where it says;
 - each fact of design §13.3, and each fact of `behaviour-facts.txt`, by a scenario that reproduces
   the device;
 - a failure at each step of each sequence: the steps done are undone, in reverse;
@@ -247,7 +270,9 @@ the engine's hook bodies and the mix context through the system and AHI ports, w
 
 **The matrix:**
 - sync modes: synchronous; adaptive; explicit feedback in 10.14, in 16.16 and mis-scaled; implicit;
-  implicit playing first;
+  implicit playing first; a 1.0 full-speed synch endpoint that gives a 3-byte value every
+  2^`bRefresh` frames, asked at that period, and one asked every frame that answers empty packets
+  between its values; a 1.0 duplex pair with a synchronous capture endpoint;
 - speed and bInterval: full speed; high speed with bInterval 1 to 4;
 - rates: 44.1, 48, 96, 192 and 384 kHz, where the payload allows;
 - device clock: −500, 0 and +500 ppm;
@@ -271,8 +296,8 @@ case for an hour of stream time.
 
 ## 9. The hardware suite
 
-**Machine and device:** an Amiga reached through amimcp (a PiStorm CM4 for the 2.0 stage), with the
-UMC204HD. A tier is one batched run with the serial log captured; no test crashes the machine on
+**Machine and devices:** an Amiga reached through amimcp (a PiStorm CM4), with the UMC204HD, which
+the tiers below are written for, and the 1.0 devices at hand (below). A tier is one batched run with the serial log captured; no test crashes the machine on
 purpose; a test that needs a person's hands comes last.
 
 **Install:** the suite pushes the class and the rig to `RAM:uac2`. The rig's `LOAD` and `UNLOAD`
@@ -294,7 +319,7 @@ picks another rate than the one asked for.
 | `LOAD`, `UNLOAD`, `DUMP`, `FIXES`, `WINDOW` | the class: load it from a file and wait for a unit; remove and expunge it; its dump (`UCM_UacDump`), with the descriptor set if asked; a unit's forced fixes (`UCM_UacForceFixes`), how `full` forces implicit feedback on the UMC204HD; the device window, opened as Neptune USB opens it (`UCM_OpenBindingCfgWindow` on the binding of the unit's interface, `UCM_UacUnitInterface`) |
 | `MODES`, `PLAY`, `CONTROL`, `OPENS`, `HELD` | AHI's low-level API: the modes with upper word 0x0ADC and their attributes; a tone on a mode, the dump taken just before it stops (`PRIORITY` for `perf`; `CHURN` sets the volume over and over); AHI's five controls set and queried; a mode opened and closed again and again; a mode held while a person takes the device away |
 | `RECORD`, `DUPLEX` | a recording through the sampler hook, saved as raw 16-bit stereo; `DUPLEX` records while a signal plays, set going so its first mixed frame is the signal's first: `TONE`, `PAIR` (5/4 of the tone on the right), `CLICK` (one a second), `LEVELS` (AHI's output volume stepped through 0, −6, −12 and −24 dB and muted); `LATE` plays it alone first, so the recording starts on a running stream |
-| `UNPLUG`, `CYCLE`, `REPLUG`, `SUSPEND`, `POPUPS` | the device: its hub port power-cycled through the hub's class (`UCM_HubPowerCyclePort`), so an unplug needs no hands, then how long the unit took to go and come back; the same for a device by its IDs, the class loaded or not; waiting for a person's unplug and replug; a suspend as Neptune's idle sweep asks for one, and the resume; Neptune's device pop-ups set in memory, for memory checks |
+| `UNPLUG`, `CYCLE`, `FORCE`, `REPLUG`, `SUSPEND`, `POPUPS` | the device: its hub port power-cycled through the hub's class (`UCM_HubPowerCyclePort`), so an unplug needs no hands, then how long the unit took to go and come back; the same for a device by its IDs, the class loaded or not; the forced binding of one of its interfaces set or removed in memory (`psdSetForcedBinding`), in force at its next class scan; waiting for a person's unplug and replug; a suspend as Neptune's idle sweep asks for one, and the resume; Neptune's device pop-ups set in memory, for memory checks |
 
 The device interface (`Play16 OUTPUT=AHI`, `AUDIO:`) is tested too, judged by the class's counters,
 because that is the path most users take.
@@ -351,6 +376,28 @@ on the left, 5/4 of it on the right; `CLICK`: a click a second from the first mi
 - **the report:** `tests/runs/<timestamp>/report.md`, with each test's evidence: the rig's output,
   the dump, the serial slice, and the recordings of failed loopback tests.
 
+**1.0 devices** are run per device with the rig's commands, in one batched round:
+- **against the old class:** on the same boot the old class is measured first (what it publishes,
+  that it plays and records), then the AudioControl interface's binding is forced to this class
+  (the rig's `FORCE`, then `CYCLE`) or the old class is unloaded, and the device bound again. This
+  class must be no worse on any of them;
+- **who binds what:** without a forced binding each 1.0 device goes to the old class and the
+  UMC204HD to this one; with it, the 1.0 device goes to this class and a composite device's other
+  interfaces keep their classes;
+- bind and dump, the dump and descriptor set captured as a fixture; every mode at every rate;
+  record; duplex; AHI's controls read back from the device; unplug by port while playing and while
+  recording; suspend and resume;
+- **the composite camera:** recording from the camera's microphone while its video streams, the
+  case where two classes share one EP0;
+- the UMC204HD's tiers again after a change to code both versions share.
+
+The C-Media dongles 08bb:2902 cover bind, modes, playback, record, duplex, controls, unplug and
+suspend. What a 1.0 device would show and none at hand does: a status endpoint (status words and
+GET_STAT), an asynchronous DAC with a synch endpoint (10.14 feedback and its period on a real
+controller), a record list wider than the playback list, line in and out for the loopback tier.
+The machine's neptune.library is in its Kickstart ROM, so a change to it, such as the endpoint
+attribute the feedback period uses, is tested there by a new ROM.
+
 **Controls the user owns** are reached on hardware only through the device window, which is why the
 `gui` tier exists. Their logic is tested by scenarios (§7).
 
@@ -396,7 +443,11 @@ on the left, 5/4 of it on the right; `CLICK`: a click a second from the first mi
   cyclomatic complexity at most 10 per function, 15 for a function listed with its reason in the
   gate's allow list; no duplicated block of code reported (the rows of const tables are data and are
   left out); a kernel-doc comment on every function; every include down the layers of design §2,
-  written from the class's root, and `usbaudio2.h` included only by the glue and the GUI.
+  written from the class's root, `usbaudio2.h` included only by the glue and the GUI, and a
+  version's wire header (`uac_wire10.h`, `uac_wire20.h`) only by that version's parser and codec
+  and the binding's version table.
+- **The seam check** (arch §11): the 2.0 fixtures' goldens. A change to 1.0 code, or to code both
+  versions share, must leave them as they are.
 
 ---
 
@@ -440,9 +491,14 @@ The hardware suite never runs in CI. Before every hardware round, the host tiers
 
 ## 14. Clean room in testing
 
-- **Fixtures** come from our own devices (the descriptor set after the class's dump: the device window's Save report, or the rig's `DUMP ... DESCRIPTORS`), or are written by hand from the specifications' descriptor tables. None
-  is copied from the specifications' example sections, which are USB-IF material for internal use,
-  and none is derived from another driver.
+- **Fixtures** come from our own devices (the descriptor set after the class's dump: the device
+  window's Save report, or the rig's `DUMP ... DESCRIPTORS`), or are written by hand from the
+  specifications' descriptor tables with the harness's builders (`harness/make_fixtures.py`).
+  - The ADC 2.0 ones are devices of our own invention.
+  - The ADC 1.0 ones model the example devices the specifications describe (ADC 1.0 Appendix B and
+    C; BAD 1.0 §5 to §7): the same topology and values, built field by field with the builders. No
+    bytes are copied from the specifications' example listings.
+  - None is derived from another driver.
 - **Scenario faults** come from `device-behaviour.md`'s text and from our own observations only.
 - **Expected values** come from the specifications, the design and measurement, never from another
   driver's output or source.
@@ -450,12 +506,20 @@ The hardware suite never runs in CI. Before every hardware round, the host tiers
 
 ---
 
-## 15. Exit criteria for the 2.0 stage
+## 15. Exit criteria
 
 - The host tiers pass in CI, the coverage gates are met, and traceability lists no uncovered item.
 - Fuzzing: an hour per target without a finding.
 - Simulation: the full matrix passes, each case for an hour of stream time.
 - On the CM4 with the UMC204HD: `smoke`, `full`, `loopback`, `perf` (against seeded baselines),
   `gui` and `soak` pass, and `hands` has passed once.
-- Every bug fixed during the stage has its regression test.
-- The release notes say what ran only in simulation: adaptive and synchronous streams, and 7.1.
+- On the CM4 with ADC 1.0 devices: the round of §9 passes on at least one playback device, one
+  record device and one duplex device, and no 1.0 device at hand works worse than on the old
+  class.
+- Binding: without a forced binding each 1.0 device at hand goes to the old class and the
+  UMC204HD to this one; with it, the 1.0 device goes to this class and a camera's video still
+  binds.
+- Every bug fixed has its regression test.
+- The release notes say what ran only in simulation: synchronous streams, 1.0 explicit feedback
+  and its feedback period, 1.0 status words and their answer, a record list wider than the
+  playback list, and 7.1.

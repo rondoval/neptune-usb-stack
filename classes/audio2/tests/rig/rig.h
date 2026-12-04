@@ -151,6 +151,7 @@ ULONG rigSignalArgument(const char *argument);
 /* rig_device.c */
 LONG rigUnplug(const struct RigOpen *open, const void *arguments);
 LONG rigCycle(const struct RigOpen *open, const void *arguments);
+LONG rigForce(const struct RigOpen *open, const void *arguments);
 LONG rigReplug(const struct RigOpen *open, const void *arguments);
 LONG rigSuspend(const struct RigOpen *open, const void *arguments);
 LONG rigPopups(const struct RigOpen *open, const void *arguments);

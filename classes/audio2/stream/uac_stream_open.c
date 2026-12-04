@@ -154,8 +154,65 @@ static LONG uacOpenPitch(APTR context)
 }
 
 /**
+ * uacZeroAlternate() - Select alternate 0 of an interface, unless the quirk
+ * "never alternate 0" says no (behaviour §8).
+ * @pair: the pair.
+ * @interface: the interface.
+ */
+static void uacZeroAlternate(struct UacOpenPair *pair, UacInterfaceNumber interface)
+{
+    if(!(uacPairFunction(pair)->uf_Quirks.uq_Bits & UACQ_NEVER_ALT0))
+    {
+        clsEp0SetAlternate(pair->uop_Services->usv_Clock.ucc_Ep0, interface, UAC_ZERO_ALT);
+    }
+}
+
+/**
+ * uacDropCapture() - Leave the pair playing only: its record half can't be
+ * set up.
+ * @pair: the pair.
+ */
+static void uacDropCapture(struct UacOpenPair *pair)
+{
+    pair->uop_Capture.usa_Alt = NULL;
+    pair->uop_Play.upb_Capture.ucp_Ring = NULL;
+}
+
+/**
+ * uacOpenEndpointRates() - Tell the pair's data endpoints the rate, on a
+ * domain whose rate is set there (design §6.4): the pair's stream's, an
+ * implicit partner's, and a record half's on an interface of its own. A
+ * record half that doesn't take it leaves the pair playing only, as one
+ * whose alternate can't be selected does.
+ * @pair: the pair, open on its domain; in the order that selects the
+ *        alternates first.
+ * @domain: the domain.
+ *
+ * Return: 0, or the error of the pair's stream's endpoint or its partner's.
+ */
+static LONG uacOpenEndpointRates(struct UacOpenPair *pair, struct UacDomain *domain)
+{
+    const struct UacStreamServices *services = pair->uop_Services;
+    LONG error = uacClockEndpointRate(&services->usv_Clock, services->usv_Clocks, domain, pair->uop_Plan.upl_Alt);
+
+    if(!error && pair->uop_Implicit)
+    {
+        error = uacClockEndpointRate(&services->usv_Clock, services->usv_Clocks, domain,
+                                     pair->uop_Plan.upl_Partner.usa_Alt);
+    }
+    if(!error && uacOwnCapture(pair) && pair->uop_Selected &&
+       uacClockEndpointRate(&services->usv_Clock, services->usv_Clocks, domain, pair->uop_Capture.usa_Alt))
+    {
+        uacZeroAlternate(pair, pair->uop_Capture.usa_Stream->usi_Interface);
+        uacDropCapture(pair);
+    }
+    return error;
+}
+
+/**
  * uacOpenClock() - Open the stream on its clock domain (open step; design
- * §6.2, §6.3): the first stream sets the rate.
+ * §6.2 to §6.4): the first stream sets the rate, and a domain whose rate is
+ * set on the endpoints tells them (uacOpenEndpointRates()).
  * @context: the pair.
  *
  * Return: 0, or UACERR_CLOCK when the rate can't be set or the domain runs at
@@ -165,7 +222,7 @@ static LONG uacOpenClock(APTR context)
 {
     struct UacOpenPair *pair = context;
     struct UacClockTable *clocks = pair->uop_Services->usv_Clocks;
-    UacDomainRef ref = clocks->uck_TerminalDomain[uacPairStream(pair)->usi_Terminal];
+    UacDomainRef ref = uacClockStreamRef(clocks, uacPairFunction(pair), uacPairStream(pair));
     struct UacDomain *domain = ref ? &clocks->uck_Domains[UAC_INDEX(ref)] : NULL;
     ULONG running = 0;
 
@@ -173,7 +230,7 @@ static LONG uacOpenClock(APTR context)
     {
         return UACERR_CLOCK;
     }
-    if(running != pair->uop_Request.uor_Rate)
+    if((running != pair->uop_Request.uor_Rate) || uacOpenEndpointRates(pair, domain))
     {
         uacClockClose(domain);
         return UACERR_CLOCK;
@@ -194,20 +251,6 @@ static void uacCloseClock(APTR context)
     {
         uacClockClose(pair->uop_Domain);
         pair->uop_Domain = NULL;
-    }
-}
-
-/**
- * uacZeroAlternate() - Select alternate 0 of an interface, unless the quirk
- * "never alternate 0" says no (behaviour §8).
- * @pair: the pair.
- * @interface: the interface.
- */
-static void uacZeroAlternate(struct UacOpenPair *pair, UacInterfaceNumber interface)
-{
-    if(!(uacPairFunction(pair)->uf_Quirks.uq_Bits & UACQ_NEVER_ALT0))
-    {
-        clsEp0SetAlternate(pair->uop_Services->usv_Clock.ucc_Ep0, interface, UAC_ZERO_ALT);
     }
 }
 
@@ -300,8 +343,7 @@ static LONG uacOpenAlternate(APTR context)
     if(uacOwnCapture(pair) &&
        clsEp0SetAlternate(ep0, pair->uop_Capture.usa_Stream->usi_Interface, pair->uop_Capture.usa_Alt->ua_Number))
     {
-        pair->uop_Capture.usa_Alt = NULL;
-        pair->uop_Play.upb_Capture.ucp_Ring = NULL;
+        uacDropCapture(pair);
     }
     pair->uop_Selected = TRUE;
     return 0;

@@ -1,9 +1,9 @@
 # USB Audio Class driver - architecture
 
-> **Status:** the 2.0 stage is built: `usbaudio2.usbclass` in `classes/audio2/`, its AHI driver
-> `usbaudio2` (§10). ADC 1.0, 3.0 and 4.0 are the later stages (§1); after 1.0 the class replaces
-> `usbaudio.usbclass`. It is meant to be the reference design for Neptune class drivers.
-> Decisions: §12.
+> **Status:** ADC 2.0 and ADC 1.0 are built: `usbaudio2.usbclass` in `classes/audio2/`, its AHI
+> driver `usbaudio2` (§10). ADC 3.0 and 4.0 are the later stages (§1). `usbaudio.usbclass` stays
+> beside it and keeps 1.0 functions unless the user forces the binding (§10). It is meant to be the
+> reference design for Neptune class drivers. Decisions: §12.
 >
 > **Documents:** this one says how the class works and why, at the level of components, contexts,
 > ownership and data paths. `design.md` turns it into files, types, algorithms and numbers.
@@ -22,12 +22,11 @@
 ## 1. Goals
 
 - **One class for every UAC version:** ADC 1.0, 2.0, 3.0 (with BADD) and 4.0 functions. Delivery
-  order: **2.0**, then **1.0** (after which `usbaudio.usbclass` is retired), then **3.0**, then
-  **4.0** once hardware exists. A version is added by plugging into two seams (§2, rule 2); the core
-  never branches on it.
+  order: **2.0** and **1.0**, which are built, then **3.0**, then **4.0** once hardware exists. A
+  version is added by plugging into two seams (§2, rule 2); the core never branches on it.
 - **An AHI sound card per audio function:** playback, record and full duplex.
   - Channels: stereo, and 7.1 through AHI 6's multichannel modes.
-  - Samples: PCM in 8 to 32 bits.
+  - Samples: signed PCM in 8 to 32 bits.
   - Rates: what the device's clock offers, up to 384 kHz (§6.4).
   - Controls: AHI's five, where the device has them (§7.8).
 - **Every other control, and the device's state, in the class's own window:** a Controls page for
@@ -41,6 +40,10 @@
 
 **Not in scope:**
 - encoded streams (FMT Type II and III, IEC 61937) and DSD;
+- unsigned 8-bit PCM (PCM8), IEEE float, A-law and µ-law: such an alternate is recorded as not
+  streamable;
+- 1.0 streaming on vendor-class functions, and devices that need a vendor sequence before they
+  work as class devices (`design.md` §13.4);
 - MIDI (`camdusbmidi.usbclass`) and HID buttons (`hid.usbclass`);
 - effect, processing and extension unit controls beyond leaving them in their defaults;
 - vendor mixers;
@@ -217,8 +220,8 @@ flowchart BT
 | **Function model** | Entities (terminals, units, clock entities, connectors, power domains), audio and clock edges, clusters (channels with a normalised spatial position), streaming interfaces with alternates, formats and endpoints, and a control inventory: per entity and channel, which controls exist and whether they are writable or have ranges. Version-specific selector codes do not appear in it. |
 | **Request codec** | One per protocol family: 1.0, 2.0 and 3.0 (one codec, 3.0 adding its requests), 4.0. Above it, four operations on a model control address: read, write, read range, read capabilities, plus commit for 4.0; and the status message decoder. Applies the quirk table's request pacing and retries. Reaches EP0 through the device port. Used only by the binding task. |
 | **Control service** | Control cache with one owner per control (§7.8), dB and linear conversions, the master cascade, applying AHI's values and the user's from the device window, restoring them after resume. |
-| **Clock service** | A terminal's clock resolved through selectors and multipliers to its source, loop-safe, or to the source the user chose; the rate list; set, read back and validity with the tolerance §7.3 describes; one rate per clock domain shared by every stream on it. 1.0 sets the rate on the endpoint instead. |
-| **Status service** | The interrupt endpoint, if the function has one. The decoder turns its messages into events: control changed, range changed, descriptor changed, alternate setting dropped to 0, clock validity changed. Routes them to the control cache, the stream supervisor or a model rebuild. |
+| **Clock service** | A terminal's clock resolved through selectors and multipliers to its source, loop-safe, or to the source the user chose; the rate list; set, read back and validity with the tolerance §7.3 describes; one rate per clock domain shared by every stream on it. 1.0 has no clock entities: its domains are made from the streams' own rate lists, a playback stream sharing one with the record stream that carries all its rates, and the rate is set on each stream's endpoint at every open. |
+| **Status service** | The interrupt endpoint, if the function has one. The decoder turns its messages into events: control changed, range changed, descriptor changed, alternate setting dropped to 0, clock validity changed, and for 1.0 "this entity changed", each word answered as the specification asks. Routes them to the control cache, the stream supervisor or a model rebuild. |
 | **Port map** | Graph analysis, once per bind, through one bounded graph walk: the playback and record streams AHI gets, their outputs and inputs (terminals, and channel choices on multichannel streams), the volume, mute, gain and monitor controls bound to each with their dB ranges, input choice through a selector, output choice through branch mutes, full-duplex pairing, and the owner of every control. Version-neutral. |
 | **Stream service** | The stream plan (§6.1), the open, start, stop and close sequences as step tables, their order a fact of the model (§7.2), the supervisor that re-selects after the device drops a stream to alternate 0, the transport (RT-ISO handlers) and the engine: pacer, rings, converters. |
 | **AHI front end** | Sub-driver vectors, mode publication from the port map with keys, attribute answers without I/O, AHI's five controls, the mix context, the timer clock. |
@@ -436,9 +439,16 @@ sequenceDiagram
   - 3.0 and 4.0 have no `bcdADC` field.
   - In 3.0, an IAD `bFunctionSubClass` of 0x20 to 0x26 is a BADD profile and 0x01 a full 3.0
     function (ADC 3.0 A.2).
-  - An unknown code is declined.
+  - A code no built version serves is declined: the glue asks the version table, so the codes
+    the class binds are written once.
 - **Which interfaces belong to the function:** 1.0 lists them in its AudioControl header. 2.0 and
-  later use the Interface Association (ADC 2.0 §4.6).
+  later use the Interface Association (ADC 2.0 §4.6). A 1.0 header's list is not trusted where it
+  names an interface that a later version's AudioControl interface owns.
+- **A function without an AudioStreaming interface is declined,** for every version, from its
+  descriptors and before any request. A USB MIDI device has an AudioControl interface whose header
+  lists only its MIDIStreaming interface; without the rule each one would take a binding task and
+  a unit. A control-only function, such as speakers with USB volume and analogue audio, gets no
+  window either.
 - **ADC 4.0 multi-mode devices** enumerate at a base level (2.0 or 4.0) and advertise a higher one
   in a BOS `HRL_FUNCTION` capability (ADC 4.0 Table 8-1).
   - The binding switches up with the write-once `SWITCH_FUNCTION` request, then fetches the function
@@ -599,10 +609,21 @@ It makes bring-up and bug reports possible without AHI.
 | Interrupt | 2-byte status + GET_STAT | 6-byte message | 6-byte message | headset adapter only | header + body |
 | Reaching this level | - | - | a configuration other than index 0 (§9) | as 3.0 | `SWITCH_FUNCTION` from a 2.0 base |
 
-The 2.0 codec and parser are written first. 1.0 adds its parser, its codec and its status decoder,
-and sets the facts "rate on the endpoint" and "alternate before rate" in its model; nothing else
-changes. BADD is a descriptor source, not a parser: its profile tables feed the 3.0 parser, which
-then never knows the descriptors were absent. The profile table approach follows BADD §3 and
+1.0 is a parser, a codec and a status decoder beside 2.0's, and the facts "rate on the endpoint"
+and "alternate before rate" in its model. What reaches past the two seams is a model fact or a
+table, never a version test:
+- the rate lists a 1.0 alternate carries, as neutral numbers in the model;
+- clock domains made from streams where there are no clock entities (§4, `design.md` §6.4);
+- the number of further attempts at a failed unit request, a member of the version table;
+- an interrupt word that names an entity, not a control: the control service reads that entity's
+  values AHI or the class owns, marks its others stale and reads those when they are next needed;
+- the answer the 1.0 interrupt asks for (GET_STAT), an operation only the 1.0 codec has.
+
+The engine's hooks, the converters, the AHI front end, the binding task, the settings and the
+windows have no 1.0 code.
+
+BADD is a descriptor source, not a parser: its profile tables feed the 3.0 parser, which then
+never knows the descriptors were absent. The profile table approach follows BADD §3 and
 chapter 6, where every class-specific descriptor is fixed by the profile.
 
 ---
@@ -644,10 +665,20 @@ chapter 6, where every class-specific descriptor is fixed by the profile.
 
 ## 10. Coexistence and migration
 
-- **While both classes exist, they split by version:**
-  - `usbaudio.usbclass` binds 1.0 only; it already declines 2.0;
-  - the new class binds 2.0 only.
-- **At the 1.0 stage** the new class takes 1.0 too, and the old one leaves the distribution.
+- **Both classes are in the distribution, and the old one is asked first.** neptune.library asks
+  classes in priority order; `usbaudio2.usbclass` has priority -1, below the 0 of
+  `usbaudio.usbclass`:
+  - a 1.0 function goes to the old class when it accepts it (`bcdADC` 0x0100 and an AudioStreaming
+    interface in the collection), and to this class when it declines;
+  - a 2.0 function goes to this class, since the old one declines it.
+- **The user chooses this class for a 1.0 device by a forced binding** of its AudioControl
+  interface to `usbaudio2.usbclass`, in Neptune USB's device window. The library then asks only
+  this class for that interface and skips the glue's test; the binding task still parses, so an
+  interface the class cannot serve ends as a fault and no unit. Forcing the whole device works for
+  an audio-only device; on a composite one (a camera) it would keep the other classes from their
+  interfaces, so there the interface is forced.
+- **The old class will be retired** in a later release, which is why the release notes ask users
+  to try their 1.0 devices on this class; what it takes is in `design.md` §13.4.
 - **Names:** `usbaudio2.usbclass`. Its AHI driver is `usbaudio2`: the library `usbaudio2.audio`,
   which the class adds to the library list itself, as today's class does with `usbaudio.audio`.
   It is never a file in `DEVS:AHI`.
@@ -686,8 +717,9 @@ chapter 6, where every class-specific descriptor is fixed by the profile.
   0x001F0021.
 - **Today's 0x003B is in no list.** UAE's `uaesnd.audio` uses it too, so the two drivers' IDs
   collide on a UAE system with Neptune. It goes away with the old class.
-- **Migration:** at the 1.0 stage, an AHI preferences unit set to a 0x003B mode has to be set
-  again. The release notes of that stage say so.
+- **Migration:** a 1.0 device that moves from the old class to this one changes its mode IDs from
+  0x003Bxxxx to 0x0ADCxxxx and its driver from `usbaudio` to `usbaudio2`, so an AHI preferences
+  unit set to a 0x003B mode has to be set again.
 - **IDs in use, all avoided:**
   - **AHI's list:** 0x01 to 0x46 with gaps, and 0x200.
   - **Seen in drivers but not on the list:** 0x04 (Aura, a gap in the list), 0x3B, 0x40, 0x41,
@@ -714,10 +746,13 @@ chapter 6, where every class-specific descriptor is fixed by the profile.
   - asynchronous with explicit feedback: most UAC 2.0 DACs and interfaces, and the UMC204HD by its
     descriptors;
   - implicit feedback: the UMC204HD, as `device-behaviour.md` lists it, with the fixes forced on;
-  - adaptive and synchronous: cheap adapters, mostly 1.0.
+  - adaptive: the C-Media dongles 08bb:2902, full-speed 1.0 devices with adaptive playback and
+    capture (`devices/cmedia-08bb-2902/`);
+  - synchronous: cheap adapters, mostly 1.0.
 
-  The UMC204HD is the only device at hand. Adaptive and synchronous streams, and 7.1, are proven in
-  simulation until a device turns up, and the release notes say so.
+  The UMC204HD and the dongles are the devices at hand. Synchronous streams, 1.0 explicit feedback,
+  1.0 status words and 7.1 are proven in simulation until a device turns up, and the release notes
+  say so.
 - **The diagnostics view** (§7.7) serves bring-up and bug reports, and its descriptor-set text
   becomes host-test input.
 - **Rule audit at each stage:** the §2 rules checked against the code (`design.md` §16).
@@ -731,7 +766,7 @@ The decisions the design rests on:
 2. **AHI mode IDs:** upper word 0x0ADC, used by no driver found. It is entered in no list, and no
    one is asked (§10.1).
 3. **3.0 configuration preference:** built in the 3.0 stage, not before (§9 item 1).
-4. **Diagnostics view:** in the 2.0 stage (§7.7).
+4. **Diagnostics view:** built with the first version, 2.0 (§7.7).
 5. **Shared helpers:** the generic blocks stay apart from the audio code, as Neptune's shared class
    code in `neptune_class/common/` (§4).
 6. **AHI's 7.1 order:** FL, FR, RL, RR, SL, SR, C, LFE. A 5.1 device folds the missing pair into

@@ -473,4 +473,24 @@ static void uacAmigaIsoFree(APTR context, APTR handler)
     }
 }
 
-const struct UacIsoOps UacAmigaIsoOps = { uacAmigaIsoAlloc, uacAmigaIsoStart, uacAmigaIsoStop, uacAmigaIsoFree };
+/**
+ * uacAmigaIsoPeriod() - Give an endpoint its service interval, ahead of its
+ * alternate's selection.
+ * @context: the UacAmiga.
+ * @interface: the interface.
+ * @alternate: the endpoint's alternate.
+ * @endpoint: the endpoint address.
+ * @shift: the interval is the bus interval << this.
+ */
+static void uacAmigaIsoPeriod(APTR context, UacInterfaceNumber interface, UacAltSetting alternate,
+                              UacEndpointAddress endpoint, UBYTE shift)
+{
+    struct UacAmiga *adapter = context;
+
+    clsIsoPeriod(adapter->uam_Base, adapter->uam_Device, interface, alternate, endpoint, shift);
+}
+
+const struct UacIsoOps UacAmigaIsoOps =
+{
+    uacAmigaIsoAlloc, uacAmigaIsoStart, uacAmigaIsoStop, uacAmigaIsoFree, uacAmigaIsoPeriod
+};

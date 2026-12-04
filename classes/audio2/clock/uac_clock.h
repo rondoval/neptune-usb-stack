@@ -24,6 +24,10 @@
  *    source.
  *  - domain: a source a path ends at. Every stream on it runs at one rate:
  *    the first to open sets it, the others run at it (design §6.3).
+ *  - endpoint domain: a domain of a function without clock entities, whose
+ *    rate is set on each stream's data endpoint (ADC 1.0 §5.2.3.2.3.1). It
+ *    has no source and no path: a playback stream and the record stream
+ *    that can run at each of its rates (uac_clock_endpoint.c).
  *
  * The table is built at bind, into memory sized for the worst case, then
  * packed into memory of its exact size, which the binding keeps; it is fixed
@@ -86,8 +90,9 @@ struct UacDomain
                                                   Differs from udm_Current when the device didn't take it */
 
     UWORD udm_Open;                            /* streams open on it */
-    BOOL udm_Programmable;                     /* its frequency control can be written: the class sets the rate */
-    UacEntityId udm_Source;                    /* the clock source's ID */
+    BOOL udm_Programmable;                     /* its frequency control can be written: the class sets the rate;
+                                                  an endpoint domain's: its first stream has the control */
+    UacEntityId udm_Source;                    /* the clock source's ID; 0: an endpoint domain */
     enum UacClockValidity udm_Valid;           /* its validity as last read */
     enum UacDomainState udm_State;             /* the domain machine's state */
     UBYTE udm_PathLength;                      /* steps in udm_Path, at most UAC_MAX_PATH */
@@ -106,16 +111,35 @@ struct UacClockCall
     struct ClsEp0 *ucc_Ep0;                    /* its waits: the slow clock's polls */
 };
 
-/* A function's clocks: its domains, and which terminal is on which */
+/* A function's clocks: its domains, and which stream is on which */
 struct UacClockTable
 {
     struct UacDomain *uck_Domains;                   /* uck_DomainCount; built: room for one per stream */
     ULONG *uck_RateStore;                            /* the domains' udm_Rates in turn; built: UAC_MAX_RATES each */
     ULONG uck_Size;                                  /* the table's bytes, all its parts */
-    ULONG uck_DomainCount;                           /* one per clock source the streaming terminals reach */
-    UacDomainRef uck_TerminalDomain[UAC_ENTITY_IDS]; /* indexed by terminal ID: the terminal's domain, as its index
-                                                        in uck_Domains plus 1, so the cleared 0 means it has none */
+    ULONG uck_DomainCount;                           /* one per clock source the streaming terminals reach, or
+                                                        the function's endpoint domains */
+    UacDomainRef *uck_StreamDomain;                  /* uck_StreamCount, indexed as uf_Streams: the stream's domain,
+                                                        as its index in uck_Domains plus 1, so the cleared 0 means
+                                                        it has none */
+    ULONG uck_StreamCount;                           /* the function's streams */
+    UBYTE uck_ReadbackFailures;                      /* endpoint rates that could not be read back after a write */
+    BOOL uck_ReadbackOff;                            /* endpoint rates are read back no more (behaviour §5) */
 };
+
+/**
+ * uacClockStreamRef() - Give the domain a stream is on.
+ * @table: the table.
+ * @function: the model the table was built from.
+ * @stream: one of its streams.
+ *
+ * Return: the domain's index in uck_Domains plus 1, 0 if the stream has none.
+ */
+static inline UacDomainRef uacClockStreamRef(const struct UacClockTable *table, const struct UacFunction *function,
+                                             const struct UacStreamIf *stream)
+{
+    return table->uck_StreamDomain[stream - function->uf_Streams];
+}
 
 extern const struct ClsTransition UacDomainMachine[];
 extern const ULONG UacDomainMachineSize;
@@ -125,9 +149,12 @@ void uacClockBuild(const struct UacFunction *function, const struct UacCodec *co
                    const struct UacClockSetting *choices, struct UacSubrange *subranges, struct UacClockTable *table);
 ULONG uacClockPackedSize(const struct UacClockTable *built);
 void uacClockPack(const struct UacClockTable *built, struct UacClockTable *packed);
-const struct UacDomain *uacClockDomain(const struct UacClockTable *table, UacEntityId terminal);
 LONG uacClockOpen(const struct UacClockCall *call, struct UacDomain *domain, ULONG rate, ULONG *running);
 void uacClockClose(struct UacDomain *domain);
+void uacClockBuildEndpoints(const struct UacFunction *function, struct UacSubrange *subranges,
+                            struct UacClockTable *table);
+LONG uacClockEndpointRate(const struct UacClockCall *call, struct UacClockTable *table, struct UacDomain *domain,
+                          const struct UacAlt *alt);
 void uacClockRecheck(const struct UacClockCall *call, struct UacClockTable *table, UacEntityId source);
 
 #endif /* UAC_CLOCK_H */

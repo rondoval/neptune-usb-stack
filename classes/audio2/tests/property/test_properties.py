@@ -5,6 +5,7 @@ import pytest
 from hypothesis import given, settings, strategies as st
 
 from harness import uacset as u
+from harness import uacset10 as v
 
 FL, FR, FC, LFE, BL, BR, SL, SR = 1, 2, 3, 4, 5, 6, 10, 11
 
@@ -77,3 +78,34 @@ def test_every_status_message_is_dropped_or_routed_exactly_once(host, messages):
     assert counts['messages'] == len(messages)
     assert counts['dropped'] + routed == len(messages)
     assert report.clean()
+
+
+SET_10 = v.text(v.headset_function(extra_ac=[v.feature_unit(7, 1, [0x3ff, 0, 0], size=2)]))
+ENTITIES_10 = {1, 2, 3, 4, 5, 6, 7}
+DELAY_WIRE_MAX = 0xffff
+
+
+@pytest.mark.property
+@pytest.mark.covers('design §12.4', 'behaviour §11 the 1.0 status word')
+@settings(max_examples=200)
+@given(st.binary(min_size=0, max_size=4))
+def test_a_1_0_status_word_is_dropped_or_names_an_entity_of_the_model(host, word):
+    event = host.decode_status(SET_10, word)
+    kept = len(word) >= 2 and not word[0] & 0x4f and word[1] in ENTITIES_10
+    assert (event is not None) == kept
+    if kept:
+        assert event == (word[1], host.kind('none'), 0, 0, 0)
+
+
+@pytest.mark.property
+@pytest.mark.covers('design §5.2 values', 'ADC 1.0 §5.2.2.4.3.7')
+@settings(max_examples=100)
+@given(st.integers(min_value=0, max_value=DELAY_WIRE_MAX), st.integers(min_value=0, max_value=0xffffffff))
+def test_a_1_0_delay_survives_the_round_trip_and_never_passes_its_parameter(host, wire, neutral):
+    def line(op, *rest):
+        return ' '.join([op] + [f'{n:x}' for n in (7, host.kind('delay'), 0, 0, 0, *rest)])
+    read, _ = host.wire(SET_10, line('get'), f'get 81 0800 0700 * {wire & 0xff:02x} {wire >> 8:02x}')
+    back, _ = host.wire(SET_10, '\n'.join([line('set', read[0][1]), line('get')]))
+    assert back[1] == read[0]
+    clamped, _ = host.wire(SET_10, '\n'.join([line('set', neutral), line('get')]))
+    assert 0 <= clamped[1][1] <= (DELAY_WIRE_MAX * 8192 + 62) // 125

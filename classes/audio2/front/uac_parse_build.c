@@ -1,8 +1,8 @@
 /*
  *----------------------------------------------------------------------------
- *              usbaudio2 class: the ADC 2.0 parser's model being built
+ *              usbaudio2 class: the parsers' model being built
  *----------------------------------------------------------------------------
- * Pure (design §4.3). The parser runs twice over the same code: a counting
+ * Pure (design §4.3), for every version. A parser runs twice over the same code: a counting
  * pass, then a fill pass into one allocation sized by what the counting pass
  * added. The adders here are the one place that tells the passes apart: an
  * adder always counts, and writes only below what the counting pass added.
@@ -13,7 +13,7 @@
 
 #include <string.h>
 
-#include "front/uac_parse20_internal.h"
+#include "front/uac_parse_internal.h"
 #include "common/cls_memory.h"
 
 #define UAC_MODEL_ALIGN 8
@@ -21,15 +21,17 @@
 /**
  * uacBuildBegin() - Start a pass.
  * @build: the pass, cleared here.
+ * @rules: the version's steps.
  * @set: the descriptor set parsed.
  * @quirks: the quirk set in force.
  * @function: the model to fill, laid out by uacBuildLayout(); NULL to count.
  * @room: what the counting pass added; NULL to count.
  */
-void uacBuildBegin(struct UacBuild *build, const struct UacDescSet *set, const struct UacQuirks *quirks,
-                   struct UacFunction *function, const struct UacBuildCounts *room)
+void uacBuildBegin(struct UacBuild *build, const struct UacParseRules *rules, const struct UacDescSet *set,
+                   const struct UacQuirks *quirks, struct UacFunction *function, const struct UacBuildCounts *room)
 {
     memset(build, 0, sizeof(*build));
+    build->ub_Rules = rules;
     build->ub_Set = set;
     build->ub_Quirks = quirks;
     build->ub_Function = function;
@@ -54,7 +56,8 @@ ULONG uacBuildLayout(const struct UacBuildCounts *counts, struct UacFunction *fu
     ULONG streams = controls + clsAlign(counts->ubc_Controls * sizeof(struct UacControl), UAC_MODEL_ALIGN);
     ULONG alts = streams + clsAlign(counts->ubc_Streams * sizeof(struct UacStreamIf), UAC_MODEL_ALIGN);
     ULONG drops = alts + clsAlign(counts->ubc_Alts * sizeof(struct UacAlt), UAC_MODEL_ALIGN);
-    ULONG size = drops + clsAlign(counts->ubc_Drops * sizeof(struct UacDrop), UAC_MODEL_ALIGN);
+    ULONG rates = drops + clsAlign(counts->ubc_Drops * sizeof(struct UacDrop), UAC_MODEL_ALIGN);
+    ULONG size = rates + clsAlign(counts->ubc_Rates * sizeof(ULONG), UAC_MODEL_ALIGN);
     UBYTE *base = (UBYTE *) function;
 
     if(function)
@@ -65,6 +68,7 @@ ULONG uacBuildLayout(const struct UacBuildCounts *counts, struct UacFunction *fu
         function->uf_Streams = (struct UacStreamIf *) (base + streams);
         function->uf_Alts = (struct UacAlt *) (base + alts);
         function->uf_Drops = (struct UacDrop *) (base + drops);
+        function->uf_Rates = (ULONG *) (base + rates);
         function->uf_Size = size;
     }
     return size;
@@ -196,5 +200,32 @@ void uacBuildDrop(struct UacBuild *build, ULONG offset, UacEntityId entity, enum
         drop->ud_Offset = offset;
         drop->ud_Entity = entity;
         drop->ud_Reason = reason;
+    }
+}
+
+/**
+ * uacBuildRatesAt() - Tell where the next rate added will be, for the
+ * alternate that lists it.
+ * @build: the pass.
+ *
+ * Return: its place in the model's uf_Rates; NULL while counting.
+ */
+const ULONG *uacBuildRatesAt(const struct UacBuild *build)
+{
+    return build->ub_Function ? &build->ub_Function->uf_Rates[build->ub_Added.ubc_Rates] : NULL;
+}
+
+/**
+ * uacBuildRate() - Add a rate an alternate lists.
+ * @build: the pass.
+ * @rate: the rate in Hz.
+ */
+void uacBuildRate(struct UacBuild *build, ULONG rate)
+{
+    ULONG index;
+
+    if(uacBuildTake(&build->ub_Added.ubc_Rates, build->ub_Room.ubc_Rates, &index))
+    {
+        build->ub_Function->uf_Rates[index] = rate;
     }
 }

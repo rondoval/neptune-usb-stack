@@ -335,12 +335,20 @@ LONG uacCommandName(struct UacBinding *binding, struct UacCommand *command)
 /**
  * uacStatusControl() - A cached control's CUR changed, or a connector did
  * (design §12.4, §12.5): its rows are read again, which moves the cache's
- * sequence for a waiting window.
+ * sequence for a waiting window. An event that names an entity and no
+ * control reads only the entity's rows AHI or the class owns, and marks the
+ * others not read: a waiting window lists again, and that reads what it
+ * shows.
  * @binding: the binding.
  * @event: the event.
  */
 void uacStatusControl(struct UacBinding *binding, const struct UacEvent *event)
 {
+    if(event->uev_Address.uad_Kind == UACC_NONE)
+    {
+        uacControlMarkStale(&binding->ub_Controls, event->uev_Address.uad_Entity);
+        return;
+    }
     uacControlReadNamed(&binding->ub_Controls, event->uev_Address.uad_Entity, event->uev_Address.uad_Kind,
                         event->uev_Address.uad_Channel);
 }

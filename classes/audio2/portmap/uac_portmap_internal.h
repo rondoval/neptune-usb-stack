@@ -51,9 +51,10 @@ struct UacTerminalList
 };
 
 /* A search along one walk for the first entity that has a control of a
-   kind (uacFindControlEntity()). The walk goes no further past an entity that feeds
-   too few or too many outputs, or is of us_StopKind; it goes on through an
-   entity us_Passed marks, but never finds it. The port map's searches:
+   kind (uacFindControlEntity()). The walk goes no further past an entity
+   that feeds too few or too many outputs, or is of us_StopKind with a
+   choice of sources; it goes on through an entity us_Passed marks, but
+   never finds it. The port map's searches:
    the volume that feeds every output (us_Least = all of them); an output's
    own mute or volume (one output exactly, on the playback stream's path:
    uacCountStreamReach() counts nothing off it); the input gain below the
@@ -69,8 +70,8 @@ struct UacSearch
     UBYTE us_Least;                          /* the fewest outputs an entity must feed for the walk to pass it */
     UBYTE us_Most;                           /* the most it may feed; UAC_REACH_ANY: no limit */
     enum UacControlKind us_Kind;             /* the control kind looked for; uacFindControlEntity() sets it */
-    enum UacEntityKind us_StopKind;          /* an entity kind the walk doesn't pass, such as the selector; UACE_NONE:
-                                                none */
+    enum UacEntityKind us_StopKind;          /* an entity kind the walk doesn't pass when it has more than one
+                                                source, such as the selector; UACE_NONE: none */
     UacEntityId us_Found;                    /* the result: the entity found, 0 for none */
 };
 
@@ -86,6 +87,7 @@ UacEntityId uacFindControlEntity(struct UacSearch *search, UacEntityId start, en
                                  enum UacControlKind kind);
 UacRowRef uacControlRow(const struct UacFunction *function, UacEntityId entity, enum UacControlKind kind,
                         UacChannel channel);
+UacEntityId uacRoleEntity(const struct UacFunction *function, enum UacRole role);
 UacRowRef uacUnitRow(const struct UacFunction *function, UacEntityId entity, enum UacControlKind kind);
 UacRowRef uacFindBranchControl(const struct UacFunction *function, UacEntityId output, const UBYTE *reach,
                                enum UacControlKind kind);

@@ -26,6 +26,12 @@ def test_every_include_goes_down_the_layers():
 
 
 @pytest.mark.gates
+@pytest.mark.covers('arch rule 2', 'design §3.1')
+def test_a_version_s_wire_layouts_stay_behind_its_seams():
+    assert gates.seam_findings() == []
+
+
+@pytest.mark.gates
 @pytest.mark.covers('design §2 "Host"')
 def test_every_host_file_says_whether_it_is_pure_or_ports():
     assert gates.kind_findings() == []

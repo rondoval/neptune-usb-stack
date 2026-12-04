@@ -38,7 +38,7 @@
 #define UAC_GUI_PATH        256         /* a report's path: its drawer and file name */
 #define UAC_GUI_NOTE        (UAC_GUI_PATH + 64)  /* the line beside Save report: "Saved to <path>", or why not */
 #define UAC_GUI_STATUS_TEXT 4096        /* the Status page's text */
-#define UAC_GUI_FIXES       13          /* the fixes the Fixes page offers (design §14.4) */
+#define UAC_GUI_FIXES       15          /* the fixes the Fixes page offers (design §14.4) */
 #define UAC_GUI_CENTRE      "\33c"      /* MUI's text escape at a line's start: the line centred */
 
 /* What the application returns: the buttons, the menu, a page change, a gadget moved */

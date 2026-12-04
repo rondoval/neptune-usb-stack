@@ -40,6 +40,9 @@
  *     USBAudio2Test CYCLE VENDOR=<id> PRODUCT=<id> [WAIT=<s>]   the same for the device with
  *                                            these IDs, whatever binds to it, this class
  *                                            loaded or not
+ *     USBAudio2Test FORCE VENDOR=<id> PRODUCT=<id> [INTERFACE=<n>] [CLASS=<file name>]   set
+ *                                            the forced binding of an interface of that device,
+ *                                            or remove it; in memory, for its next class scan
  *     USBAudio2Test POPUPS [NEW=<n>] [GONE=<n>] [DEATH=<n>]   Neptune's device pop-up settings
  *                                            (PGCP_* for NEW), as they were, then set in
  *                                            memory as given
@@ -108,6 +111,7 @@ static const struct RigCommand Commands[] =
     { "WINDOW", "UNIT/N/A", rigWindow, RIGN_NEPTUNE | RIGN_CLASS },
     { "UNPLUG", "UNIT/N/A,WAIT/N", rigUnplug, RIGN_NEPTUNE | RIGN_CLASS },
     { "CYCLE", "VENDOR/A,PRODUCT/A,WAIT/N", rigCycle, RIGN_NEPTUNE },
+    { "FORCE", "VENDOR/A,PRODUCT/A,INTERFACE/N,CLASS/K", rigForce, RIGN_NEPTUNE },
     { "POPUPS", "NEW/N,GONE/N,DEATH/N", rigPopups, RIGN_NEPTUNE },
     { "SUSPEND", "UNIT/N/A,HOLD/N,TO/K", rigSuspend, RIGN_NEPTUNE | RIGN_CLASS },
     { "OPENS", "MODE/A,RATE/N,COUNT/N", rigOpens, RIGN_AHI },

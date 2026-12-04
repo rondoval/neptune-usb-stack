@@ -136,6 +136,14 @@ In **Neptune USB** (`SYS:Prefs/NeptuneUSB`):
   which are not in this archive.
 - **The device list**: suspend, resume, power-cycle or safely eject a device by hand;
   power-cycling often revives a device that has stopped responding.
+- **A USB Audio 1.0 device on `usbaudio2`**: `usbaudio` takes these devices by default, and will be
+  removed in a later release, so trying yours on `usbaudio2` now is welcome. To give
+  one to `usbaudio2` instead (feedback pacing, more than two channels, the Controls and Status
+  pages), open the device's window from the device list, right-click its *Audio Control*
+  interface in the interface list and pick `usbaudio2.usbclass`, then unplug the device and plug
+  it in again, or power-cycle it from the device list. *None* in the same menu undoes it. Save the
+  settings to keep the choice. AHI then lists the device under new mode names, so a unit in the
+  AHI preferences that used it has to be set again.
 
 ## Class drivers
 
@@ -149,7 +157,7 @@ Each is `DEVS:USBClasses/<name>.usbclass`.
 | **Serial & modem** | `cdcacm`, `serialpl2303` (PL2303), `serialcp210x` (CP210x) |
 | **Printer** | `printer` (provides `usbparallel.device`) |
 | **Networking (SANA-II)** | `cdceth`, `asixeth` (ASIX), `pegasus` (Pegasus), `dm9601eth` (Davicom DM9601), `moschipeth` (MosChip), `ethwrap`, `rndis`, `lan78xx` (Microchip LAN78xx) |
-| **MIDI & audio** | `simplemidi`, `camdusbmidi` (CAMD), `usbaudio2` (USB Audio 2.0 → `ahi.device`), `usbaudio` (USB Audio 1.0 → `ahi.device`) |
+| **MIDI & audio** | `simplemidi`, `camdusbmidi` (CAMD), `usbaudio2` (USB Audio 2.0, and 1.0 when chosen for a device → `ahi.device`), `usbaudio` (USB Audio 1.0 → `ahi.device`) |
 | **Video** | `usbvideo` (UVC webcams: Motion-JPEG, uncompressed, H.264, H.265 (untested); provides `usbvideo.device`) |
 | **Other** | `bthci` (Bluetooth dongles, as the transport of the Harald stack), `stir4200` (IrDA), `palmpda`, `arosx` (Xbox gamepad) |
 
@@ -184,6 +192,37 @@ Each is `DEVS:USBClasses/<name>.usbclass`.
 - **On `lowlevel.library` older than 40.27**, gamepads have no analogue stick or rumble.
 - **HID sound and key-string actions** need `datatypes.library` and `commodities.library`;
   without them those actions are skipped.
+
+## USB audio devices that are not supported
+
+`usbaudio2` and `usbaudio` serve devices that follow the USB Audio class and carry plain PCM. The
+devices below do not, each in its own way, and none of them was at hand to build and test against.
+
+**Some of these may be added one day, with the help of someone who owns the device.** That is no
+promise: if you have one and are willing to test, open an
+[issue](https://github.com/rondoval/neptune-usb-stack/issues) naming the device, and it may get
+looked into. It would take a few rounds of test builds and diagnostics dumps.
+
+| Devices | Why they are not supported |
+|---|---|
+| Creative SB Extigy and Audigy 2 NX | they need commands of Creative's own before they work as class devices |
+| Remote controls and jack sensing of Creative's USB sound cards (Extigy, Audigy 2 NX, Live! 24-bit External, X-Fi Surround 5.1) | reported in Creative's own way; sound and the ordinary controls do not depend on it |
+| C-Media CM106 and CM6206 based 7.1 adapters, Terratec Aureon 7.1 USB | outputs and the microphone are switched on by writes to the chip's registers |
+| Native Instruments Komplete Audio 6, Traktor Audio 6 and 10 | they become class devices only after a command of their own |
+| Novation Saffire 6 and Twitch, Digidesign Mbox 2 and 3, MOTU MicroBook II, RME Digiface | they need a start-up sequence of their own |
+| TEAC, Esoteric, Denon, Marantz and Luxman DACs with a PCM/DSD switch | the mode is chosen by a command of their own; DSD is not PCM |
+| M-Audio Audiophile USB, Quattro and Fast Track Pro | some of their modes send samples in the opposite byte order |
+| Edirol SD-90 (advanced mode), Roland SC-D70, Dallas DS4201 | they describe their sample format wrongly |
+| Roland and Yamaha devices that stream through a vendor interface | the interface is not marked as USB Audio, though it works like it |
+| Microsoft Xbox Communicator headset | no usable class descriptors |
+| Creative BT-D1 and Live! Cam Sync HD (VF0770), PreSonus AudioBox USB, Bowers & Wilkins PX, Reloop Play, Digidesign Mbox (first model) | their descriptors are wrong or incomplete; the driver has to be told the one format that works |
+| MacroSilicon MS2100, MS2106 and MS2109 HDMI capture sticks (the audio part) | they claim 96 kHz mono and send 48 kHz stereo |
+| Android phones in accessory mode with audio | the descriptor points at the wrong interface |
+| Pioneer and AlphaTheta DJ gear; M-Audio Fast Track C400, C600 and Ultra; Roland OCTO-CAPTURE and QUAD-CAPTURE; Edirol UA-700, UA-25, UA-25EX and UA-4FX; Tascam US-122 MKII; E-Mu 0202, 0204, 0404 and Tracker Pre | protocols of their own, not the USB Audio class: each would need a driver written for it |
+
+Not supported on any device: compressed streams (AC-3, MPEG, DTS), DSD, and samples that are not
+signed PCM (unsigned 8-bit, floating point, A-law, µ-law). Modes in those formats are not offered
+to AHI; a device's PCM modes still work.
 
 ## Version numbers
 

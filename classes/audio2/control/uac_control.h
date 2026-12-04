@@ -136,6 +136,7 @@ BOOL uacControlDbRange(const struct UacControlRow *row, LONG *lowest, LONG *high
 BOOL uacControlKnown(const struct UacControlCache *cache, ULONG row);
 void uacControlFirstRead(struct UacControlCache *cache, ULONG row);
 void uacControlRestore(struct UacControlCache *cache);
+void uacControlMarkStale(struct UacControlCache *cache, UacEntityId entity);
 ULONG uacControlReadNamed(struct UacControlCache *cache, UacEntityId entity, enum UacControlKind kind,
                           UWORD channel);
 

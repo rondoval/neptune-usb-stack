@@ -111,6 +111,13 @@ def test_a_function_without_an_interface_association_is_a_fault(host):
 
 
 @pytest.mark.unit
+@pytest.mark.covers('design §4.1 UACF_NO_STREAMS')
+def test_a_function_without_an_audiostreaming_interface_is_a_fault(host):
+    control_only = u.stereo_function(playback=[], capture=[], interfaces=1)
+    assert parse(host, control_only).fault() == 'no AudioStreaming interface'
+
+
+@pytest.mark.unit
 @pytest.mark.covers('design §4.3 step 1', 'behaviour §1 NuForce')
 def test_an_association_on_the_next_interface_is_accepted(host):
     descriptors = u.stereo_function()

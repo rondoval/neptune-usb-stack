@@ -17,6 +17,7 @@
 #include "common/cls_count.h"
 #include "common/cls_memory.h"
 #include "model/uac_error.h"
+#include "model/uac_wire10.h"
 #include "model/uac_wire20.h"
 #include "quirks/uac_quirks.h"
 
@@ -24,11 +25,16 @@
 #define UAC_STRING_LENGTH       128    /* a string descriptor holds at most 126 characters */
 #define UAC_LOG_LINE            128    /* the room a log line gets, NUL included: the rest is cut */
 
+#define UAC_RETRIES_10 9    /* of a failed 1.0 request: ten attempts in all (behaviour §3) */
+
 /* The versions this stage binds (design §3.1) */
 static const struct UacVersion Versions[] =
 {
     { .uv_Parse = uacParse20, .uv_Codec = &UacCodec20, .uv_Status = uacStatus20,
-      .uv_Protocol = ADC2_PROTOCOL_VERSION_20, .uv_Retries = 0 },
+      .uv_Protocol = ADC_PROTOCOL_20, .uv_Retries = 0 },
+    { .uv_Parse = uacParse10, .uv_Codec = &UacCodec10, .uv_Status = uacStatus10,
+      .uv_Protocol = ADC_PROTOCOL_10, .uv_Retries = UAC_RETRIES_10,
+      .uv_StatusBytes = sizeof(struct Adc1StatusWord) },
 };
 
 /* What the errors (model/uac_error.h) are called in the log, by -error. A
@@ -54,6 +60,7 @@ static const char *const ErrorNames[] =
     [-UACERR_CONTROL] = "the device refused the control's request",
     [-UACERR_NO_ROW] = "no such control row",
     [-UACERR_NO_RECORD] = "no record half",
+    [-UACERR_NO_STREAMS] = "it has no audio stream",
 };
 
 _Static_assert(CLS_COUNT(ErrorNames) == 1 - UACERR_LAST, "a name for every error");
@@ -137,6 +144,37 @@ static void uacBindString(struct UacBinding *binding, UacStringIndex index)
 }
 
 /**
+ * uacBindingVersion() - Find the version table entry of a protocol code.
+ * @protocol: an AudioControl interface's bInterfaceProtocol.
+ *
+ * Return: the entry, or NULL when no version has that code.
+ */
+const struct UacVersion *uacBindingVersion(UBYTE protocol)
+{
+    for(ULONG i = 0; i < CLS_COUNT(Versions); i++)
+    {
+        if(Versions[i].uv_Protocol == protocol)
+        {
+            return &Versions[i];
+        }
+    }
+    return NULL;
+}
+
+/**
+ * uacBindingServes() - Tell whether the class has a version for a protocol
+ * code: what the glue asks before it takes an AudioControl interface
+ * offered to it.
+ * @protocol: the interface's bInterfaceProtocol.
+ *
+ * Return: TRUE if a version serves it.
+ */
+BOOL uacBindingServes(UBYTE protocol)
+{
+    return uacBindingVersion(protocol) != NULL;
+}
+
+/**
  * uacBindVersion() - Pick the version table entry by the AudioControl
  * interface's protocol code (bind step 1).
  * @context: the binding.
@@ -147,15 +185,8 @@ static LONG uacBindVersion(APTR context)
 {
     struct UacBinding *binding = context;
 
-    for(ULONG i = 0; i < CLS_COUNT(Versions); i++)
-    {
-        if(Versions[i].uv_Protocol == binding->ub_Request.ubr_Protocol)
-        {
-            binding->ub_Version = &Versions[i];
-            return 0;
-        }
-    }
-    return UACERR_NO_VERSION;
+    binding->ub_Version = uacBindingVersion(binding->ub_Request.ubr_Protocol);
+    return binding->ub_Version ? 0 : UACERR_NO_VERSION;
 }
 
 /**
@@ -220,8 +251,9 @@ static LONG uacBindQuirks(APTR context)
  * uacBindParse() - Parse the set into the model: count, allocate, fill.
  * @context: the binding.
  *
- * Return: 0, UACERR_NO_MEMORY, or UACERR_FAULT for a function-level fault
- * (design §4.3), after which nothing is kept.
+ * Return: 0, UACERR_NO_MEMORY, or for a function-level fault (design §4.3)
+ * UACERR_FAULT, UACERR_NO_STREAMS for a function without a stream; after
+ * either nothing is kept.
  */
 static LONG uacBindParse(APTR context)
 {
@@ -235,10 +267,12 @@ static LONG uacBindParse(APTR context)
         return UACERR_NO_MEMORY;
     }
     parse(&binding->ub_Set, &binding->ub_Quirks, binding->ub_Function, size);
-    if(binding->ub_Function->uf_Fault)
+    enum UacFault fault = binding->ub_Function->uf_Fault;
+
+    if(fault)
     {
         binding->ub_Function = uacBindFree(binding, binding->ub_Function);
-        return UACERR_FAULT;
+        return (fault == UACF_NO_STREAMS) ? UACERR_NO_STREAMS : UACERR_FAULT;
     }
     return 0;
 }
@@ -276,6 +310,7 @@ static LONG uacBindEp0(APTR context)
     wire->uwi_Function = binding->ub_Function;
     wire->uwi_Set = &binding->ub_Set;
     wire->uwi_Store = &binding->ub_Store;
+    wire->uwi_NoFinerStep = FALSE;
     if(quirks->uq_Bits & UACQ_FIRST_REQUEST_DELAY)
     {
         ports->upo_Ep0->ceo_Delay(ports->upo_Ep0Context, UAC_FIRST_REQUEST_DELAY);
@@ -584,7 +619,9 @@ static const struct ClsStep PublishSteps[] =
 };
 
 /**
- * uacBindFailed() - Log a failed step.
+ * uacBindFailed() - Log a failed step: as an error, or for a function
+ * without a stream as information, since that is every MIDI device's
+ * AudioControl interface and nothing is wrong with it.
  * @binding: the binding.
  * @outcome: what the failure means, ending in a space.
  * @steps: the table.
@@ -601,7 +638,7 @@ static void uacBindFailed(struct UacBinding *binding, const char *outcome, const
     clsStrBufText(&strbuf, steps[failed].cs_Name);
     clsStrBufText(&strbuf, ": ");
     clsStrBufText(&strbuf, ErrorNames[-error]);
-    uacBindLog(binding, UACLOG_ERROR, outcome, line);
+    uacBindLog(binding, (error == UACERR_NO_STREAMS) ? UACLOG_INFO : UACLOG_ERROR, outcome, line);
 }
 
 /**
@@ -620,6 +657,51 @@ static void uacBindServices(struct UacBinding *binding)
     };
 
     binding->ub_Services = services;
+}
+
+/**
+ * uacBindStreamPeriods() - Tell the device port the service interval of
+ * each of a stream's synch endpoints that has a shift (uacBindPeriods()).
+ * @binding: the binding, bound.
+ * @stream: the stream.
+ */
+static void uacBindStreamPeriods(struct UacBinding *binding, const struct UacStreamIf *stream)
+{
+    const struct UacPorts *ports = &binding->ub_Request.ubr_Ports;
+
+    for(ULONG i = 0; i < stream->usi_AltCount; i++)
+    {
+        const struct UacAlt *alt = &binding->ub_Function->uf_Alts[stream->usi_FirstAlt + i];
+        const struct UacEndpoint *synch = &alt->ua_Feedback;
+
+        if(synch->uep_Address && synch->uep_IntervalShift)
+        {
+            ports->upo_Iso->uio_Period(ports->upo_IsoContext, stream->usi_Interface, alt->ua_Number,
+                                       synch->uep_Address, synch->uep_IntervalShift);
+        }
+    }
+}
+
+/**
+ * uacBindPeriods() - Tell the device port the service interval of every
+ * synch endpoint that has another than its bInterval gives (behaviour §6),
+ * before an open selects its alternate. At full speed bInterval gives one
+ * frame (uacFillEndpoint()), so a shift there is the one a 1.0 synch
+ * endpoint's bRefresh gave.
+ * @binding: the binding, bound.
+ */
+static void uacBindPeriods(struct UacBinding *binding)
+{
+    const struct UacFunction *function = binding->ub_Function;
+
+    if(function->uf_Speed > UACS_FULL)
+    {
+        return;
+    }
+    for(ULONG i = 0; i < function->uf_StreamCount; i++)
+    {
+        uacBindStreamPeriods(binding, &function->uf_Streams[i]);
+    }
 }
 
 /**
@@ -643,6 +725,7 @@ LONG uacBind(struct UacBinding *binding)
     }
     binding->ub_Wire.uwi_Set = NULL;
     uacBindServices(binding);
+    uacBindPeriods(binding);
     uacBindingEvent(binding, UACBE_READY);
     return 0;
 }

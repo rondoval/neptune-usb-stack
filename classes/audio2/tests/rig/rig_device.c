@@ -2,8 +2,8 @@
  *----------------------------------------------------------------------------
  *              USBAudio2Test: the device
  *----------------------------------------------------------------------------
- * UNPLUG, CYCLE, REPLUG, SUSPEND and POPUPS: what happens to the device
- * under the class. A hub's class can power-cycle one of its ports
+ * UNPLUG, CYCLE, FORCE, REPLUG, SUSPEND and POPUPS: what happens to the
+ * device under the class. A hub's class can power-cycle one of its ports
  * (UCM_HubPowerCyclePort, as Neptune USB's notify window does): the device
  * behind it goes as if unplugged and comes back, so unplugging needs no
  * hands. Neptune suspends an idle device through psdSuspendDevice(), as its
@@ -38,6 +38,15 @@ struct RigCycleArguments
     const char *rcy_Vendor;     /* the device's vendor ID, hex with 0x */
     const char *rcy_Product;    /* its product ID */
     LONG *rcy_Wait;             /* s to wait for it to go, and as long to come back */
+};
+
+/* FORCE's arguments: VENDOR/A,PRODUCT/A,INTERFACE/N,CLASS/K */
+struct RigForceArguments
+{
+    const char *rfo_Vendor;     /* the device's vendor ID, hex with 0x */
+    const char *rfo_Product;    /* its product ID */
+    LONG *rfo_Interface;        /* the interface's number; 0 when left out */
+    const char *rfo_Class;      /* the class to force, by its file name; left out: the forced binding is removed */
 };
 
 /* SUSPEND's arguments: UNIT/N/A,HOLD/N,TO/K */
@@ -187,6 +196,43 @@ LONG rigCycle(const struct RigOpen *open, const void *arguments)
     rigNumber("gone_ticks", gone);
     rigNumber("back_ticks", back);
     return (back >= 0) ? RIG_PASS : RIG_FAIL;
+}
+
+/**
+ * rigForce() - FORCE: set or remove the forced binding of one interface of
+ * the device with a vendor and product ID, as the interface list of Neptune
+ * USB's device window does. It is kept in the stack's configuration in
+ * memory, not saved, and takes effect at the device's next class scan (CYCLE
+ * brings one).
+ * @open: neptune.library.
+ * @arguments: struct RigForceArguments.
+ *
+ * Return: PASS when the stack stored it.
+ */
+LONG rigForce(const struct RigOpen *open, const void *arguments)
+{
+    const struct RigForceArguments *given = arguments;
+    struct Library *ps = open->ro_Neptune;
+    STRPTR deviceId = NULL;
+    STRPTR interfaceId = NULL;
+
+    psdLockReadPBase();
+    APTR device = psdFindDevice(NULL, DA_VendorID, rigTextNumber(given->rfo_Vendor, 0),
+                                DA_ProductID, rigTextNumber(given->rfo_Product, 0), TAG_END);
+    APTR interface = device ? psdFindInterface(device, NULL, IFA_InterfaceNum, rigOptional(given->rfo_Interface, 0),
+                                               IFA_AlternateNum, 0, TAG_END) : NULL;
+
+    if(interface)
+    {
+        psdGetAttrs(PGA_DEVICE, device, DA_IDString, &deviceId, TAG_END);
+        psdGetAttrs(PGA_INTERFACE, interface, IFA_IDString, &interfaceId, TAG_END);
+    }
+    BOOL stored = deviceId && interfaceId && psdSetForcedBinding((STRPTR) given->rfo_Class, deviceId, interfaceId);
+
+    psdUnlockPBase();
+    rigText("class", given->rfo_Class ? given->rfo_Class : "none");
+    rigNumber("stored", stored ? 1 : 0);
+    return stored ? RIG_PASS : RIG_FAIL;
 }
 
 /**

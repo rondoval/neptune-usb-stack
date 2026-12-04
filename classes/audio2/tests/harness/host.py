@@ -120,7 +120,7 @@ class Host:
         flags = (DUMP_DESCRIPTORS if descriptors else 0) | (DUMP_SUMMARY if summary else 0)
         return self._text_call(self.lib.uac_host_dump, text.encode('latin-1'), flags)
 
-    def bind(self, text, scenario=None, unit=0, fail_allocation=0, mode_limit=64, fail_ahi=False, protocol=0x20,
+    def bind(self, text, scenario=None, unit=0, fail_allocation=0, mode_limit=64, fail_ahi=False, protocol=None,
              descriptors=False, messages=(), fail_status=False, summary=False):
         """Bind a set on the simulated device, dump, release: the report, by section (BindReport). With summary,
         its dump section is the device summary."""
@@ -128,7 +128,8 @@ class Host:
         rules = scenario.encode('latin-1') if scenario is not None else None
         lines = '\n'.join(' '.join(['m'] + [f'{b:02x}' for b in message]) for message in messages).encode('latin-1')
         report = self._text_call(self.lib.uac_host_bind, text.encode('latin-1'), rules, unit, fail_allocation,
-                                 mode_limit, int(fail_ahi), int(fail_status), lines if messages else None, protocol,
+                                 mode_limit, int(fail_ahi), int(fail_status), lines if messages else None,
+                                 -1 if protocol is None else protocol,
                                  (DUMP_DESCRIPTORS if descriptors else 0) | (DUMP_SUMMARY if summary else 0))
         return BindReport(report)
 
@@ -140,18 +141,41 @@ class Host:
                                  interface_pause, retries, script.encode('latin-1'))
         return sections(report)
 
-    def codec(self, text, script, scenario=None):
-        """Bind a set, then send control requests through its codec: ([(error, value, subranges)], requests).
-        The value is a get's, 0 for a set, a range's count; subranges are a range's (min, max, res)."""
-        from harness.bindreport import requests, sections
-        rules = scenario.encode('latin-1') if scenario is not None else None
-        report = sections(self._text_call(self.lib.uac_host_codec, text.encode('latin-1'), rules,
-                                          script.encode('latin-1')))
+    @staticmethod
+    def _codec_report(report):
+        """A codec script's report as ([(error, value, subranges)], requests)."""
+        from harness.bindreport import requests
         results = []
         for line in report['results'].splitlines():
             error, value, *rest = map(int, line.split())
             results.append((error, value, [tuple(rest[i:i + 3]) for i in range(0, len(rest), 3)]))
         return results, requests(report['requests'])
+
+    def codec(self, text, script, scenario=None):
+        """Bind a set, then send control requests through its codec: ([(error, value, subranges)], requests).
+        The value is a get's, 0 for a set, a range's count; subranges are a range's (min, max, res)."""
+        from harness.bindreport import sections
+        rules = scenario.encode('latin-1') if scenario is not None else None
+        report = sections(self._text_call(self.lib.uac_host_codec, text.encode('latin-1'), rules,
+                                          script.encode('latin-1')))
+        return self._codec_report(report)
+
+    def wire(self, text, script, scenario=None):
+        """Parse a set and send control requests through its version's codec, without a bind: codec()'s
+        results, with every request on the wire."""
+        from harness.bindreport import sections
+        rules = scenario.encode('latin-1') if scenario is not None else None
+        report = sections(self._text_call(self.lib.uac_host_wire, text.encode('latin-1'), rules,
+                                          script.encode('latin-1')))
+        return self._codec_report(report)
+
+    def decode_status(self, text, message):
+        """Decode a status message with the set's version's decoder: None for a dropped one, else (entity, kind,
+        channel, interface, attribute)."""
+        data = bytes(message)
+        kept, *event = map(int, self._text_call(self.lib.uac_host_status, text.encode('latin-1'), data,
+                                                len(data)).split())
+        return tuple(event) if kept else None
 
     def controls(self, text, script, scenario=None):
         """Bind a set, which reads its control cache, then run cache operations ("read 3", "set 3 -256", "todb 3
@@ -448,6 +472,10 @@ class Host:
     def force(self, on=0, off=0):
         """Force quirk bits on and off for the parses that follow (the device settings' fixes)."""
         self.lib.uac_host_force(ctypes.c_uint(on), ctypes.c_uint(off))
+
+    def serves(self, protocol):
+        """Whether the class takes an AudioControl interface of this protocol code when Neptune offers it."""
+        return bool(self.lib.uac_host_serves(protocol))
 
     def kind_name(self, kind):
         self.lib.uac_host_kind_name.restype = ctypes.c_char_p

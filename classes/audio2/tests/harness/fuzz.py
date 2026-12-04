@@ -13,12 +13,12 @@ SEED_MESSAGES = bytes([0, 1, 0, 2, 0, 10, 0, 2, 0, 1, 0, 41, 0, 1, 0, 1, 1, 0, 1
 
 
 def seed(target, text):
-    """A libFuzzer target's seed from a fixture: the image (1), the text (2 to 4), or for the status decoder (5)
-    the image's 16-bit length, the image and a few messages."""
+    """A libFuzzer target's seed from a set: the image (1 and 6, the parsers), the text (2 to 4), or for the
+    status decoders (5 and 7) the image's 16-bit length, the image and a few messages."""
     data = image(text)
-    if target == 1:
+    if target in (1, 6):
         return data
-    if target == 5:
+    if target in (5, 7):
         return len(data).to_bytes(2, 'little') + data + SEED_MESSAGES
     return text.encode('latin-1')
 

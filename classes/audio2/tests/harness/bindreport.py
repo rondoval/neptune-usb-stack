@@ -33,6 +33,9 @@ class Request:
             self.length = int(fields[6])
         elif self.kind == 'interface':
             self.interface, self.alternate = int(fields[2]), int(fields[4])
+        elif self.kind == 'period':
+            self.interface, self.alternate, self.endpoint = int(fields[2]), int(fields[3]), int(fields[4], 16)
+            self.shift = int(fields[6])
         else:
             self.milliseconds = int(fields[2])
 

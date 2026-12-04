@@ -2,18 +2,18 @@
  *----------------------------------------------------------------------------
  *                        usbaudio2 class for Neptune
  *----------------------------------------------------------------------------
- * USB Audio Class 2.0 functions as AHI modes. The class's documents are in
- * docs/usbaudio2/: "arch §n" in the comments is architecture.md, "design
- * §n" design.md, "tests §n" and "test-strategy §n" test-strategy.md,
- * "behaviour §n" device-behaviour.md.
+ * USB Audio Class functions, ADC 1.0 and 2.0, as AHI modes. The class's
+ * documents are in docs/usbaudio2/: "arch §n" in the comments is
+ * architecture.md, "design §n" design.md, "tests §n" and "test-strategy §n"
+ * test-strategy.md, "behaviour §n" device-behaviour.md.
  *
  * The class's entry points, as Neptune calls them. Neptune offers each new
  * interface to its classes (UCM_AttemptInterfaceBinding); this class takes
- * the AudioControl interface of an ADC 2.0 function. The function's
- * streaming interfaces are reached through it and never claimed. A taken
- * interface is a unit, numbered 0 to 15 (the number is in its modes'
- * AudioIDs), and runs a binding task of its own (glue/uac_unit.c) until
- * Neptune releases it (UCM_ReleaseInterfaceBinding: the device was
+ * the AudioControl interface of a function whose ADC version it serves. The
+ * function's streaming interfaces are reached through it and never claimed.
+ * A taken interface is a unit, numbered 0 to 15 (the number is in its
+ * modes' AudioIDs), and runs a binding task of its own (glue/uac_unit.c)
+ * until Neptune releases it (UCM_ReleaseInterfaceBinding: the device was
  * unplugged, or the user unbound it).
  *
  * Besides binding and releasing, this file answers Neptune's queries about
@@ -29,7 +29,7 @@
 #include "model/uac_error.h"
 #include "binding/uac_apply.h"
 #include "portmap/uac_attr.h"
-#include "model/uac_wire20.h"
+#include "model/uac_wire.h"
 
 #define UAC_DUMP_UNIT        0     /* UCM_UacDump's arguments */
 #define UAC_DUMP_BUFFER      1
@@ -40,6 +40,9 @@
 #define UAC_FIXES_OFF        2
 #define UAC_NO_UNIT          (-1)
 #define UAC_UTILITY_VERSION  39
+#define UAC_CLASS_PRIORITY   (-1)  /* below usbaudio.usbclass's 0: Neptune asks that class first, so an ADC 1.0
+                                      function is this class's only when that one is absent or declines, or
+                                      when the user forces the binding */
 
 /**
  * libInit() - Set the class base up: utility.library, the unit list and its
@@ -209,8 +212,11 @@ struct UacUnit *usbForceInterfaceBinding(struct NepAudio2Base *base, APTR interf
 }
 
 /**
- * usbAttemptInterfaceBinding() - Bind the AudioControl interface of an
- * ADC 2.0 function; decided on its codes alone, without a request.
+ * usbAttemptInterfaceBinding() - Bind the AudioControl interface of a
+ * function whose ADC version the class serves (uacBindingServes()); decided
+ * on its codes alone, without a request. The binding task then parses, and
+ * a function it cannot serve, such as one without an AudioStreaming
+ * interface, ends as a fault and no unit.
  * @base: the class base.
  * @interface: the interface offered (struct PsdInterface).
  *
@@ -236,7 +242,7 @@ struct UacUnit *usbAttemptInterfaceBinding(struct NepAudio2Base *base, APTR inte
                 TAG_END);
     CloseLibrary(ps);
     BOOL ours = (code == AUDIO_CLASSCODE) && (subclass == ADC_SUBCLASS_AUDIOCONTROL) &&
-                (protocol == ADC2_PROTOCOL_VERSION_20);
+                uacBindingServes((UBYTE) protocol);
 
     return ours ? usbForceInterfaceBinding(base, interface) : NULL;
 }
@@ -278,8 +284,8 @@ struct UacClassAttribute
 
 static const struct UacClassAttribute ClassAttributes[] =
 {
-    { UCCA_Priority, 0 },
-    { UCCA_Description, (IPTR) "USB Audio Class 2.0 devices as AHI modes" },
+    { UCCA_Priority, UAC_CLASS_PRIORITY },
+    { UCCA_Description, (IPTR) "USB Audio devices as AHI modes" },
     { UCCA_HasClassCfgGUI, TRUE },
     { UCCA_HasBindingCfgGUI, TRUE },
     { UCCA_AfterDOSRestart, FALSE },

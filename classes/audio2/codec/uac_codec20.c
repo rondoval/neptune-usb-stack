@@ -17,16 +17,13 @@
 #include <devices/usbhcd_common.h>
 
 #include "codec/uac_codec.h"
+#include "codec/uac_request.h"
 #include "common/cls_bits.h"
 #include "common/cls_count.h"
 #include "model/uac_kinds.h"
 #include "model/uac_wire20.h"
 #include "quirks/uac_quirks.h"
 
-#define UAC_NUMBER_BYTES          4         /* the widest CUR that is one number */
-#define UAC_EQ_HEAD               4         /* a graphic EQ's bmBandsPresent: the bands its CUR or SET carries */
-#define UAC_EQ_ROOM               (UAC_EQ_HEAD + UAC_EQ_BANDS)   /* a graphic EQ's CUR read: every band present */
-#define UAC_EQ_BAND_MASK          ((1UL << UAC_EQ_BANDS) - 1)    /* bmBandsPresent's bands; D31..30 reserved */
 #define UAC_VALID_ROOM            5         /* a valid-alternates CUR read: its length byte, then bits for 0 to 31 */
 #define UAC_RANGE_SUBRANGE_VALUES 3         /* MIN, MAX, RES */
 #define UAC_SETUP_MAX_LENGTH      0xffff    /* the most wLength holds */
@@ -97,19 +94,6 @@ static const struct UacSelector20 Selectors20[] =
     { UACE_NONE, UACC_PITCH, ADC2_EP_PITCH_CONTROL, 1, 0, UACSH_NUMBER },
 };
 
-/* A class request's setup, before it goes out */
-struct UacRequest
-{
-    UWORD urq_Value;         /* wValue: control selector in the high byte, channel in the low */
-    UWORD urq_Index;         /* wIndex: entity in the high byte, interface in the low; or the endpoint address */
-    UWORD urq_Length;        /* CUR: the bytes asked for, the parameter's size or a variable one's room */
-    UBYTE urq_RequestType;   /* bmRequestType: direction, class, interface or endpoint */
-    UBYTE urq_Request;       /* bRequest: ADC2_CUR or ADC2_RANGE */
-    UBYTE urq_RangeWidth;    /* RANGE: the value width, 0 if the control has no RANGE */
-    UBYTE urq_Pad;           /* padding: keeps urq_Exact word-aligned */
-    BOOL urq_Exact;          /* CUR: a short answer is a failure (behaviour §3) */
-};
-
 /**
  * uacSelector20() - Find the row of a control kind on an entity kind.
  * @entity: the entity's UACE_* kind, UACE_NONE for interface and endpoint
@@ -131,19 +115,17 @@ static const struct UacSelector20 *uacSelector20(enum UacEntityKind entity, enum
 }
 
 /**
- * uacEntityKind20() - Give the kind of the entity an address names.
- * @function: the model.
- * @id: the entity ID; 0 for interface and endpoint controls.
- * @kind: set to the entity's UACE_* kind, UACE_NONE for 0.
+ * uacPolicy20() - Say how a request departs from the EP0 policy.
+ * @row: the control's row.
+ * @request: ADC2_CUR or ADC2_RANGE.
+ * @in: TRUE for a GET, FALSE for a SET.
  *
- * Return: FALSE if the model has no entity of that ID.
+ * Return: CLS_EP0F_WHOLE for the CUR read of an exact control, whose short
+ * answer is a failure (behaviour §3); else 0.
  */
-static BOOL uacEntityKind20(const struct UacFunction *function, UacEntityId id, enum UacEntityKind *kind)
+static UBYTE uacPolicy20(const struct UacSelector20 *row, UBYTE request, BOOL in)
 {
-    const struct UacEntity *entity = id ? uacFindEntity(function, id) : NULL;
-
-    *kind = entity ? entity->ue_Kind : UACE_NONE;
-    return !id || entity;
+    return (in && (request == ADC2_CUR) && (row->us_Shape == UACSH_EXACT)) ? CLS_EP0F_WHOLE : 0;
 }
 
 /**
@@ -163,7 +145,7 @@ static const struct UacSelector20 *uacRow20(const struct UacFunction *function, 
 {
     enum UacEntityKind kind;
 
-    if(!uacEntityKind20(function, address->uad_Entity, &kind) || (address->uad_Channel >= ADC2_CONTROL_NUMBERS))
+    if(!uacWireEntityKind(function, address->uad_Entity, &kind) || (address->uad_Channel >= ADC2_CONTROL_NUMBERS))
     {
         return NULL;
     }
@@ -182,36 +164,8 @@ static const struct UacSelector20 *uacRow20(const struct UacFunction *function, 
                              address->uad_Entity ? function->uf_ControlInterface : address->uad_Interface);
     out->urq_Length = row->us_Size;
     out->urq_RangeWidth = row->us_Width;
-    out->urq_Pad = 0;
-    out->urq_Exact = (request == ADC2_CUR) && (row->us_Shape == UACSH_EXACT);
+    out->urq_Policy = uacPolicy20(row, request, in);
     return row;
-}
-
-/**
- * uacSigned20() - Tell whether a kind's values are signed: the dB kinds.
- * @kind: the UACC_* kind.
- *
- * Return: TRUE if they are.
- */
-static BOOL uacSigned20(enum UacControlKind kind)
-{
-    return (uacKind(kind)->uk_Flags & UACKF_DB) ? TRUE : FALSE;
-}
-
-/**
- * uacNumber20() - Read a little-endian value of 1 to 4 bytes as a number.
- * @bytes: the value.
- * @size: its bytes, 1 to UAC_NUMBER_BYTES.
- * @sign: TRUE to sign-extend it.
- *
- * Return: the number.
- */
-static LONG uacNumber20(const UBYTE *bytes, ULONG size, BOOL sign)
-{
-    ULONG value = uacLe(bytes, size);
-    ULONG shift = (UAC_NUMBER_BYTES - size) * CLS_BYTE_BITS;
-
-    return (sign && shift) ? ((LONG) (value << shift)) >> shift : (LONG) value;
 }
 
 /**
@@ -253,7 +207,7 @@ static LONG uacValue20(const struct UacSelector20 *row, enum UacControlKind kind
         case UACSH_VALID:
             return (LONG) uacValid20(bytes, actual);
         default:
-            return uacNumber20(bytes, size, uacSigned20(kind));
+            return uacWireNumber(bytes, size, uacWireSigned(kind));
     }
 }
 
@@ -288,95 +242,11 @@ ULONG uacRange20Decode(const UBYTE *answer, ULONG length, ULONG width, BOOL sign
     {
         const UBYTE *at = answer + header + i * bytes;
 
-        subranges[i].usr_Min = uacNumber20(at, width, sign);
-        subranges[i].usr_Max = uacNumber20(at + width, width, sign);
-        subranges[i].usr_Res = uacNumber20(at + 2 * width, width, sign);
+        subranges[i].usr_Min = uacWireNumber(at, width, sign);
+        subranges[i].usr_Max = uacWireNumber(at + width, width, sign);
+        subranges[i].usr_Res = uacWireNumber(at + 2 * width, width, sign);
     }
     return read;
-}
-
-/**
- * uacWireSetup() - Fill a setup block for a request of a given length.
- * @request: the wire request.
- * @length: the data stage's length, at most UAC_WIRE_REPLY.
- * @setup: the setup.
- */
-static void uacWireSetup(const struct UacRequest *request, ULONG length, struct ClsSetup *setup)
-{
-    setup->cs_RequestType = request->urq_RequestType;
-    setup->cs_Request = request->urq_Request;
-    setup->cs_Value = request->urq_Value;
-    setup->cs_Index = request->urq_Index;
-    setup->cs_Length = (UWORD) length;
-}
-
-/**
- * uacWireRecord() - Record a GET and its answer while binding.
- * @wire: the codec's context; nothing is recorded without a set.
- * @setup: the request.
- * @buffer: the answer.
- * @actual: its length.
- * @error: 0, or the USB error that came instead.
- */
-static void uacWireRecord(struct UacWire *wire, const struct ClsSetup *setup, const UBYTE *buffer, ULONG actual,
-                          LONG error)
-{
-    struct UacReply reply = { buffer, error, setup->cs_Value, setup->cs_Index, (UWORD) actual, setup->cs_Request };
-
-    if(wire->uwi_Set)
-    {
-        uacSetAddReply(wire->uwi_Set, wire->uwi_Store, &reply);
-    }
-}
-
-/**
- * uacWireGet() - Send a GET for a control and record it.
- * @wire: the codec's context.
- * @request: the wire request.
- * @buffer: where the answer goes.
- * @length: how much is asked for.
- * @actual: set to the bytes that came.
- *
- * Return: 0 or a USB error; UHIOERR_RUNTPACKET for a short answer to an
- * exact control.
- */
-static LONG uacWireGet(struct UacWire *wire, const struct UacRequest *request, UBYTE *buffer, ULONG length,
-                       ULONG *actual)
-{
-    struct ClsSetup setup;
-
-    uacWireSetup(request, length, &setup);
-    LONG error = clsEp0Request(wire->uwi_Ep0, &setup, buffer, actual);
-
-    uacWireRecord(wire, &setup, buffer, *actual, error);
-    if(!error && request->urq_Exact && (*actual < length))
-    {
-        error = UHIOERR_RUNTPACKET;
-    }
-    return error;
-}
-
-/**
- * uacWireSend() - Send a SET of a control's CUR (ADC 2.0 §5.2.2).
- * @wire: the wire.
- * @request: the request, its setup made for a SET.
- * @bytes: the parameter block.
- * @length: its bytes.
- *
- * With the quirk "ignore control errors" a failed write counts as done: the
- * devices it names apply writes they fail (behaviour §3).
- *
- * Return: 0 or the USB error.
- */
-static LONG uacWireSend(struct UacWire *wire, const struct UacRequest *request, UBYTE *bytes, ULONG length)
-{
-    struct ClsSetup setup;
-    ULONG actual = 0;
-
-    uacWireSetup(request, length, &setup);
-    LONG error = clsEp0Request(wire->uwi_Ep0, &setup, bytes, &actual);
-
-    return (wire->uwi_Function->uf_Quirks.uq_Bits & UACQ_IGNORE_CTRL_ERRORS) ? 0 : error;
 }
 
 /**
@@ -443,38 +313,8 @@ static LONG uacCodec20Set(APTR context, const struct UacAddress *address, LONG v
 }
 
 /**
- * uacBands20() - Read the bands of a graphic equalizer's CUR answer (ADC
- * 2.0 Table 5-12): bmBandsPresent, then a signed byte per band it names,
- * ascending, in 1/4 dB.
- * @answer: the answer, at least its bmBandsPresent.
- * @actual: the bytes that came.
- * @values: set at n for each band n the answer carries a value for.
- *
- * A short answer gives the bands its bytes reach.
- *
- * Return: the bands it carried values for, bit n for band
- * UAC_EQ_FIRST_BAND + n.
- */
-static ULONG uacBands20(const UBYTE *answer, ULONG actual, LONG *values)
-{
-    ULONG listed = uacLe(answer, UAC_EQ_HEAD) & UAC_EQ_BAND_MASK;
-    ULONG present = 0;
-    ULONG at = UAC_EQ_HEAD;
-
-    for(ULONG band = 0; (band < UAC_EQ_BANDS) && (at < actual); band++)
-    {
-        if(listed & (1UL << band))
-        {
-            values[band] = uacNumber20(&answer[at++], 1, TRUE);
-            present |= 1UL << band;
-        }
-    }
-    return present;
-}
-
-/**
  * uacCodec20GetBands() - Read a graphic equalizer's CUR (ADC 2.0
- * §5.2.5.7.6): the bands present and each one's value (uacBands20()).
+ * §5.2.5.7.6): the bands present and each one's value (uacWireGetBands()).
  * @context: the UacWire.
  * @address: the equalizer.
  * @present: set to the bands read, bit n for band UAC_EQ_FIRST_BAND + n; 0
@@ -490,21 +330,13 @@ static LONG uacCodec20GetBands(APTR context, const struct UacAddress *address, U
     struct UacWire *wire = context;
     struct UacRequest request;
     const struct UacSelector20 *row = uacRow20(wire->uwi_Function, address, ADC2_CUR, TRUE, &request);
-    ULONG actual = 0;
 
     *present = 0;
     if(!row || (row->us_Shape != UACSH_BANDS))
     {
         return UHIOERR_BADPARAMS;
     }
-    LONG error = uacWireGet(wire, &request, wire->uwi_Reply, request.urq_Length, &actual);
-
-    if(error || (actual < UAC_EQ_HEAD))
-    {
-        return error ? error : UHIOERR_RUNTPACKET;
-    }
-    *present = uacBands20(wire->uwi_Reply, actual, values);
-    return 0;
+    return uacWireGetBands(wire, &request, present, values);
 }
 
 /**
@@ -525,23 +357,12 @@ static LONG uacCodec20SetBands(APTR context, const struct UacAddress *address, U
     struct UacWire *wire = context;
     struct UacRequest request;
     const struct UacSelector20 *row = uacRow20(wire->uwi_Function, address, ADC2_CUR, FALSE, &request);
-    UBYTE bytes[UAC_EQ_ROOM];
-    ULONG length = UAC_EQ_HEAD;
 
     if(!row || (row->us_Shape != UACSH_BANDS))
     {
         return UHIOERR_BADPARAMS;
     }
-    bands &= UAC_EQ_BAND_MASK;
-    uacPutLe(bytes, bands, UAC_EQ_HEAD);
-    for(ULONG band = 0; band < UAC_EQ_BANDS; band++)
-    {
-        if(bands & (1UL << band))
-        {
-            bytes[length++] = (UBYTE) values[band];
-        }
-    }
-    return uacWireSend(wire, &request, bytes, length);
+    return uacWireSetBands(wire, &request, bands, values);
 }
 
 /**
@@ -586,7 +407,7 @@ static LONG uacCodec20Range(APTR context, const struct UacAddress *address, stru
                        request.urq_RangeWidth, &actual);
     if(!error)
     {
-        *count = uacRange20Decode(wire->uwi_Reply, actual, request.urq_RangeWidth, uacSigned20(address->uad_Kind),
+        *count = uacRange20Decode(wire->uwi_Reply, actual, request.urq_RangeWidth, uacWireSigned(address->uad_Kind),
                                   subranges, wanted);
     }
     return error;
@@ -603,28 +424,6 @@ const struct UacCodec UacCodec20 =
 
 /* The controls of an AudioStreaming interface, the originator with entity 0 */
 static const enum UacControlKind InterfaceKinds[] = { UACC_ACTIVE_ALTERNATE, UACC_VALID_ALTERNATES };
-
-/**
- * uacStatusOriginator() - Give the entity a status message names, after the
- * quirk set's remaps (behaviour §11).
- * @function: the model.
- * @entity: the ID the message gives.
- *
- * Return: the entity ID the message means.
- */
-static UacEntityId uacStatusOriginator(const struct UacFunction *function, UacEntityId entity)
-{
-    const struct UacQuirks *quirks = &function->uf_Quirks;
-
-    for(ULONG i = 0; i < quirks->uq_StatusRemapCount; i++)
-    {
-        if(quirks->uq_StatusRemaps[i].usr_From == entity)
-        {
-            return quirks->uq_StatusRemaps[i].usr_To;
-        }
-    }
-    return entity;
-}
 
 /**
  * uacStatusStream() - Test whether an interface is one of the function's
@@ -748,7 +547,7 @@ BOOL uacStatus20(const struct UacFunction *function, const UBYTE *message, ULONG
     struct UacAddress address =
     {
         .uad_Channel = uacLowByte(value),
-        .uad_Entity = uacStatusOriginator(function, uacHighByte(index)),
+        .uad_Entity = uacWireOriginator(function, uacHighByte(index)),
         .uad_Kind = UACC_NONE,
         .uad_Interface = uacLowByte(index),
     };

@@ -15,7 +15,6 @@
 #include "common/cls_count.h"
 #include "front/uac_parse20_internal.h"
 
-#define UAC_ENTITY_ID_LENGTH   4     /* the ID is the fourth byte */
 #define UAC_FEATURE_FIXED      6     /* feature unit: bLength = 6 + (ch + 1) * 4 */
 #define UAC_FEATURE_BITMAP     4
 #define UAC_FEATURE_PAIRS      16
@@ -24,20 +23,6 @@
 #define UAC_PROCESSING_FIXED   16    /* processing unit: 16 + p + x, by its table (see uacParseProcessing()) */
 #define UAC_EXTENSION_FIXED    15    /* extension unit: 15 + p */
 #define UAC_UNIT_PINS          7     /* processing, extension: baSourceID from here */
-
-typedef BOOL (*UacEntityParse)(const struct ClsDescWalk *walk, struct UacParsed *parsed);
-
-/* One row per AudioControl descriptor subtype that is an entity */
-struct UacEntityRule
-{
-    /* reads the subtype's fields; FALSE, with upd_Reason set, for an invalid one */
-    UacEntityParse uer_Parse;
-    const enum UacControlKind *uer_Pairs; /* the kind per bit pair; NULL: controls not parsed */
-    UBYTE uer_PairCount;                  /* entries in uer_Pairs */
-    UBYTE uer_Minimum;                    /* the fixed part, checked before uer_Parse runs */
-    UBYTE uer_Subtype;                    /* ADC2_AC_*, the bDescriptorSubtype */
-    enum UacEntityKind uer_Kind;          /* the entity the descriptor makes */
-};
 
 /* Bit pairs to control kinds (ADC 2.0 §4.7.2) */
 static const enum UacControlKind ClockSourcePairs[] = { UACC_CLOCK_FREQUENCY, UACC_CLOCK_VALIDITY };
@@ -61,48 +46,14 @@ static const enum UacControlKind FeaturePairs[UAC_FEATURE_PAIRS] =
 };
 
 /**
- * uacShort() - Check a descriptor against a minimum length.
- * @parsed: the result; its reason is set when the check fails.
- * @length: the descriptor's bLength.
- * @minimum: what it must hold.
- * @reason: the UACD_* reason a failure gives.
- *
- * Return: TRUE if the descriptor is too short.
- */
-static BOOL uacShort(struct UacParsed *parsed, ULONG length, ULONG minimum, enum UacDropReason reason)
-{
-    if(length >= minimum)
-    {
-        return FALSE;
-    }
-    parsed->upd_Reason = reason;
-    return TRUE;
-}
-
-/**
- * uacNoteControls() - Note where a descriptor's control bitmaps are.
+ * uacNoteCluster() - Note a descriptor's own channel cluster, read.
  * @parsed: the result.
- * @controls: the first bitmap.
- * @bytes: the width of each.
- * @sets: how many: 1, or a feature unit's channels plus the master.
+ * @wire: the cluster as the descriptor holds it.
  */
-static void uacNoteControls(struct UacParsed *parsed, const UBYTE *controls, ULONG bytes, ULONG sets)
+static void uacNoteCluster(struct UacParsed *parsed, const struct Adc2Cluster *wire)
 {
-    parsed->upd_Controls = controls;
-    parsed->upd_ControlBytes = bytes;
-    parsed->upd_ControlSets = sets;
-}
-
-/**
- * uacNoteSources() - Note a descriptor's source IDs.
- * @parsed: the result.
- * @sources: the first ID.
- * @count: how many.
- */
-static void uacNoteSources(struct UacParsed *parsed, const UBYTE *sources, ULONG count)
-{
-    parsed->upd_Entity.ue_Sources = sources;
-    parsed->upd_Entity.ue_SourceCount = (UBYTE) count;
+    uacReadCluster20(wire, &parsed->upd_Cluster);
+    parsed->upd_HasCluster = TRUE;
 }
 
 /**
@@ -198,7 +149,7 @@ static BOOL uacParseInputTerminal(const struct ClsDescWalk *walk, struct UacPars
 
     uacNoteTerminal(parsed, terminal->wTerminalType, terminal->bAssocTerminal, terminal->bCSourceID,
                     terminal->iTerminal);
-    parsed->upd_Cluster = &terminal->Cluster;
+    uacNoteCluster(parsed, &terminal->Cluster);
     uacNoteControls(parsed, terminal->bmControls, sizeof(terminal->bmControls), 1);
     return TRUE;
 }
@@ -237,7 +188,7 @@ static BOOL uacParseOutputTerminal(const struct ClsDescWalk *walk, struct UacPar
  *     11 + p + N  2      the tail (struct Adc2MixerTail): bmControls, iMixer
  *
  * No field gives N: it is what bLength leaves after the rest, bLength -
- * UAC_MIXER_FIXED - p. The bits kept stop at ADC2_MIXER_CONTROLS.
+ * UAC_MIXER_FIXED - p. The bits kept stop at UAC_MIXER_CONTROLS.
  *
  * Return: TRUE if it is valid.
  */
@@ -257,10 +208,10 @@ static BOOL uacParseMixer(const struct ClsDescWalk *walk, struct UacParsed *pars
         (const struct Adc2MixerTail *) (cluster + sizeof(struct Adc2Cluster) + crosspoints);
 
     uacNoteSources(parsed, desc + sizeof(*head), head->bNrInPins);
-    parsed->upd_Cluster = (const struct Adc2Cluster *) cluster;
+    uacNoteCluster(parsed, (const struct Adc2Cluster *) cluster);
     parsed->upd_Crosspoints = cluster + sizeof(struct Adc2Cluster);
-    parsed->upd_CrosspointBytes = (crosspoints < CLS_BIT_BYTES(ADC2_MIXER_CONTROLS)) ? crosspoints
-                                : CLS_BIT_BYTES(ADC2_MIXER_CONTROLS);
+    parsed->upd_CrosspointBytes = (crosspoints < CLS_BIT_BYTES(UAC_MIXER_CONTROLS)) ? crosspoints
+                                : CLS_BIT_BYTES(UAC_MIXER_CONTROLS);
     parsed->upd_Entity.ue_String = tail->iMixer;
     uacNoteControls(parsed, &tail->bmControls, 1, 1);
     return TRUE;
@@ -367,7 +318,7 @@ static BOOL uacParseUnitWithPins(const struct ClsDescWalk *walk, struct UacParse
 
     uacNoteSources(parsed, desc + UAC_UNIT_PINS, unit->bNrInPins);
     parsed->upd_Entity.ue_String = cluster[stringOffset];
-    parsed->upd_Cluster = (const struct Adc2Cluster *) cluster;
+    uacNoteCluster(parsed, (const struct Adc2Cluster *) cluster);
     return TRUE;
 }
 
@@ -427,25 +378,7 @@ static const struct UacEntityRule UacEntityRules[] =
 };
 
 /**
- * uacEntityRule() - Find the rule for an AudioControl descriptor subtype.
- * @subtype: the bDescriptorSubtype.
- *
- * Return: the rule, or NULL for a subtype that is no entity.
- */
-static const struct UacEntityRule *uacEntityRule(UBYTE subtype)
-{
-    for(ULONG i = 0; i < CLS_COUNT(UacEntityRules); i++)
-    {
-        if(UacEntityRules[i].uer_Subtype == subtype)
-        {
-            return &UacEntityRules[i];
-        }
-    }
-    return NULL;
-}
-
-/**
- * uacParseEntity() - Read one AudioControl descriptor as an entity.
+ * uacParseEntity20() - Read one AudioControl descriptor as an entity.
  * @walk: a walk standing on the descriptor.
  * @parsed: the result, cleared here.
  *
@@ -453,86 +386,22 @@ static const struct UacEntityRule *uacEntityRule(UBYTE subtype)
  * upd_Reason set if it is an invalid entity, FALSE with upd_Reason
  * UACD_REASONS if it is no entity at all.
  */
-BOOL uacParseEntity(const struct ClsDescWalk *walk, struct UacParsed *parsed)
+BOOL uacParseEntity20(const struct ClsDescWalk *walk, struct UacParsed *parsed)
 {
-    const struct UacEntityRule *rule = uacEntityRule(walk->cdw_Subtype);
-
-    memset(parsed, 0, sizeof(*parsed));
-    parsed->upd_Reason = UACD_REASONS;
-    if(!rule || (walk->cdw_Type != ADC2_CS_INTERFACE))
-    {
-        return FALSE;
-    }
-    parsed->upd_Entity.ue_Kind = rule->uer_Kind;
-    parsed->upd_Pairs = rule->uer_Pairs;
-    parsed->upd_PairCount = rule->uer_PairCount;
-    if(uacShort(parsed, walk->cdw_Length, UAC_ENTITY_ID_LENGTH, UACD_TOO_SHORT))
-    {
-        return FALSE;
-    }
-    parsed->upd_Entity.ue_ID = walk->cdw_Desc[offsetof(struct Adc2EntityDesc, bEntityID)];
-    if(uacShort(parsed, walk->cdw_Length, rule->uer_Minimum, UACD_TOO_SHORT) ||
-       !rule->uer_Parse(walk, parsed))
-    {
-        return FALSE;
-    }
-    if(!parsed->upd_Entity.ue_ID)
-    {
-        parsed->upd_Reason = UACD_RESERVED_ID;
-        return FALSE;
-    }
-    return TRUE;
+    return uacParseEntityBy(UacEntityRules, CLS_COUNT(UacEntityRules), walk, parsed);
 }
 
 /**
- * uacClusterPositions() - Give a cluster's channels their positions from its
- * channel bits (behaviour §5).
- * @cluster: the cluster, with its channel count and bits set.
- *
- * Set bits go to channels in bit order; channels past them are unknown, bits
- * past the channels are ignored. Without bits, one channel is mono and more
- * take the first positions in order. Raw data has no position at all.
- */
-static void uacClusterPositions(struct UacCluster *cluster)
-{
-    ULONG config = cluster->ucl_Config & ((1UL << ADC2_CHANNEL_POSITIONS) - 1);
-    ULONG channels = (cluster->ucl_Channels < UAC_MAX_CHANNELS) ? cluster->ucl_Channels : UAC_MAX_CHANNELS;
-    ULONG bit = 0;
-
-    memset(cluster->ucl_Position, UACP_UNKNOWN, sizeof(cluster->ucl_Position));
-    if(cluster->ucl_Config & ADC2_CHANNEL_RAW_DATA)
-    {
-        return;
-    }
-    for(ULONG channel = 0; channel < channels; channel++)
-    {
-        while(config && (bit < ADC2_CHANNEL_POSITIONS) && !((config >> bit) & 1))
-        {
-            bit++;
-        }
-        if(bit >= ADC2_CHANNEL_POSITIONS)
-        {
-            break;
-        }
-        cluster->ucl_Position[channel] = (enum UacPosition) (UACP_FL + bit++);
-    }
-    if(!config && (channels == 1))
-    {
-        cluster->ucl_Position[0] = UACP_MONO;
-    }
-}
-
-/**
- * uacReadCluster() - Read a channel cluster (ADC 2.0 §4.1) as the model's,
+ * uacReadCluster20() - Read a channel cluster (ADC 2.0 §4.1) as the model's,
  * its channels' positions given.
  * @wire: the cluster as a descriptor holds it.
  * @cluster: the model's cluster.
  */
-void uacReadCluster(const struct Adc2Cluster *wire, struct UacCluster *cluster)
+void uacReadCluster20(const struct Adc2Cluster *wire, struct UacCluster *cluster)
 {
     memset(cluster, 0, sizeof(*cluster));
     cluster->ucl_Channels = wire->bNrChannels;
     cluster->ucl_Config = uacLe32(wire->bmChannelConfig);
     cluster->ucl_NameString = wire->iChannelNames;
-    uacClusterPositions(cluster);
+    uacClusterPositions(cluster, ADC2_CHANNEL_POSITIONS, ADC2_CHANNEL_RAW_DATA);
 }

@@ -30,7 +30,10 @@
 #define UACQ_NEVER_ALT0          (1UL << 16)  /* stream: no alternate 0 at close */
 #define UACQ_FIRST_REQUEST_DELAY (1UL << 17)  /* glue: 4 s before the first request */
 #define UACQ_NO_SUSPEND          (1UL << 18)  /* glue: never suspended */
-#define UACQ_BITS                19
+#define UACQ_NO_RATE_READBACK     (1UL << 19)  /* clock: an endpoint's rate is not read back */
+#define UACQ_SYNC_AS_ADAPTIVE    (1UL << 20)  /* parser: playback is adaptive, capture synchronous, whatever the
+                                                 endpoints say, and no synch endpoint is looked for */
+#define UACQ_BITS                21
 
 #define UACQ_PAUSE_BUILT_IN      0xff         /* a settings pause that keeps the table's */
 #define UACQ_ANY_PRODUCT         0x10000      /* an entry for a whole vendor */
@@ -45,6 +48,8 @@ struct UacQuirkEntry
     const struct UacControlFix *uqe_ControlFixes;
     /* uqe_StatusRemapCount of them, NULL: none */
     const struct UacStatusRemap *uqe_StatusRemaps;
+    /* uqe_RateRuleCount of them, NULL: none */
+    const struct UacRateRule *uqe_RateRules;
     ULONG uqe_Product;                       /* idProduct, or UACQ_ANY_PRODUCT */
     ULONG uqe_Bits;                          /* UACQ_* */
     ULONG uqe_SkipInterfaces;                /* bit n: interface n left out */
@@ -52,6 +57,7 @@ struct UacQuirkEntry
     UBYTE uqe_RateLimitCount;                /* rows in uqe_RateLimits */
     UBYTE uqe_ControlFixCount;               /* rows in uqe_ControlFixes */
     UBYTE uqe_StatusRemapCount;              /* rows in uqe_StatusRemaps */
+    UBYTE uqe_RateRuleCount;                 /* rows in uqe_RateRules */
     UBYTE uqe_RequestPause;                  /* ms */
     UBYTE uqe_InterfacePause;                /* ms */
     UacEndpointAddress uqe_PartnerEndpoint;  /* fixed implicit partner's address, 0: none */
@@ -64,6 +70,8 @@ void uacQuirkForce(struct UacQuirks *quirks, ULONG forcedOn, ULONG forcedOff, UB
 const char *uacQuirkName(ULONG bit);
 BOOL uacQuirkFixMatches(const struct UacControlFix *fix, const struct UacControl *control);
 BOOL uacQuirkLeavesAlone(const struct UacQuirks *quirks, const struct UacControl *control);
+UacEntityId uacQuirkRoleEntity(const struct UacQuirks *quirks, enum UacRole role);
+BOOL uacQuirkHasRole(const struct UacQuirks *quirks, UacEntityId entity);
 
 extern const struct UacQuirkEntry UacQuirkTable[];
 extern const ULONG UacQuirkTableSize;

@@ -376,17 +376,40 @@ static void (*const StatusHandlers[UACST_TARGETS])(struct UacBinding *binding, c
 };
 
 /**
- * uacBindingStatus() - Serve a status message (design §12.4): decode it by
- * the version, route it, count it.
+ * uacStatusAnswer() - Answer a status message, if the version's messages
+ * are answered (design §12.4), and count how that went. A refused answer
+ * changes nothing: the message is served all the same.
  * @binding: the binding, ready.
  * @message: the message as it came.
  * @length: its length.
  */
-void uacBindingStatus(struct UacBinding *binding, const UBYTE *message, ULONG length)
+static void uacStatusAnswer(struct UacBinding *binding, const UBYTE *message, ULONG length)
+{
+    const struct UacCodec *codec = binding->ub_Version->uv_Codec;
+    BOOL sent = FALSE;
+    LONG error = codec->uco_StatusAnswer ? codec->uco_StatusAnswer(&binding->ub_Wire, message, length, &sent) : 0;
+
+    if(sent)
+    {
+        binding->ub_Status.usc_Answers++;
+        binding->ub_Status.usc_AnswersFailed += error ? 1 : 0;
+    }
+}
+
+/**
+ * uacStatusMessage() - Serve one status message (design §12.4): answer it
+ * if the version asks for that, decode it by the version, route it, count
+ * it.
+ * @binding: the binding, ready.
+ * @message: the message as it came.
+ * @length: its length.
+ */
+static void uacStatusMessage(struct UacBinding *binding, const UBYTE *message, ULONG length)
 {
     struct UacEvent event;
 
     binding->ub_Status.usc_Messages++;
+    uacStatusAnswer(binding, message, length);
     if(!binding->ub_Version->uv_Status(binding->ub_Function, message, length, &event))
     {
         binding->ub_Status.usc_Dropped++;
@@ -398,5 +421,28 @@ void uacBindingStatus(struct UacBinding *binding, const UBYTE *message, ULONG le
     if(StatusHandlers[target])
     {
         StatusHandlers[target](binding, &event);
+    }
+}
+
+/**
+ * uacBindingStatus() - Serve what a transfer on the status endpoint brought
+ * (design §12.4): one message, or, for a version whose messages have a
+ * fixed size, each of those it holds; bytes left over are dropped.
+ * @binding: the binding, ready.
+ * @message: the transfer's bytes.
+ * @length: how many.
+ */
+void uacBindingStatus(struct UacBinding *binding, const UBYTE *message, ULONG length)
+{
+    ULONG size = binding->ub_Version->uv_StatusBytes;
+
+    if(!size)
+    {
+        uacStatusMessage(binding, message, length);
+        return;
+    }
+    for(ULONG at = 0; at + size <= length; at += size)
+    {
+        uacStatusMessage(binding, message + at, size);
     }
 }

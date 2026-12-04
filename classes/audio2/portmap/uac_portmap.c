@@ -66,11 +66,11 @@ static void uacAddPair(struct UacMapBuild *build, struct UacPair *pair)
  * @build: the pass.
  * @stream: the stream.
  *
- * Return: the domain index + 1, 0 if its terminal has none.
+ * Return: the domain index + 1, 0 if it has none.
  */
 static UacDomainRef uacStreamDomain(const struct UacMapBuild *build, const struct UacStreamIf *stream)
 {
-    return build->umb_Clocks->uck_TerminalDomain[stream->usi_Terminal];
+    return uacClockStreamRef(build->umb_Clocks, build->umb_Function, stream);
 }
 
 /**

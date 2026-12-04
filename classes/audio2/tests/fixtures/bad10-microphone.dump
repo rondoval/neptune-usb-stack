@@ -1,0 +1,54 @@
+function
+  product bad10-microphone ids 1234:5678 bcd 1.00 speed full
+  adc 1.00 protocol 00 category 00 interfaces 0 1 control 0 status 00 0
+  fault none, open alternate first
+  request pause 0 ms
+  interface pause 0 ms
+  rate limits 0
+  rate rules 0
+  control fixes 0
+  status remaps 0
+  model 944 bytes
+dropped
+  none
+entities
+  4 input terminal type 0201 channels 2 (FL FR) names 0 string 0
+  5 feature unit sources 4 string 0
+  6 output terminal type 0101 sources 5 string 0
+clocks
+  source endpoint path fixed current 0 validity not read
+    rates 48000
+  terminal 6 domain 1
+  table 124 bytes
+streams
+  interface 1 capture terminal 6 zero 0 active 0 valid 0
+    alternate 1: usable formats 00000001 bits 16 subslot 2 channels 1 (M) names 0
+      data 81 sync sync usage data payload 96 every 1 x 1000 us
+      lists 48000
+      lock 0 none flags 02 pitch 0 rates 0 to 0
+    alternate 2: usable formats 00000001 bits 16 subslot 2 channels 2 (FL FR) names 0
+      data 81 sync sync usage data payload 192 every 1 x 1000 us
+      lists 48000
+      lock 0 none flags 02 pitch 0 rates 0 to 0
+controls
+  entity 5 mute channel 0 rw owner ahi value 0
+  entity 5 volume channel 1 rw owner ahi value -2048 range -12288 to 0 by 1
+  entity 5 volume channel 2 rw owner ahi value -2048 range -12288 to 0 by 1
+port map
+  pair 0 playback -1 record 1 domain 1
+    mode 0adc0000 record bits 16 rates 48000
+    input Channels 1-2
+    input Channel 1
+    input Channel 2
+    level output on none mute none
+    level input each channel from entity 5 volume channel 1 mute entity 5 mute channel 0
+    level monitor on none mute none
+states
+  binding ready
+  requests 27 failed 0 retries 0 timeouts 0
+  set interface 0 retries 0
+  controls reads 5 writes 0 failed 0
+  stored values applied 0 skipped 0 failed 0
+  status none
+  lost 0 strings and replies
+open pairs

@@ -125,6 +125,10 @@ struct UacIsoOps
     LONG (*uio_Start)(APTR context, APTR handler);     /* 0 or an error */
     void (*uio_Stop)(APTR context, APTR handler);      /* returns once the endpoint drained: no hook runs after */
     void (*uio_Free)(APTR context, APTR handler);      /* NULL is passed over */
+    /* an endpoint's service interval is its bus interval << @shift, whatever its bInterval says: told before
+       its alternate is selected. A controller driver that can't follow serves it at its bInterval */
+    void (*uio_Period)(APTR context, UacInterfaceNumber interface, UacAltSetting alternate,
+                       UacEndpointAddress endpoint, UBYTE shift);
 };
 
 /* umx_Mix may write the longest pass's bytes rounded up to this, whatever

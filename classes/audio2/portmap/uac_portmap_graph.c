@@ -354,17 +354,36 @@ UacRowRef uacUnitRow(const struct UacFunction *function, UacEntityId entity, enu
 }
 
 /**
+ * uacRoleEntity() - Give the unit the quirk set names for a level, if its
+ * volume can be bound (behaviour §10, "control meanings").
+ * @function: the model.
+ * @role: the UACRO_* role of the level.
+ *
+ * Return: the unit's ID, or 0 when the set names none, or the unit has no
+ * volume the map may give out (uacUnitRow()): the level is then derived
+ * from the graph.
+ */
+UacEntityId uacRoleEntity(const struct UacFunction *function, enum UacRole role)
+{
+    UacEntityId entity = uacQuirkRoleEntity(&function->uf_Quirks, role);
+
+    return uacUnitRow(function, entity, UACC_VOLUME) ? entity : 0;
+}
+
+/**
  * uacControlVisit() - Look at one entity for a search (a graph visitor).
  * @context: the UacSearch; us_Found is set to the entity when it is the
  *           answer.
  * @entity: the entity reached.
  * @from: unused.
  *
- * An entity whose reach is outside us_Least to us_Most, or of us_StopKind,
- * blocks the walk: nothing behind it is looked at. An entity us_Passed
- * marks is walked through but is never the answer. Any other with a usable
- * control of us_Kind, on its master or on channel 1 (uacUnitRow()), is the
- * answer.
+ * An entity whose reach is outside us_Least to us_Most, or of us_StopKind
+ * with more than one source, blocks the walk: nothing behind it is looked
+ * at. One with a single source chooses nothing, so what is behind it still
+ * serves every input. An entity us_Passed marks, or one the quirk set gives
+ * a role (uacRoleEntity() binds those), is walked through but is never the
+ * answer. Any other with a usable control of us_Kind, on its master or on
+ * channel 1 (uacUnitRow()), is the answer.
  *
  * Return: UACG_STOP when it is the answer, UACG_PRUNE when it blocks the
  * walk, else UACG_FOLLOW_ALL.
@@ -373,10 +392,12 @@ static LONG uacControlVisit(APTR context, const struct UacEntity *entity, const 
 {
     struct UacSearch *search = context;
     UBYTE reach = search->us_Reach ? search->us_Reach[entity->ue_ID] : search->us_Least;
-    BOOL passed = search->us_Passed && search->us_Passed[entity->ue_ID];
+    BOOL passed = (search->us_Passed && search->us_Passed[entity->ue_ID]) ||
+                  uacQuirkHasRole(&search->us_Function->uf_Quirks, entity->ue_ID);
+    BOOL chooses = (entity->ue_Kind == search->us_StopKind) && (entity->ue_SourceCount > 1);
 
     (void) from;
-    if((reach < search->us_Least) || (reach > search->us_Most) || (entity->ue_Kind == search->us_StopKind))
+    if((reach < search->us_Least) || (reach > search->us_Most) || chooses)
     {
         return UACG_PRUNE;
     }

@@ -28,7 +28,9 @@ enum UacStatusTarget : UBYTE
 
 /* What the status endpoint brought, for the dump. Every message is counted
    in usc_Messages and then once more, as dropped or under the service it was
-   handed to, so usc_Messages is usc_Dropped plus all of usc_Routed */
+   handed to, so usc_Messages is usc_Dropped plus all of usc_Routed. A
+   transfer of a version whose messages have a fixed size may bring several:
+   each counts */
 struct UacStatusCounters
 {
     ULONG usc_Messages;                  /* every message that came */
@@ -40,6 +42,8 @@ struct UacStatusCounters
                                             the control service, and so on. [UACST_NONE] counts the events no
                                             service wants (a RANGE change on any control but a clock's
                                             frequency); the dump calls it "ignored" */
+    ULONG usc_Answers;                   /* messages the class answered with the version's request */
+    ULONG usc_AnswersFailed;             /* answers the device refused: counted, nothing else follows */
 };
 
 enum UacStatusTarget uacStatusRoute(const struct UacEvent *event);

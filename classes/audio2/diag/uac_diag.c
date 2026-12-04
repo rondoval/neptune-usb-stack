@@ -49,12 +49,13 @@ static const char *const DropNames[] =
 const char *const UacUnusableNames[] =
 {
     "usable", "not protocol 20", "no AS general", "no format", "not Type I", "not PCM", "subslot not 1 to 4",
-    "no channels", "no endpoint", "not isochronous", "no payload", "no rate allowed"
+    "no channels", "no endpoint", "not isochronous", "no payload", "no rate allowed", "no rate listed",
+    "synch endpoint not paired", "mono label on stereo"
 };
 
 static const char *const FaultNames[] =
 {
-    "none", "no AudioControl interface", "no interface association", "no header"
+    "none", "no AudioControl interface", "no interface association", "no header", "no AudioStreaming interface"
 };
 
 static const char *const SyncNames[] = { "none", "async", "adaptive", "sync" };
@@ -256,6 +257,7 @@ static void uacDiagNumber(struct ClsStrBuf *strbuf, const char *label, LONG valu
  *   implicit partner 86 on interface 2
  *   skip interfaces 8
  *   rate limits 0
+ *   rate rules 0
  *   control fixes 0
  *   status remaps 0
  *
@@ -264,8 +266,8 @@ static void uacDiagNumber(struct ClsStrBuf *strbuf, const char *label, LONG valu
  * pauses: what the class waits after each class request and each
  * SET_INTERFACE. implicit partner: the endpoint and interface the table
  * names as the playback's pacing partner. skip interfaces: those left out,
- * bit n for interface n. The counts: the table's rate limits, control fixes
- * and status remaps for this device.
+ * bit n for interface n. The counts: the table's rate limits, rate rules,
+ * control fixes and status remaps for this device.
  */
 void uacDiagQuirks(struct ClsStrBuf *strbuf, const struct UacQuirks *quirks)
 {
@@ -301,6 +303,7 @@ void uacDiagQuirks(struct ClsStrBuf *strbuf, const struct UacQuirks *quirks)
         clsStrBufChar(strbuf, '\n');
     }
     uacDiagNumber(strbuf, "rate limits", quirks->uq_RateLimitCount, "");
+    uacDiagNumber(strbuf, "rate rules", quirks->uq_RateRuleCount, "");
     uacDiagNumber(strbuf, "control fixes", quirks->uq_ControlFixCount, "");
     uacDiagNumber(strbuf, "status remaps", quirks->uq_StatusRemapCount, "");
 }
@@ -353,6 +356,24 @@ static void uacDiagField(struct ClsStrBuf *strbuf, const char *label, LONG value
 }
 
 /**
+ * uacDiagInterfaces() - Write " interfaces" and the number of each interface
+ * of the function, ascending.
+ * @strbuf: the string buffer.
+ * @function: the model.
+ */
+static void uacDiagInterfaces(struct ClsStrBuf *strbuf, const struct UacFunction *function)
+{
+    clsStrBufText(strbuf, " interfaces");
+    for(ULONG i = 0; i < UAC_INTERFACE_NUMBERS; i++)
+    {
+        if(clsBitTest(function->uf_Interfaces, i))
+        {
+            uacDiagValue(strbuf, (LONG) i);
+        }
+    }
+}
+
+/**
  * uacDiagHexField() - Write " label value" with the value in hex.
  * @strbuf: the string buffer.
  * @label: the label.
@@ -374,7 +395,7 @@ static void uacDiagHexField(struct ClsStrBuf *strbuf, const char *label, ULONG v
  *
  *   function
  *     product UMC204HD 192k ids 1397:0508 bcd 1.12 speed high
- *     adc 2.00 protocol 20 category 08 interfaces 0 count 3 control 0 status 00 0
+ *     adc 2.00 protocol 20 category 08 interfaces 0 1 2 control 0 status 00 0
  *     fault none, open clock first
  *
  * product: its string ("-": none), the vendor and product IDs, bcdDevice,
@@ -404,8 +425,7 @@ static void uacDiagHeader(struct ClsStrBuf *strbuf, const struct UacFunction *fu
     uacDiagBcd(strbuf, function->uf_Version);
     uacDiagHexField(strbuf, "protocol", function->uf_Protocol, 2);
     uacDiagHexField(strbuf, "category", function->uf_Category, 2);
-    uacDiagField(strbuf, "interfaces", function->uf_FirstInterface);
-    uacDiagField(strbuf, "count", function->uf_InterfaceCount);
+    uacDiagInterfaces(strbuf, function);
     uacDiagField(strbuf, "control", function->uf_ControlInterface);
     uacDiagHexField(strbuf, "status", function->uf_StatusEndpoint, 2);
     uacDiagValue(strbuf, function->uf_StatusInterval);
@@ -552,6 +572,37 @@ static void uacDiagEndpoint(struct ClsStrBuf *strbuf, const char *label, const s
     uacDiagField(strbuf, "every", 1L << endpoint->uep_IntervalShift);
     uacDiagField(strbuf, "x", endpoint->uep_BusInterval);
     clsStrBufText(strbuf, " us");
+    if(endpoint->uep_Refresh)
+    {
+        uacDiagField(strbuf, "refresh", endpoint->uep_Refresh);
+    }
+}
+
+/**
+ * uacDiagAltRates() - Write the rates an alternate lists itself, if any.
+ * @strbuf: the string buffer.
+ * @alt: the alternate.
+ *
+ *   lists 48000 44100
+ *   lists 8000 to 48000
+ *
+ * The rates in Hz as the alternate gives them, or the ends of its range.
+ */
+static void uacDiagAltRates(struct ClsStrBuf *strbuf, const struct UacAlt *alt)
+{
+    if(!alt->ua_RateCount)
+    {
+        return;
+    }
+    clsStrBufText(strbuf, "\n      lists");
+    for(ULONG i = 0; i < alt->ua_RateCount; i++)
+    {
+        if(i && (alt->ua_Flags & UACAF_RATE_RANGE))
+        {
+            clsStrBufText(strbuf, " to");
+        }
+        uacDiagValue(strbuf, (LONG) alt->ua_Rates[i]);
+    }
 }
 
 /**
@@ -567,11 +618,13 @@ static void uacDiagEndpoint(struct ClsStrBuf *strbuf, const char *label, const s
  *
  * The number, "usable" or why not, bmFormats (bit 0: PCM), the bits in use
  * and the bytes each sample takes (subslot), its cluster (uacDiagCluster()),
- * its endpoints (uacDiagEndpoint()). lock: how long the device needs to
- * lock to a new rate, and the unit. flags: UACAF_* (01: max packets only,
- * 02: a class-specific endpoint descriptor found). pitch: the pitch
- * control's access (0: none, 1: read, 3: read and write). rates: the quirk
- * set's limits for it, 0 to 0 for none.
+ * its endpoints (uacDiagEndpoint()), the rates it lists itself
+ * (uacDiagAltRates()). lock: how long the device needs to lock to a new
+ * rate, and the unit. flags: UACAF_* (01: max packets only, 02: a
+ * class-specific endpoint descriptor found, 04: its rates are a range, 08:
+ * a sampling frequency control on its endpoint). pitch: the pitch control's
+ * access (0: none, 1: read, 3: read and write). rates: the quirk set's
+ * limits for it, 0 to 0 for none.
  */
 static void uacDiagAlt(struct ClsStrBuf *strbuf, const struct UacFunction *function, const struct UacAlt *alt)
 {
@@ -588,6 +641,7 @@ static void uacDiagAlt(struct ClsStrBuf *strbuf, const struct UacFunction *funct
     {
         uacDiagEndpoint(strbuf, "feedback", &alt->ua_Feedback);
     }
+    uacDiagAltRates(strbuf, alt);
     clsStrBufText(strbuf, "\n      lock");
     uacDiagValue(strbuf, alt->ua_LockDelay);
     clsStrBufChar(strbuf, ' ');
@@ -767,19 +821,28 @@ static void uacDiagControls(struct ClsStrBuf *strbuf, const struct UacFunction *
  *   source 41 path 40:1 programmable current 192000 valid
  *     rates 44100 48000 88200 96000 176400 192000
  *
- * source: the clock source. path: each clock selector from the terminals to
- * it and the pin taken, "chosen" when the clock-source setting picked it.
- * unselected: chosen pins a selector didn't take at open. programmable: the
- * class sets the rate; fixed: the source runs at its own. current: the rate
- * the device last said it runs at, Hz (0: that read failed). Then its
- * validity, mismatches (rates that read back otherwise than written) and
- * the opens that found it invalid, when there were any. rates: what it can
- * run at.
+ * source: the clock source; "endpoint" for a domain whose rate is set on
+ * its streams' data endpoints, which has no path, and whose current rate is
+ * the last an endpoint read back. path: each clock selector from the
+ * terminals to it and the pin taken, "chosen" when the clock-source setting
+ * picked it. unselected: chosen pins a selector didn't take at open.
+ * programmable: the class sets the rate; fixed: the source runs at its own.
+ * current: the rate the device last said it runs at, Hz (0: that read
+ * failed). Then its validity, mismatches (rates that read back otherwise
+ * than written) and the opens that found it invalid, when there were any.
+ * rates: what it can run at.
  */
 static void uacDiagDomain(struct ClsStrBuf *strbuf, const struct UacDomain *domain)
 {
     uacDiagItem(strbuf, "source");
-    uacDiagValue(strbuf, domain->udm_Source);
+    if(domain->udm_Source)
+    {
+        uacDiagValue(strbuf, domain->udm_Source);
+    }
+    else
+    {
+        clsStrBufText(strbuf, " endpoint");
+    }
     clsStrBufText(strbuf, " path");
     for(ULONG i = 0; i < domain->udm_PathLength; i++)
     {
@@ -821,9 +884,15 @@ static void uacDiagDomain(struct ClsStrBuf *strbuf, const struct UacDomain *doma
  * @table: the clock table.
  *
  *   terminal 2 domain 1
+ *   read-back off failures 3
  *   table 376 bytes
  *
- * domain: the domain's place in the section, from 1 (0: none).
+ * A line for each stream, in the model's order: its terminal, and the
+ * stream's domain. Streams of a function whose rate is set on the endpoints
+ * may share a terminal and still be on different domains, so a terminal can
+ * come twice. domain: the domain's place in the section, from 1 (0: none).
+ * read-back: written once an endpoint's rate could not be read back after
+ * it was set; "off" when such rates are read back no more.
  */
 static void uacDiagClocks(struct ClsStrBuf *strbuf, const struct UacFunction *function,
                           const struct UacClockTable *table)
@@ -839,7 +908,14 @@ static void uacDiagClocks(struct ClsStrBuf *strbuf, const struct UacFunction *fu
 
         uacDiagItem(strbuf, "terminal");
         uacDiagValue(strbuf, terminal);
-        uacDiagField(strbuf, "domain", table->uck_TerminalDomain[terminal]);
+        uacDiagField(strbuf, "domain", table->uck_StreamDomain[i]);
+        clsStrBufChar(strbuf, '\n');
+    }
+    if(table->uck_ReadbackFailures || table->uck_ReadbackOff)
+    {
+        uacDiagItem(strbuf, "read-back");
+        clsStrBufText(strbuf, table->uck_ReadbackOff ? " off" : " on");
+        uacDiagField(strbuf, "failures", table->uck_ReadbackFailures);
         clsStrBufChar(strbuf, '\n');
     }
     uacDiagNumber(strbuf, "table", (LONG) table->uck_Size, " bytes");
@@ -1066,7 +1142,9 @@ void uacDiagDump(struct ClsStrBuf *strbuf, const struct UacFunction *function, c
  * The interrupt endpoint the class listens on ("status none": the device
  * has none), the messages that came, those that couldn't be decoded, then
  * how many of the others each service took: messages is dropped plus the
- * rest.
+ * rest. Then, once there were any, "answers": the messages the class
+ * answered with the version's request, and "refused": those answers the
+ * device failed.
  */
 static void uacDiagStatus(struct ClsStrBuf *strbuf, const struct UacDiagStates *states)
 {
@@ -1084,6 +1162,11 @@ static void uacDiagStatus(struct ClsStrBuf *strbuf, const struct UacDiagStates *
     for(ULONG target = 0; target < UACST_TARGETS; target++)
     {
         uacDiagField(strbuf, TargetNames[target], (LONG) status->usc_Routed[target]);
+    }
+    if(status->usc_Answers)
+    {
+        uacDiagField(strbuf, "answers", (LONG) status->usc_Answers);
+        uacDiagField(strbuf, "refused", (LONG) status->usc_AnswersFailed);
     }
     clsStrBufChar(strbuf, '\n');
 }

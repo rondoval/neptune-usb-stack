@@ -23,7 +23,9 @@
 #include "stream/uac_plan.h"
 #include "portmap/uac_portmap.h"
 #include "quirks/uac_quirks.h"
-#include "model/uac_wire20.h"
+#include "model/uac_wire.h"
+
+#define HOST_SET_PROTOCOL (-1L)  /* a bind's protocol: the one the set's AudioControl interface has */
 
 /**
  * hostError() - Put a failure's description into an output buffer.
@@ -328,9 +330,25 @@ int uac_host_values(const char *lines)
 }
 
 /**
- * hostParse() - Look a set's device up in the quirk table and parse it, as
- * bind steps 3 and 4 do: for a function the bind declines, whose model the
- * parser's tests still read.
+ * hostVersion() - Give the binding's version table row for a set: the one
+ * of its AudioControl interface's protocol, as a bind picks it.
+ * @set: the descriptor set.
+ *
+ * Return: the row; 2.0's for a set whose protocol no version serves, so
+ * that its model can still be read.
+ */
+static const struct UacVersion *hostVersion(const struct UacDescSet *set)
+{
+    const struct UacVersion *version = uacBindingVersion(hostSetProtocol(set));
+
+    return version ? version : uacBindingVersion(ADC_PROTOCOL_20);
+}
+
+/**
+ * hostParse() - Look a set's device up in the quirk table and parse it by
+ * the version its AudioControl interface names, as bind steps 3 and 4 do:
+ * for a function the bind declines, whose model the parser's tests still
+ * read.
  * @set: the descriptor set.
  *
  * Return: the model, to be freed with free(), or NULL if out of memory.
@@ -341,12 +359,13 @@ static struct UacFunction *hostParse(const struct UacDescSet *set)
 
     uacQuirkLookup(set->uds_Vendor, set->uds_Product, uacSetFindString(set, set->uds_ManufacturerString), &quirks);
     uacQuirkForce(&quirks, HostForcedOn, HostForcedOff, UACQ_PAUSE_BUILT_IN, UACQ_PAUSE_BUILT_IN);
-    ULONG size = uacParse20(set, &quirks, NULL, 0);
+    UacParser parse = hostVersion(set)->uv_Parse;
+    ULONG size = parse(set, &quirks, NULL, 0);
     struct UacFunction *function = malloc(size);
 
     if(function)
     {
-        uacParse20(set, &quirks, function, size);
+        parse(set, &quirks, function, size);
     }
     return function;
 }
@@ -392,7 +411,7 @@ struct HostBindOptions
     ULONG hbo_FailAllocation;
     ULONG hbo_ModeLimit;
     UBYTE hbo_Unit;
-    UBYTE hbo_Protocol;          /* the AudioControl interface's bInterfaceProtocol */
+    LONG hbo_Protocol;           /* the protocol the glue gives; HOST_SET_PROTOCOL: the set's */
     BOOL hbo_FailAhi;
     BOOL hbo_FailStatus;         /* the status listener fails to start */
 };
@@ -413,7 +432,7 @@ struct HostBindOptions
 static int hostBindOpen(const char *text, int length, const struct HostBindOptions *options, char *out, int size,
                         struct HostBound *bound)
 {
-    static const struct HostBindOptions None = { NULL, NULL, 0, HOST_MODES, 0, ADC2_PROTOCOL_VERSION_20, FALSE, FALSE };
+    static const struct HostBindOptions None = { NULL, NULL, 0, HOST_MODES, 0, HOST_SET_PROTOCOL, FALSE, FALSE };
     char error[128];
     struct UacBindRequest request;
 
@@ -429,7 +448,10 @@ static int hostBindOpen(const char *text, int length, const struct HostBindOptio
     bound->hb_World->hw_FailAhi = options->hbo_FailAhi;
     bound->hb_World->hw_FailStatus = options->hbo_FailStatus;
     hostWorldRequest(bound->hb_World, HostForcedOn, HostForcedOff, options->hbo_Unit, &request);
-    request.ubr_Protocol = options->hbo_Protocol;
+    if(options->hbo_Protocol != HOST_SET_PROTOCOL)
+    {
+        request.ubr_Protocol = (UBYTE) options->hbo_Protocol;
+    }
     request.ubr_Values = HostValues;
     request.ubr_ValueCount = HostValueCount;
     memcpy(request.ubr_Settings.usg_Clock, HostClock, sizeof(HostClock));
@@ -550,8 +572,8 @@ static int hostBindLoad(const char *text, int length, char *out, int size, struc
 
 /**
  * uac_host_dump() - Bind a descriptor-set text on the simulated device and
- * write the binding's dump; for a function declined for its fault, its
- * model's.
+ * write the binding's dump; for a function declined for its fault, or of a
+ * version the bind has no row for yet, its model's.
  * @text: the set's text.
  * @length: its length.
  * @flags: UACDUMPF_* flags.
@@ -572,7 +594,10 @@ int uac_host_dump(const char *text, int length, int flags, char *out, int size)
         hostBindClose(&bound);
         return -1;
     }
-    if((bound.hb_Error != UACERR_FAULT) && hostBindRefused(&bound, out, size))
+    BOOL declined = (bound.hb_Error == UACERR_FAULT) || (bound.hb_Error == UACERR_NO_STREAMS) ||
+                    (bound.hb_Error == UACERR_NO_VERSION);
+
+    if(!declined && hostBindRefused(&bound, out, size))
     {
         return -1;
     }
@@ -597,8 +622,9 @@ static void hostSection(struct ClsStrBuf *strbuf, const char *name)
 /**
  * hostEp0Operation() - Run one line of an EP0 script through the policy.
  * @ep0: the policy.
- * @line: "get|set <bmRequestType> <bRequest> <wValue> <wIndex> <wLength>"
- *        or "interface <number> <alternate>", numbers in hex.
+ * @line: "get|set <bmRequestType> <bRequest> <wValue> <wIndex> <wLength>
+ *        [<CLS_EP0F_* flags>]" or "interface <number> <alternate>", numbers
+ *        in hex.
  * @strbuf: where "<result> <actual>" goes.
  *
  * Return: 0, or -1 for a line that doesn't read.
@@ -610,6 +636,7 @@ static int hostEp0Operation(struct ClsEp0 *ep0, const char *line, struct ClsStrB
     unsigned value = 0;
     unsigned index = 0;
     unsigned length = 0;
+    unsigned flags = 0;
     UBYTE data[HOST_RULE_BYTES] = { 0 };
     ULONG actual = 0;
     char text[32];
@@ -619,12 +646,12 @@ static int hostEp0Operation(struct ClsEp0 *ep0, const char *line, struct ClsStrB
     {
         error = clsEp0SetAlternate(ep0, (UBYTE) index, (UBYTE) value);
     }
-    else if((sscanf(line, "%*s %x %x %x %x %x", &type, &request, &value, &index, &length) == 5) &&
+    else if((sscanf(line, "%*s %x %x %x %x %x %x", &type, &request, &value, &index, &length, &flags) >= 5) &&
             (length <= sizeof(data)))
     {
         struct ClsSetup setup = { (UWORD) value, (UWORD) index, (UWORD) length, (UBYTE) type, (UBYTE) request };
 
-        error = clsEp0Request(ep0, &setup, data, &actual);
+        error = clsEp0RequestBy(ep0, &setup, data, &actual, flags);
     }
     else
     {
@@ -677,7 +704,7 @@ int uac_host_ep0(const char *text, int length, const char *scenario, int request
     hostSection(&strbuf, "requests");
     clsStrBufText(&strbuf, world->hw_Device.hd_LogText);
     hostSection(&strbuf, "counters");
-    struct UacStatusCounters none = { 0, 0, { 0 } };
+    struct UacStatusCounters none = { 0 };
     struct UacControlCounters noControls = { 0, 0, 0 };
     struct UacDiagStates states = { "-", &ep0.ce_Counters, &none, &noControls, 0, 0, 0, 0, 0, 0 };
 
@@ -701,7 +728,7 @@ int uac_host_ep0(const char *text, int length, const char *scenario, int request
 static int hostScriptBound(const char *text, int length, const char *scenario, char *out, int size,
                            struct HostBound *bound)
 {
-    struct HostBindOptions options = { scenario, NULL, 0, HOST_MODES, 0, ADC2_PROTOCOL_VERSION_20, FALSE, FALSE };
+    struct HostBindOptions options = { scenario, NULL, 0, HOST_MODES, 0, HOST_SET_PROTOCOL, FALSE, FALSE };
 
     if(hostBindOpen(text, length, &options, out, size, bound) || hostBindRefused(bound, out, size))
     {
@@ -714,7 +741,8 @@ static int hostScriptBound(const char *text, int length, const char *scenario, c
 /**
  * hostCodecBands() - Read a graphic equalizer's bands, or write some of them,
  * through the codec, and write the result.
- * @binding: the binding.
+ * @codec: the codec.
+ * @wire: its context.
  * @op: "bands" (uco_GetBands) or "setbands" (uco_SetBands).
  * @address: the equalizer.
  * @bands: "setbands": the bands to write, bit n for band
@@ -723,10 +751,9 @@ static int hostScriptBound(const char *text, int length, const char *scenario, c
  * @strbuf: where "<error> <bands present>" goes, for "bands" then each
  *          present band's value; for "setbands" "<error> 0".
  */
-static void hostCodecBands(struct UacBinding *binding, const char *op, const struct UacAddress *address, ULONG bands,
-                           LONG value, struct ClsStrBuf *strbuf)
+static void hostCodecBands(const struct UacCodec *codec, struct UacWire *wire, const char *op,
+                           const struct UacAddress *address, ULONG bands, LONG value, struct ClsStrBuf *strbuf)
 {
-    const struct UacCodec *codec = binding->ub_Version->uv_Codec;
     LONG values[UAC_EQ_BANDS];
     ULONG present = 0;
     LONG error;
@@ -735,8 +762,8 @@ static void hostCodecBands(struct UacBinding *binding, const char *op, const str
     {
         values[i] = value;
     }
-    error = !strcmp(op, "bands") ? codec->uco_GetBands(&binding->ub_Wire, address, &present, values)
-                                 : codec->uco_SetBands(&binding->ub_Wire, address, bands, values);
+    error = !strcmp(op, "bands") ? codec->uco_GetBands(wire, address, &present, values)
+                                 : codec->uco_SetBands(wire, address, bands, values);
     clsStrBufDecimal(strbuf, error);
     clsStrBufChar(strbuf, ' ');
     clsStrBufDecimal(strbuf, (LONG) present);
@@ -752,8 +779,9 @@ static void hostCodecBands(struct UacBinding *binding, const char *op, const str
 }
 
 /**
- * hostCodecOperation() - Run one line of a codec script on a bound binding.
- * @binding: the binding, ready.
+ * hostCodecOperation() - Run one line of a codec script.
+ * @codec: the codec.
+ * @wire: its context.
  * @line: "<op> <entity> <kind> <channel> <interface> <endpoint> [<n>
  *        [<v>]]", hex: op get, range (n: the room, in subranges, at most
  *        HOST_SUBRANGES), set (n: the value, 32 bits), bands, or setbands
@@ -763,9 +791,9 @@ static void hostCodecBands(struct UacBinding *binding, const char *op, const str
  *
  * Return: 0, or -1 for a line that doesn't read.
  */
-static int hostCodecOperation(struct UacBinding *binding, const char *line, struct ClsStrBuf *strbuf)
+static int hostCodecOperation(const struct UacCodec *codec, struct UacWire *wire, const char *line,
+                              struct ClsStrBuf *strbuf)
 {
-    const struct UacCodec *codec = binding->ub_Version->uv_Codec;
     unsigned field[7] = { 0 };
     char op[9];
     struct UacSubrange subranges[HOST_SUBRANGES];
@@ -790,12 +818,12 @@ static int hostCodecOperation(struct UacBinding *binding, const char *line, stru
 
     if(!strcmp(op, "bands") || !strcmp(op, "setbands"))
     {
-        hostCodecBands(binding, op, &address, field[5], (LONG) field[6], strbuf);
+        hostCodecBands(codec, wire, op, &address, field[5], (LONG) field[6], strbuf);
         return 0;
     }
-    error = !strcmp(op, "get") ? codec->uco_Get(&binding->ub_Wire, &address, &value)
-          : !strcmp(op, "range") ? codec->uco_Range(&binding->ub_Wire, &address, subranges, room, &count)
-          : codec->uco_Set(&binding->ub_Wire, &address, (LONG) field[5]);
+    error = !strcmp(op, "get") ? codec->uco_Get(wire, &address, &value)
+          : !strcmp(op, "range") ? codec->uco_Range(wire, &address, subranges, room, &count)
+          : codec->uco_Set(wire, &address, (LONG) field[5]);
     clsStrBufDecimal(strbuf, error);
     clsStrBufChar(strbuf, ' ');
     clsStrBufDecimal(strbuf, strcmp(op, "range") ? value : (LONG) count);
@@ -840,7 +868,7 @@ int uac_host_codec(const char *text, int length, const char *scenario, const cha
     hostSection(&strbuf, "results");
     for(const char *line = script; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
     {
-        if(hostCodecOperation(&bound.hb_Binding, line, &strbuf))
+        if(hostCodecOperation(bound.hb_Binding.ub_Version->uv_Codec, &bound.hb_Binding.ub_Wire, line, &strbuf))
         {
             hostBindClose(&bound);
             return hostError(out, size, "a codec script line does not read");
@@ -850,6 +878,109 @@ int uac_host_codec(const char *text, int length, const char *scenario, const cha
     clsStrBufText(&strbuf, bound.hb_World->hw_Device.hd_LogText + bindLog);
     hostBindClose(&bound);
     return (int) strbuf.csb_Needed;
+}
+
+/**
+ * hostWireScript() - Run a codec script on a model, through an EP0 policy
+ * of its own on the simulated device.
+ * @world: the world: the device.
+ * @function: the model.
+ * @script: one operation per line (hostCodecOperation()).
+ * @strbuf: where the "== results" and "== requests" sections go.
+ *
+ * Return: 0, or -1 for a line that doesn't read.
+ */
+static int hostWireScript(struct HostWorld *world, const struct UacFunction *function, const char *script,
+                          struct ClsStrBuf *strbuf)
+{
+    const struct UacVersion *version = hostVersion(&world->hw_Set->hs_Set);
+    struct ClsEp0Policy policy = { 0, 0, version->uv_Retries, 0 };
+    struct ClsEp0 ep0;
+    struct UacWire wire = { .uwi_Ep0 = &ep0, .uwi_Function = function };
+
+    clsEp0Init(&ep0, &HostDeviceOps, world, &policy);
+    hostSection(strbuf, "results");
+    for(const char *line = script; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : NULL)
+    {
+        if(hostCodecOperation(version->uv_Codec, &wire, line, strbuf))
+        {
+            return -1;
+        }
+    }
+    hostSection(strbuf, "requests");
+    clsStrBufText(strbuf, world->hw_Device.hd_LogText);
+    return 0;
+}
+
+/**
+ * uac_host_wire() - Parse a set, then send a script of control requests
+ * through its version's codec, without a bind: nothing else is on the wire,
+ * and a function no bind takes can still be asked.
+ * @text: the set's text.
+ * @length: its length.
+ * @scenario: the device's rules, or NULL.
+ * @script: one operation per line (hostCodecOperation()).
+ * @out: "== results" and "== requests" sections.
+ * @size: the size of @out.
+ *
+ * Return: the length of the report, or -1 with the complaint in @out.
+ */
+int uac_host_wire(const char *text, int length, const char *scenario, const char *script, char *out, int size)
+{
+    char error[128];
+    struct HostWorld *world = hostWorldOpen(text, (ULONG) length, scenario, error, sizeof(error));
+    struct UacFunction *function = world ? hostParse(&world->hw_Set->hs_Set) : NULL;
+    struct ClsStrBuf strbuf;
+
+    if(!function)
+    {
+        hostWorldClose(world);
+        return hostError(out, size, world ? "out of memory" : error);
+    }
+    clsStrBufBegin(&strbuf, out, (ULONG) size);
+    int result = hostWireScript(world, function, script, &strbuf);
+
+    free(function);
+    hostWorldClose(world);
+    return result ? hostError(out, size, "a codec script line does not read") : (int) strbuf.csb_Needed;
+}
+
+/**
+ * uac_host_status() - Parse a set, then decode a status message with its
+ * version's decoder.
+ * @text: the set's text.
+ * @length: its length.
+ * @message: the message's bytes.
+ * @messageLength: how many.
+ * @out: "<kept> <entity> <kind> <channel> <interface> <attribute>",
+ *       decimal; all 0 for a dropped message.
+ * @size: the size of @out.
+ *
+ * Return: the length of the line, or -1 with the complaint in @out.
+ */
+int uac_host_status(const char *text, int length, const unsigned char *message, int messageLength, char *out,
+                    int size)
+{
+    char error[128];
+    struct HostSet *set = hostSetRead(text, (ULONG) length, error, sizeof(error));
+    struct UacFunction *function = set ? hostParse(&set->hs_Set) : NULL;
+    struct UacEvent event;
+
+    if(!function)
+    {
+        hostSetFree(set);
+        return hostError(out, size, set ? "out of memory" : error);
+    }
+    memset(&event, 0, sizeof(event));
+    BOOL kept = hostVersion(&set->hs_Set)->uv_Status(function, message, (ULONG) messageLength, &event);
+    int written = snprintf(out, (size_t) size, "%d %u %u %u %u %u\n", kept ? 1 : 0,
+                           (unsigned) event.uev_Address.uad_Entity, (unsigned) event.uev_Address.uad_Kind,
+                           (unsigned) event.uev_Address.uad_Channel, (unsigned) event.uev_Address.uad_Interface,
+                           (unsigned) event.uev_Attribute);
+
+    free(function);
+    hostSetFree(set);
+    return written;
 }
 
 #define HOST_FIXES 8                 /* control fixes a controls script may add */
@@ -891,6 +1022,10 @@ static int hostControlsFix(struct HostControls *controls, const char *line)
                                    .ucx_Channel = (UacChannel) channel, .ucx_Entity = (UacEntityId) entity,
                                    .ucx_Kind = (enum UacControlKind) kind, .ucx_Fix = (enum UacControlFixKind) fix };
 
+    if(added.ucx_Fix == UACX_ROLE)
+    {
+        added.ucx_Role = (enum UacRole) values[0];
+    }
     controls->hcs_Fixes[controls->hcs_FixCount++] = added;
     quirks->uq_ControlFixes = controls->hcs_Fixes;
     quirks->uq_ControlFixCount = (UBYTE) controls->hcs_FixCount;
@@ -1140,7 +1275,7 @@ int uac_host_controls(const char *text, int length, const char *scenario, const 
     {
         return -1;
     }
-    struct HostControls controls = { &bound.hb_Binding, { { 0 } }, 0 };
+    struct HostControls controls = { .hcs_Binding = &bound.hb_Binding };
 
     clsStrBufBegin(&strbuf, out, (ULONG) size);
     hostSection(&strbuf, "results");
@@ -2252,7 +2387,8 @@ static void hostCommands(struct HostBound *bound, struct ClsStrBuf *strbuf)
  * @failStatus: the status listener fails to start.
  * @messages: status messages served after publishing, one per line in hex,
  *            or NULL.
- * @protocol: the AudioControl interface's protocol code.
+ * @protocol: the AudioControl interface's protocol code as the glue gives
+ *            it, or -1 for the one the set's interface has.
  * @flags: UACDUMPF_* flags for the dump.
  * @out: "== result", "== dump", "== commands", "== log", "== requests",
  *       "== modes" and "== released" sections.
@@ -2264,7 +2400,7 @@ int uac_host_bind(const char *text, int length, const char *scenario, int unit, 
                   int failAhi, int failStatus, const char *messages, int protocol, int flags, char *out, int size)
 {
     struct HostBindOptions options = { scenario, messages, (ULONG) failAllocation, (ULONG) modeLimit, (UBYTE) unit,
-                                       (UBYTE) protocol, (BOOL) failAhi, (BOOL) failStatus };
+                                       protocol, (BOOL) failAhi, (BOOL) failStatus };
     struct HostBound bound;
     struct ClsStrBuf strbuf;
     char result[32];
@@ -2688,6 +2824,18 @@ void uac_host_coverage_flush(void)
     __gcov_dump();
 }
 #endif
+
+/**
+ * uac_host_serves() - Tell whether the class has a version for a protocol
+ * code, as its glue asks before it takes an interface.
+ * @protocol: an AudioControl interface's bInterfaceProtocol.
+ *
+ * Return: 1 if it has.
+ */
+int uac_host_serves(int protocol)
+{
+    return uacBindingServes((UBYTE) protocol) ? 1 : 0;
+}
 
 /**
  * uac_host_kind_name() - Name a control kind, as the dump does.

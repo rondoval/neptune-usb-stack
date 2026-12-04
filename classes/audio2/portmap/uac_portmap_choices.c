@@ -237,7 +237,8 @@ static void uacAddOwnVolumes(struct UacMapBuild *build, struct UacLevel *level, 
  *              (uacAddOutputPorts()).
  *
  * Three cases, the first that fits:
- *  - a volume that every output lies behind, the nearest the stream: the
+ *  - the unit the quirk set names as the master playback volume, else a
+ *    volume that every output lies behind, the nearest the stream: the
  *    level's one control (UACLT_CONTROL);
  *  - else, when every output is a choice of its own with a volume on its own
  *    branch: all those volumes, which the level goes on at once, so it holds
@@ -257,10 +258,12 @@ void uacBindOutputLevel(struct UacMapBuild *build, struct UacPair *pair, const s
        uacCountReach() counts it once per output) */
     struct UacSearch search = { .us_Function = function, .us_Reach = reach, .us_Least = outputs->utl_Count,
                                 .us_Most = outputs->utl_Count, .us_StopKind = UACE_NONE };
-    BOOL reached = outputs->utl_Count != 0;
-    UacEntityId shared = reached ? uacFindControlEntity(&search, stream->usi_Terminal, UACG_DOWNSTREAM, UACC_VOLUME)
-                                 : 0;
+    UacEntityId shared = uacRoleEntity(function, UACRO_MASTER);
 
+    if(!shared && outputs->utl_Count)
+    {
+        shared = uacFindControlEntity(&search, stream->usi_Terminal, UACG_DOWNSTREAM, UACC_VOLUME);
+    }
     uacBindLevel(build, level, shared, UACC_VOLUME);
     if(shared)
     {
@@ -341,7 +344,8 @@ void uacAddInputPorts(struct UacMapBuild *build, struct UacPair *pair)
 }
 
 /**
- * uacBindInputLevel() - Bind AHI's input gain: an input gain control on the
+ * uacBindInputLevel() - Bind AHI's input gain: the volume of the unit the
+ * quirk set names as the capture level, else an input gain control on the
  * record path below the selector, else a volume there (design §7.3).
  * @build: the pass.
  * @pair: the pair.
@@ -351,17 +355,28 @@ void uacBindInputLevel(struct UacMapBuild *build, struct UacPair *pair)
     const struct UacFunction *function = build->umb_Function;
     const struct UacStreamIf *stream = &function->uf_Streams[UAC_INDEX(pair->upr_Record)];
     struct UacSearch search = { .us_Function = function, .us_Most = UAC_REACH_ANY, .us_StopKind = UACE_SELECTOR };
-    UacEntityId gain = uacFindControlEntity(&search, stream->usi_Terminal, UACG_UPSTREAM, UACC_INPUT_GAIN);
-    UacEntityId volume = gain ? 0 : uacFindControlEntity(&search, stream->usi_Terminal, UACG_UPSTREAM, UACC_VOLUME);
+    enum UacControlKind kind = UACC_VOLUME;
+    UacEntityId entity = uacRoleEntity(function, UACRO_CAPTURE);
 
-    uacBindLevel(build, &pair->upr_Levels[UACH_INPUT], gain ? gain : volume, gain ? UACC_INPUT_GAIN : UACC_VOLUME);
+    if(!entity)
+    {
+        kind = UACC_INPUT_GAIN;
+        entity = uacFindControlEntity(&search, stream->usi_Terminal, UACG_UPSTREAM, kind);
+    }
+    if(!entity)
+    {
+        kind = UACC_VOLUME;
+        entity = uacFindControlEntity(&search, stream->usi_Terminal, UACG_UPSTREAM, kind);
+    }
+    uacBindLevel(build, &pair->upr_Levels[UACH_INPUT], entity, kind);
 }
 
 /**
  * uacBindMonitorLevel() - Bind AHI's monitor volume (design §7.3): a volume
  * downstream of an input terminal that feeds an output terminal, neither of
  * them USB streaming, on none of the streams' paths, so it is no other
- * level's: an input straight to an output (arch §7.8). It is the
+ * level's: an input straight to an output (arch §7.8). The unit the quirk
+ * set names as the monitor comes before any found so. It is the
  * function's, so the map binds it once, for every pair that plays.
  * @build: the pass.
  * @level: where the binding goes: the map's monitor level.
@@ -375,7 +390,7 @@ void uacBindMonitorLevel(struct UacMapBuild *build, struct UacLevel *level)
     struct UacTerminalList inputs;    /* the device's own input terminals, where the search starts */
     struct UacSearch search = { .us_Function = function, .us_Reach = reach, .us_Passed = streamed,
                                 .us_Least = UAC_REACH_ONE, .us_Most = UAC_REACH_ANY, .us_StopKind = UACE_NONE };
-    UacEntityId found = 0;
+    UacEntityId found = uacRoleEntity(function, UACRO_MONITOR);
 
     uacDeviceTerminals(function, UACE_OUTPUT_TERMINAL, &outputs);
     uacDeviceTerminals(function, UACE_INPUT_TERMINAL, &inputs);

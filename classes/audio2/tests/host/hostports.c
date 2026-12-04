@@ -526,7 +526,25 @@ static void hostIsoFree(APTR context, APTR handler)
     hostFree(world, iso);
 }
 
-static const struct UacIsoOps HostIsoOps = { hostIsoAlloc, hostIsoStart, hostIsoStop, hostIsoFree };
+/**
+ * hostIsoPeriod() - An endpoint's service interval was given: recorded.
+ * @context: the HostWorld.
+ * @interface: the interface.
+ * @alternate: the endpoint's alternate.
+ * @endpoint: the endpoint address.
+ * @shift: the interval is the bus interval << this.
+ */
+static void hostIsoPeriod(APTR context, UBYTE interface, UBYTE alternate, UBYTE endpoint, UBYTE shift)
+{
+    struct HostWorld *world = context;
+    char text[96];
+
+    snprintf(text, sizeof(text), "%6lu period %u %u %02x shift %u\n", (unsigned long) world->hw_Device.hd_Time,
+             interface, alternate, endpoint, shift);
+    clsStrBufText(&world->hw_Device.hd_Log, text);
+}
+
+static const struct UacIsoOps HostIsoOps = { hostIsoAlloc, hostIsoStart, hostIsoStop, hostIsoFree, hostIsoPeriod };
 
 /**
  * hostWorldOpen() - Read a set's text and a scenario into a new world.
@@ -562,7 +580,7 @@ struct HostWorld *hostWorldOpen(const char *text, ULONG length, const char *scen
 
 /**
  * hostWorldRequest() - Fill a bind request for the world: its ports, the
- * settings' defaults with forced fixes, the 2.0 protocol, a unit.
+ * settings' defaults with forced fixes, its set's protocol, a unit.
  * @world: the world.
  * @forcedOn: quirk bits the settings force on.
  * @forcedOff: quirk bits the settings force off.
@@ -580,7 +598,7 @@ void hostWorldRequest(struct HostWorld *world, ULONG forcedOn, ULONG forcedOff, 
     uacDeviceSettingsInit(&request->ubr_Settings);
     request->ubr_Settings.usg_ForcedOn = forcedOn;
     request->ubr_Settings.usg_ForcedOff = forcedOff;
-    request->ubr_Protocol = ADC2_PROTOCOL_VERSION_20;
+    request->ubr_Protocol = hostSetProtocol(&world->hw_Set->hs_Set);
     request->ubr_Unit = unit;
 }
 

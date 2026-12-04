@@ -180,15 +180,17 @@ static void uacSummaryKhz(struct ClsStrBuf *strbuf, ULONG hz)
 }
 
 /**
- * uacSummaryDomain() - Find the clock domain a streaming terminal runs on.
+ * uacSummaryDomain() - Find the clock domain a stream runs on.
  * @clocks: the clock table, or NULL before it is built.
- * @terminal: the terminal's ID.
+ * @function: the model.
+ * @stream: the stream.
  *
  * Return: the domain, or NULL for none.
  */
-static const struct UacDomain *uacSummaryDomain(const struct UacClockTable *clocks, UacEntityId terminal)
+static const struct UacDomain *uacSummaryDomain(const struct UacClockTable *clocks, const struct UacFunction *function,
+                                                const struct UacStreamIf *stream)
 {
-    UacDomainRef domain = clocks ? clocks->uck_TerminalDomain[terminal] : 0;
+    UacDomainRef domain = clocks ? uacClockStreamRef(clocks, function, stream) : 0;
 
     return domain ? &clocks->uck_Domains[UAC_INDEX(domain)] : NULL;
 }
@@ -405,7 +407,7 @@ static void uacSummaryStream(struct ClsStrBuf *strbuf, const struct UacFunction 
         uacSummaryBits(strbuf, offer.uso_Bits);
         clsStrBufText(strbuf, ", ");
     }
-    uacSummaryRates(strbuf, uacSummaryDomain(clocks, stream->usi_Terminal));
+    uacSummaryRates(strbuf, uacSummaryDomain(clocks, function, stream));
     clsStrBufChar(strbuf, '\n');
     uacSummarySync(strbuf, stream, offer.uso_Widest);
     uacSummaryReach(strbuf, function, stream);
@@ -453,7 +455,7 @@ static void uacSummaryStreams(struct ClsStrBuf *strbuf, const struct UacFunction
 static void uacSummaryClocks(struct ClsStrBuf *strbuf, const struct UacFunction *function,
                              const struct UacClockTable *clocks)
 {
-    if(!clocks || !clocks->uck_DomainCount)
+    if(!clocks || !clocks->uck_DomainCount || !clocks->uck_Domains[0].udm_Source)
     {
         return;
     }

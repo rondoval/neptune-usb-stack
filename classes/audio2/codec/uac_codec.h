@@ -55,6 +55,10 @@ struct UacCodec
     LONG (*uco_GetBands)(APTR context, const struct UacAddress *address, ULONG *present, LONG *values);
     /* write the bands @bands names to a graphic equalizer, @values indexed as uco_GetBands() fills them */
     LONG (*uco_SetBands)(APTR context, const struct UacAddress *address, ULONG bands, const LONG *values);
+    /* answer a status message as it came, the request that tells the device it was seen; NULL for a version
+       whose messages need no answer. @sent: set to whether a request went out (a message may get none); the
+       return is that request's result, 0 without one */
+    LONG (*uco_StatusAnswer)(APTR context, const UBYTE *message, ULONG length, BOOL *sent);
 };
 
 /* The context of the codecs that go to a device: the EP0 policy, the model,
@@ -67,7 +71,7 @@ struct UacWire
     struct UacDescSet *uwi_Set;        /* NULL: nothing is recorded */
     struct UacSetStore *uwi_Store;     /* room for the recorded replies and their bytes */
     UBYTE uwi_Reply[UAC_WIRE_REPLY];   /* the answer being read */
-    UBYTE uwi_Pad[2];                  /* padding: rounds the size up to a multiple of four bytes */
+    BOOL uwi_NoFinerStep;              /* a SET_RES timed out: no other control's step is made finer */
 };
 
 /* What a status message says changed (design §12.4) */
@@ -92,9 +96,11 @@ typedef BOOL (*UacStatusDecoder)(const struct UacFunction *function, const UBYTE
                                  struct UacEvent *event);
 
 BOOL uacStatus20(const struct UacFunction *function, const UBYTE *message, ULONG length, struct UacEvent *event);
+BOOL uacStatus10(const struct UacFunction *function, const UBYTE *message, ULONG length, struct UacEvent *event);
 ULONG uacRange20Decode(const UBYTE *answer, ULONG length, ULONG width, BOOL sign, struct UacSubrange *subranges,
                        ULONG room);
 
 extern const struct UacCodec UacCodec20;
+extern const struct UacCodec UacCodec10;
 
 #endif /* UAC_CODEC_H */

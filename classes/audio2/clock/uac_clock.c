@@ -45,8 +45,8 @@ struct UacClockWalk
  * one allocation, and how big that allocation is. Each part starts on a
  * UAC_CLOCK_ALIGN boundary:
  *
- *   the table itself   272 bytes on the 68k; most of it is uck_TerminalDomain,
- *                      one byte for each of the 256 possible entity IDs
+ *   the table itself   28 bytes on the 68k
+ *   the streams        1 byte each: the stream's domain
  *   the domains        68 bytes each
  *   the rates          4 bytes each
  *
@@ -55,12 +55,13 @@ struct UacClockWalk
  * although most devices clock all their streams from one source, and
  * UAC_MAX_RATES (1,024) rates for each domain, the most a RANGE can expand
  * to (behaviour §5), although a real device offers about ten. For a device
- * with one playback and one record stream that comes to 272 + 136 + 8,192 =
- * 8,600 bytes. Once it is built, uacClockPack() copies it into a second
+ * with one playback and one record stream that comes to 32 + 8 + 136 + 8,192
+ * = 8,368 bytes. Once it is built, uacClockPack() copies it into a second
  * table that holds only the domains and rates actually found, about 360
  * bytes for the same device. The binding keeps the second table and frees
  * the first. Sizing the first table exactly instead would mean reading every
  * RANGE twice, which costs extra requests to the device.
+ * @streams: the function's streams.
  * @domains: how many domains the table has room for.
  * @rates: how many rates it has room for, across all its domains.
  * @table: the table whose part pointers and size to set; NULL to compute
@@ -68,15 +69,18 @@ struct UacClockWalk
  *
  * Return: the size of the whole allocation, in bytes.
  */
-static ULONG uacClockLayout(ULONG domains, ULONG rates, struct UacClockTable *table)
+static ULONG uacClockLayout(ULONG streams, ULONG domains, ULONG rates, struct UacClockTable *table)
 {
-    ULONG domainsAt = clsAlign(sizeof(struct UacClockTable), UAC_CLOCK_ALIGN);
+    ULONG streamsAt = clsAlign(sizeof(struct UacClockTable), UAC_CLOCK_ALIGN);
+    ULONG domainsAt = streamsAt + clsAlign(streams * sizeof(UacDomainRef), UAC_CLOCK_ALIGN);
     ULONG ratesAt = domainsAt + clsAlign(domains * sizeof(struct UacDomain), UAC_CLOCK_ALIGN);
     ULONG size = ratesAt + rates * sizeof(ULONG);
     UBYTE *base = (UBYTE *) table;
 
     if(table)
     {
+        table->uck_StreamDomain = (UacDomainRef *) (base + streamsAt);
+        table->uck_StreamCount = streams;
         table->uck_Domains = (struct UacDomain *) (base + domainsAt);
         table->uck_RateStore = (ULONG *) (base + ratesAt);
         table->uck_Size = size;
@@ -93,7 +97,8 @@ static ULONG uacClockLayout(ULONG domains, ULONG rates, struct UacClockTable *ta
  */
 ULONG uacClockSize(const struct UacFunction *function)
 {
-    return uacClockLayout(function->uf_StreamCount, function->uf_StreamCount * UAC_MAX_RATES, NULL);
+    return uacClockLayout(function->uf_StreamCount, function->uf_StreamCount, function->uf_StreamCount * UAC_MAX_RATES,
+                          NULL);
 }
 
 /**
@@ -123,12 +128,12 @@ static ULONG uacClockRateTotal(const struct UacClockTable *built)
  */
 ULONG uacClockPackedSize(const struct UacClockTable *built)
 {
-    return uacClockLayout(built->uck_DomainCount, uacClockRateTotal(built), NULL);
+    return uacClockLayout(built->uck_StreamCount, built->uck_DomainCount, uacClockRateTotal(built), NULL);
 }
 
 /**
  * uacClockPack() - Copy a built table into a table of its exact size: the
- * domains, the map from terminals to domains, and the rates, each domain's
+ * domains, the map from streams to domains, and the rates, each domain's
  * rates following the previous domain's. Each domain is then pointed at its
  * rates in the new table.
  * @built: the table uacClockBuild() built; the caller can free it afterwards.
@@ -137,9 +142,9 @@ ULONG uacClockPackedSize(const struct UacClockTable *built)
 void uacClockPack(const struct UacClockTable *built, struct UacClockTable *packed)
 {
     memset(packed, 0, uacClockPackedSize(built));
-    uacClockLayout(built->uck_DomainCount, uacClockRateTotal(built), packed);
+    uacClockLayout(built->uck_StreamCount, built->uck_DomainCount, uacClockRateTotal(built), packed);
     packed->uck_DomainCount = built->uck_DomainCount;
-    memcpy(packed->uck_TerminalDomain, built->uck_TerminalDomain, sizeof(packed->uck_TerminalDomain));
+    memcpy(packed->uck_StreamDomain, built->uck_StreamDomain, built->uck_StreamCount * sizeof(UacDomainRef));
     ULONG *rates = packed->uck_RateStore;
 
     for(ULONG i = 0; i < built->uck_DomainCount; i++)
@@ -348,16 +353,33 @@ static UacDomainRef uacClockFind(const struct UacClockTable *table, UacEntityId 
 }
 
 /**
- * uacClockTerminal() - Find the domain of one streaming terminal: walk its
- * clock path, and create a domain when the source it reaches is new.
+ * uacClockEarlier() - Find the first stream on a stream's terminal, so that
+ * the terminal's clock path is walked, and its selectors read, once.
+ * @function: the function.
+ * @index: the stream's index in uf_Streams.
+ *
+ * Return: that stream's index; @index when the stream is the first.
+ */
+static ULONG uacClockEarlier(const struct UacFunction *function, ULONG index)
+{
+    ULONG first = 0;
+
+    while(function->uf_Streams[first].usi_Terminal != function->uf_Streams[index].usi_Terminal)
+    {
+        first++;
+    }
+    return first;
+}
+
+/**
+ * uacClockWalked() - Walk a terminal's clock path into the walk's domain.
  * @walk: the walk, set up for this function.
- * @table: the table being built.
  * @terminal: the terminal's ID.
  *
- * When the path loops, reaches no clock source, or is too long (see
- * uacClockVisit()), the terminal gets no domain, and its streams no modes.
+ * Return: TRUE if the path ends at a clock source; FALSE when it loops,
+ * reaches none, or is too long (see uacClockVisit()).
  */
-static void uacClockTerminal(struct UacClockWalk *walk, struct UacClockTable *table, UacEntityId terminal)
+static BOOL uacClockWalked(struct UacClockWalk *walk, UacEntityId terminal)
 {
     static const struct UacVisitor Visitor =
     {
@@ -367,8 +389,30 @@ static void uacClockTerminal(struct UacClockWalk *walk, struct UacClockTable *ta
     };
 
     memset(&walk->ucw_Domain, 0, sizeof(walk->ucw_Domain));
-    if(table->uck_TerminalDomain[terminal] ||
-       (uacGraphWalk(walk->ucw_Function, terminal, &Visitor, walk) != UACG_STOPPED) || !walk->ucw_Domain.udm_Source)
+    return (uacGraphWalk(walk->ucw_Function, terminal, &Visitor, walk) == UACG_STOPPED) && walk->ucw_Domain.udm_Source;
+}
+
+/**
+ * uacClockStream() - Find the domain of one stream: walk its terminal's
+ * clock path, and create a domain when the source it reaches is new.
+ * @walk: the walk, set up for this function.
+ * @table: the table being built.
+ * @index: the stream's index in uf_Streams.
+ *
+ * A stream on the terminal of an earlier one is on that stream's domain.
+ * When the path fails (uacClockWalked()), the stream gets no domain, and so
+ * no modes.
+ */
+static void uacClockStream(struct UacClockWalk *walk, struct UacClockTable *table, ULONG index)
+{
+    ULONG earlier = uacClockEarlier(walk->ucw_Function, index);
+
+    if(earlier != index)
+    {
+        table->uck_StreamDomain[index] = table->uck_StreamDomain[earlier];
+        return;
+    }
+    if(!uacClockWalked(walk, walk->ucw_Function->uf_Streams[index].usi_Terminal))
     {
         return;
     }
@@ -385,14 +429,16 @@ static void uacClockTerminal(struct UacClockWalk *walk, struct UacClockTable *ta
         uacClockRead(walk, domain);
         known = (UBYTE) ++table->uck_DomainCount;
     }
-    table->uck_TerminalDomain[terminal] = known;
+    table->uck_StreamDomain[index] = known;
 }
 
 /**
  * uacClockBuild() - Build a function's clock table at bind (design §6.1): a
  * domain for each clock source its streaming terminals reach. A selector
  * the clock-source setting mentions is followed on the chosen pin; any other
- * selector is followed on the pin it is set to.
+ * selector is followed on the pin it is set to. A function whose rate is
+ * set on its endpoints has no clock entities to walk: its domains are made
+ * from its alternates' rates (uacClockBuildEndpoints()).
  * @function: the function.
  * @codec: the codec that sends the requests.
  * @context: the codec's context.
@@ -415,25 +461,16 @@ void uacClockBuild(const struct UacFunction *function, const struct UacCodec *co
     };
 
     memset(table, 0, uacClockSize(function));
-    uacClockLayout(function->uf_StreamCount, function->uf_StreamCount * UAC_MAX_RATES, table);
+    uacClockLayout(function->uf_StreamCount, function->uf_StreamCount, function->uf_StreamCount * UAC_MAX_RATES, table);
+    if(function->uf_RateTarget == UACT_ENDPOINT)
+    {
+        uacClockBuildEndpoints(function, subranges, table);
+        return;
+    }
     for(ULONG i = 0; i < function->uf_StreamCount; i++)
     {
-        uacClockTerminal(&walk, table, function->uf_Streams[i].usi_Terminal);
+        uacClockStream(&walk, table, i);
     }
-}
-
-/**
- * uacClockDomain() - Find the domain a streaming terminal is on.
- * @table: the table.
- * @terminal: the terminal's ID.
- *
- * Return: the domain, or NULL if the terminal has none.
- */
-const struct UacDomain *uacClockDomain(const struct UacClockTable *table, UacEntityId terminal)
-{
-    UacDomainRef ref = table->uck_TerminalDomain[terminal];
-
-    return ref ? &table->uck_Domains[UAC_INDEX(ref)] : NULL;
 }
 
 /* A domain is idle until its first stream opens, and runs until its last one closes */
@@ -639,7 +676,9 @@ static LONG uacClockSet(const struct UacClockCall *call, struct UacDomain *domai
 
 /**
  * uacClockOpen() - Open a stream on a domain (design §6.3). The first stream
- * sets the domain's rate; any later one runs at the rate already set.
+ * sets the domain's rate; any later one runs at the rate already set. An
+ * endpoint domain has no source to set: each stream's endpoint is told the
+ * rate once the stream is on the domain (uacClockEndpointRate()).
  * @call: the codec, the function and the EP0 waits the requests go through.
  * @domain: the domain.
  * @rate: the rate the stream asks for.
@@ -651,7 +690,7 @@ LONG uacClockOpen(const struct UacClockCall *call, struct UacDomain *domain, ULO
 {
     if(domain->udm_State == UACKS_IDLE)
     {
-        LONG error = uacClockSet(call, domain, rate);
+        LONG error = domain->udm_Source ? uacClockSet(call, domain, rate) : 0;
 
         if(error)
         {

@@ -1,9 +1,13 @@
 # USB Audio Class driver - design
 
-> **Status:** the 2.0 stage is built as described here, in `classes/audio2/`. This document turns `architecture.md` into files, types,
-> functions, algorithms and numbers. It covers the 2.0
-> stage in full, and the later stages only where their seams reach into the 2.0 code. How the class
-> is tested: `test-strategy.md`.
+> **Status:** ADC 2.0 and ADC 1.0 are built as described here, in `classes/audio2/`. This document
+> turns `architecture.md` into files, types, functions, algorithms and numbers. It covers both in
+> full, and the later versions only where their seams reach into the code. How the class is
+> tested: `test-strategy.md`.
+>
+> **References:** ADC 1.0, FMT 1.0 and Termt 1.0 are the 1.0 documents (audio devices, data
+> formats, terminal types); BAD 1.0 is the Audio Device Class Specification for Basic Audio
+> Devices. Behaviour's facts tagged [1] are the 1.0 ones.
 >
 > **References:** "arch §n" is `architecture.md`, "tests §n" is `test-strategy.md`, "behaviour §n"
 > is `device-behaviour.md`; ADC, FMT and BADD as in arch. "ABI §n" is Neptune's
@@ -18,16 +22,34 @@
 
 ## 1. Scope and order of work
 
-The 2.0 stage ends when `usbaudio2.usbclass` plays, records and runs full duplex on ADC 2.0 devices
-of every sync mode, with controls, unplug and suspend, while `usbaudio.usbclass` still serves 1.0
-(arch §10), and when the regression suite of `test-strategy.md` passes.
+`usbaudio2.usbclass` plays, records and runs full duplex on ADC 2.0 and ADC 1.0 functions of every
+sync mode, with controls, unplug and suspend, and the regression suite of `test-strategy.md`
+passes. `usbaudio.usbclass` stays in the build and keeps 1.0 functions unless the user forces the
+binding (arch §10); every 1.0 function it serves works at least as well on this class (§3.4).
 
-**The only device at hand is the UMC204HD.** Its descriptors (`devices/umc204hd-fw1.12/`) show
+**1.0 in scope:** functions on an Audio class AudioControl interface with protocol 0x00, at any bus
+speed; Type I PCM in 1 to 4 byte subframes, any channel count the model holds; every sync mode
+(synchronous, adaptive, asynchronous with a synch endpoint, implicit by a device fix, adaptive
+capture with a synch OUT endpoint); feature, selector and mixer unit controls; the endpoint's
+sampling frequency and pitch controls; the 2-byte status word; the behaviour [1] facts that need no
+vendor sequence (§13). Out of scope beyond arch §1: §13.4.
+
+**The 2.0 device at hand is the UMC204HD.** Its descriptors (`devices/umc204hd-fw1.12/`) show
 high speed, asynchronous playback with an explicit feedback endpoint, asynchronous capture on its
 own interface, and full duplex on one clock. `device-behaviour.md` lists it as implicit feedback, so
 the same device runs both pacings: explicit by its descriptors, implicit with the fix "prefer
-implicit feedback" forced on. Adaptive and synchronous endpoints, and 5.1 or 7.1 layouts, have no
-device: the simulated bus proves them, and the release notes say they never ran on hardware.
+implicit feedback" forced on.
+
+**The 1.0 devices at hand** are two C-Media dongles with the IDs 08bb:2902
+(`devices/cmedia-08bb-2902/`): full speed, stereo playback and a mono microphone at 44.1 and
+48 kHz, both endpoints adaptive, three feature units, a mixer, a selector, a HID interface, no
+status endpoint. They run duplex pairing, adaptive playback and capture, the endpoint rate control
+and 1.0 feature units on hardware.
+
+Synchronous endpoints, 1.0 explicit feedback with its feedback period (§8.3), 1.0 status words and
+their answer (§12.4), a record list wider than the playback list (§6.4), a composite camera's
+microphone, and 5.1 or 7.1 layouts have not run on a device: the simulated device and bus prove
+them, and the release notes say they never ran on hardware.
 
 **CPU budget.** At high speed with bInterval 1, xhci.device calls each endpoint's hooks 8,000 times
 a second, so the CPU the class adds while it streams is measured on the CM4 by the perf tier against
@@ -77,10 +99,10 @@ The folders are listed lowest first; a file uses its own folder and the folders 
 | `ports/` | ports (§17.1): their tables (`uac_port.h`) and the Amiga adapters of the system, AHI and isochronous ports (`uac_amiga`); the other adapters sit in `common/` and `front/` | `uac_port.h` pure; `uac_amiga` Amiga | `common/`, `model/` |
 | `quirks/` | quirk table (§13) | pure | `common/`, `model/` |
 | `settings/` | settings chunks: read, write, defaults (§14.2) | pure | `model/`, `quirks/` (the built-in pause) |
-| `front/` | descriptor sources and the 2.0 parser (§4) | the parser (`uac_parse20*`) pure; `uac_source` Amiga | `common/`, `model/`, `ports/`, `quirks/` |
-| `codec/` | request codec and status decoder (§5.2, §12.4) | ports | `common/`, `model/`, `quirks/` |
+| `front/` | descriptor sources and the parsers (§4): what every version shares (`uac_parse`, `uac_parse_build`, `uac_parse_control`, `uac_parse_stream`), 2.0's steps (`uac_parse20*`) and 1.0's (`uac_parse10*`) | the parsers pure; `uac_source` Amiga | `common/`, `model/`, `ports/`, `quirks/` |
+| `codec/` | request codecs and status decoders (§5.2, §5.4, §12.4): the requests every version sends the same way (`uac_request`), `uac_codec20`, `uac_codec10` | ports | `common/`, `model/`, `quirks/` |
 | `engine/` | the stream service's engine (§9): pacer, converters, capture ring; hook bodies, playback ring, mix context, timer clock | pacer, converters, capture ring pure; `uac_engine` ports | `common/`, `model/`, `ports/`, `quirks/` |
-| `clock/` | clock service (§6) | `uac_rates` pure; `uac_clock` ports | `common/`, `model/`, `quirks/`, `settings/`, `codec/` |
+| `clock/` | clock service (§6): `uac_clock` for clock entities, `uac_clock_endpoint` for endpoint domains (§6.4) | `uac_rates` pure; `uac_clock`, `uac_clock_endpoint` ports | `common/`, `model/`, `quirks/`, `settings/`, `codec/` |
 | `control/` | control service (§12.1-12.3) and the status routing (§12.4) | dB, status routing and equalizer bands pure; `uac_control` ports | `common/`, `model/`, `quirks/`, `codec/` |
 | `stream/` | stream service (§8): plan, sequences, transport, supervisor | the plan (`uac_plan`, `uac_stream_plan`) pure; the rest ports | `common/`, `model/`, `quirks/`, `settings/`, `engine/`, `clock/` |
 | `portmap/` | port map (§7), with GetAttr's answers (§11.4) | pure | `common/`, `model/`, `quirks/`, `engine/`, `clock/`, `control/`, `stream/` |
@@ -130,13 +152,22 @@ The folders are listed lowest first; a file uses its own folder and the folders 
 The glue picks one `const struct UacVersion` by the AudioControl interface's protocol code
 (arch §7.1). Nothing else reads the version:
 
-| Member | 2.0 | Later versions |
-|---|---|---|
-| `uv_Protocol` | 0x20, the protocol code it serves | 1.0: 0x00; 3.0: 0x30; 4.0: 0x40 |
-| `uv_Parse` | `uacParse20` | `uacParse10`, `uacParse30`, `uacParse40` |
-| `uv_Codec` | `UacCodec20` (§5.2) | 1.0; 3.0 (2.0 plus its requests); 4.0 |
-| `uv_Status` | the 6-byte message decoder (§12.4) | 1.0: 2-byte words and GET_STAT; 4.0: header and body |
-| `uv_Retries` | 0: a failed control request is not sent again | |
+| Member | 2.0 | 1.0 | Later versions |
+|---|---|---|---|
+| `uv_Protocol` | 0x20, the protocol code it serves | 0x00 (ADC 1.0 Table A-3) | 3.0: 0x30; 4.0: 0x40 |
+| `uv_Parse` | `uacParse20` | `uacParse10` | `uacParse30`, `uacParse40` |
+| `uv_Codec` | `UacCodec20` (§5.2) | `UacCodec10` (§5.4) | 3.0 (2.0 plus its requests); 4.0 |
+| `uv_Status` | `uacStatus20`, the 6-byte message decoder (§12.4) | `uacStatus10`, 2-byte words | 4.0: header and body |
+| `uv_Retries` | 0: a failed control request is not sent again | 9: ten attempts in all (behaviour §3) | |
+| `uv_StatusBytes` | 0: a transfer is one message | 2: a transfer is cut into words, what is left over dropped | |
+
+**The glue asks the table.** `usbAttemptInterfaceBinding` tests class Audio, subclass AudioControl
+and "a version serves this protocol" (`uacBindingServes()`, beside the table), so the protocols the
+class binds are written once. `uacBindingVersion()` gives the row itself; the test host reads its
+parser, codec, decoder and retries from it, so it has no copy of the table. An interface whose protocol code is none the table has is not bound,
+though it would work as 1.0 (behaviour §1): no device is named. A forced binding (arch §10) of
+such an interface reaches the binding task, which finds no version for the code and ends without
+a unit ("no parser for its protocol").
 
 Gathering the configuration's descriptors and strings is the source port's (§4.1), not the
 table's; a later version gathers more there: 3.0 cluster and connector fetches, BADD profile
@@ -149,6 +180,11 @@ sets it and the services read it, so arch rule 2 holds without the services know
 |---|---|---|---|
 | `uf_RateTarget` | clock source | endpoint | clock service |
 | `uf_OpenOrder` | clock, then alternate | alternate, then rate | stream service |
+| an alternate's rates (`ua_Rates`, `ua_RateCount`, `UACAF_RATE_RANGE`) | none: its rates are its clock's | the format type descriptor's list, or the two ends of a range | clock service, `uacAltCarries()` |
+| `UACAF_RATE_CONTROL` | - | the endpoint has a sampling frequency control (ADC 1.0 Table 4-21, bit D0) | clock service |
+| `ua_Feedback`, and the synch OUT endpoint of an adaptive capture alternate | paired by usage bits | paired by `bSynchAddress` (§4.4 step 6) | plan |
+| `uep_Refresh`, and at full speed the synch endpoint's `uep_IntervalShift` | - | `bRefresh` of a 9-byte endpoint descriptor, and the period it gives (§8.3) | dump, bind, plan |
+| `uf_Category` | the header's | 0: 1.0 has none | dump |
 
 The quirk "legacy order" (behaviour §8: two 2.0 devices that need the 1.0 order) is read by the
 parser, which sets `uf_OpenOrder` accordingly.
@@ -165,6 +201,14 @@ parser, which sets `uf_OpenOrder` accordingly.
 - **Drops:** a descriptor the parser drops leaves a `UacDrop`: its offset in the set, the entity ID
   if known, and the reason (`UACD_*`, among them reserved ID 0 and unknown reference). An alternate
   that can't stream is not dropped but says why (`ua_Unusable`).
+- **Rates** an alternate lists are in `uf_Rates`, an array of `ULONG` in the model's allocation,
+  each alternate's together: neutral numbers in Hz, not the wire's 3-byte fields. `uacAltCarries()`
+  takes a rate only when it is in the alternate's own list, or inside its range, when it has one.
+- **The function's interfaces** are `uf_Interfaces`, a bit per interface number: a 1.0 collection
+  is a list and need not be contiguous. Only the dump reads it.
+- **Function faults** (`UACF_*`) lose the function. `UACF_NO_STREAMS`, no AudioStreaming interface
+  in it, is set by the parser of every version; the bind turns it into `UACERR_NO_STREAMS`, a
+  decline logged at information level ("it has no audio stream"), not a failure (arch §7.1).
 - **Bounds:** 255 entities (the 8-bit ID space, 0 reserved), 64 channels per cluster (behaviour §2),
   alternates and interfaces as the 8-bit numbers allow. The count pass sizes the allocation; the
   size goes into the dump.
@@ -172,8 +216,9 @@ parser, which sets `uf_OpenOrder` accordingly.
 ### 3.3 The wire header
 
 - `uac_wire.h` holds what every version shares (the USB descriptors, the audio codes every version
-  gives the same value, the byte helpers), `uac_wire20.h` what is 2.0's own. Only a version's
-  parser and codec, the glue and the binding's version table include a version's header.
+  gives the same value, the byte helpers), `uac_wire20.h` what is 2.0's own (prefix `ADC2_`,
+  `Adc2`) and `uac_wire10.h` what is 1.0's (`ADC1_`, `Adc1`). Only a version's parser and codec
+  and the binding's version table include a version's header; the include gate checks it.
 - A packed struct for each descriptor, reply and message the class reads, and nothing it doesn't
   read; each has a `_Static_assert` on its size, and lengths come from `sizeof` and `offsetof`.
 - Multi-byte fields are byte arrays read through `uacLe16()` and its kin: descriptors sit at any
@@ -181,6 +226,31 @@ parser, which sets `uf_OpenOrder` accordingly.
   turns such a read into one load and a swap.
 - `include/devices/usb_audio.h` (1.0, from AROS) is not used: its typed `UWORD`/`ULONG` fields need
   a byte swap the host suite can't check. It has no 2.0 structs (porting playbook §2).
+
+### 3.4 What `usbaudio.usbclass` does, and where this class does it
+
+The old class's behaviours are requirements on this one for 1.0 functions:
+
+| Old class's behaviour | This class |
+|---|---|
+| Binds the AudioControl interface of an ADC 1.0 function with a streaming interface in its collection | §3.1, §4.4 |
+| Type I PCM (format tag 1), mono or stereo, 8 to 32 bits | and more than two channels; tags 0 and 64 and up count as PCM too (behaviour §5); PCM8 and the other tags are not streamed |
+| Rates as listed; a continuous range as the common rates in it; none above 64 kHz | §6.4; up to 384 kHz (arch §6.4) |
+| The rate chosen before the alternate; one alternate per rate folds into one mode (camera microphones) | the plan picks the alternate for the rate; a stream is an interface with all its alternates (§8.2) |
+| Sets the endpoint's rate and enables pitch at open | §6.4, §8.5 |
+| Full duplex when a record stream has the playback mode's rate list; else a record-only mode on the timer clock | the pairing rule of §6.4; record-only pairs (§7.1) |
+| Paced at the nominal rate; the synch endpoint is not read | explicit and implicit feedback; nominal for adaptive and synchronous (§8.3) |
+| High-speed intervals taken as microframes | §8.4 |
+| Volume and mute down the master cascade, in dB; input gain; monitor; input by selector; outputs by branch mutes | §7.3, §12 |
+| Unplug moves a playing program to the timer clock; release waits for AHI; no suspend while open | §9.9, §10.4, §10.5 |
+| Registration reserves no bandwidth; close returns to alternate 0 | §8.5 |
+| AHI mode IDs 0x003Bxxxx, driver `usbaudio` | 0x0ADCxxxx, driver `usbaudio2` (arch §10.1) |
+| A class window without settings | class and device windows (§14) |
+| One open mode per binding | one per pair |
+
+Where the two differ on what they bind: the old class binds only a header with `bcdADC` 0x0100;
+this class goes by the interface's protocol code, as for every version (arch §7.1), and shows
+`bcdADC` in the dump. Both decline a function whose header lists no AudioStreaming interface.
 
 ---
 
@@ -207,7 +277,16 @@ the strings and the replies (§5.3). 3.0 and 4.0 add descriptors fetched by clas
 
 `clsDescNext()` stops at a `bLength` below 2 or a descriptor that runs past the end (behaviour §2).
 
-### 4.3 The 2.0 parser
+### 4.3 The parsers' shared parts and the 2.0 parser
+
+Most of a parse is no version's own: the two passes (`uac_parse.c`), the model being built
+(`uac_parse_build.c`), the AudioControl interface found and swept with its status endpoint,
+entities, rows, clusters and reference check (`uac_parse_control.c`), and the AudioStreaming
+interfaces walked, an alternate's descriptors gathered, the payload per speed, the endpoints
+filled and the position and rate-limit finish (`uac_parse_stream.c`). A version gives the steps
+that differ through its `struct UacParseRules`: how the function's interfaces are found, how a
+header and an entity descriptor are read, how control bitmaps become rows, and how an alternate's
+class-specific descriptors are read.
 
 `uacParse20()` runs these steps in order:
 
@@ -238,13 +317,104 @@ the strings and the replies (§5.3). 3.0 and 4.0 add descriptors fetched by clas
    rate pairs (behaviour §5) and the open order (§3.1).
 
 **Two passes over one set of steps,** as usbvideo's `nBuildFunction`: a counting pass sizes the
-model, and a fill pass writes it into one allocation; only the adders of `uac_parse20_build.c` tell
+model, and a fill pass writes it into one allocation; only the adders of `uac_parse_build.c` tell
 them apart. An entity whose control rows would pass `UAC_MAX_CONTROLS` is kept without them. What
 needs the whole model (the header facts, the alternates' terminal positions and rate limits) is
 done once, after the fill pass.
 
-The parse fails only on a function-level fault (no AC header, no IAD). A function with no
-streamable alternate still binds: the dump shows why, and no mode is published.
+The parse fails only on a function-level fault (no AC header, no IAD, no AudioStreaming
+interface). A function whose streaming interfaces have no streamable alternate still binds: the
+dump shows why, and no mode is published.
+
+### 4.4 The 1.0 parser
+
+`uacParse10()` (`uac_parse10.c` the entry and the rules, `uac_parse10_control.c` scope and header,
+`uac_parse10_entity.c` one descriptor read as an entity and the 1.0 cluster, `uac_parse10_stream.c`
+an alternate's descriptors and the synch pairing, `uac_parse10_rates.c` the rate lists and the
+quirk set's rate rules). Its steps:
+
+1. **Scope** (ADC 1.0 Table 4-2; behaviour §1). The header's `baInterfaceNr` list is the function.
+   - The function is lost (`UACF_NO_HEADER`) when the header is missing, shorter than 8 bytes,
+     runs past the class-specific bytes, lists no interface, or is shorter than 8 plus its count.
+   - Each listed interface stands on its own: one with subclass AudioStreaming is a stream,
+     whether its class is Audio or vendor-specific; MIDIStreaming and anything else is left out,
+     and so is a number no interface has.
+   - An AudioStreaming interface that no AudioControl header of the configuration lists belongs to
+     the function on the configuration's first AudioControl interface.
+   - An interface that a later version's function owns is left out: when the configuration has an
+     AudioControl interface of protocol 0x20 or 0x30, the Audio interfaces of that protocol are
+     its function's, whatever a 1.0 header lists. The UMC204HD's MIDI function has a 1.0 header
+     that names the 2.0 playback interface; with the rule it has no stream and is declined.
+   - Interfaces the quirk set skips are left out, as in 2.0.
+2. **AudioControl descriptors,** each checked against its fixed part plus its variable parts
+   before a field is read:
+
+   | Descriptor | Length (ADC 1.0) | Notes |
+   |---|---|---|
+   | input terminal | 12 (Table 4-3) | its cluster is its own |
+   | output terminal | 9 (Table 4-4) | |
+   | mixer unit | 10 + p + N (Table 4-5) | N from `bLength`; a bitmap that doesn't fit makes the unit's controls absent (behaviour §10) |
+   | selector unit | 6 + p (Table 4-6) | |
+   | feature unit | 7 + (ch + 1) × n (Table 4-7) | n = `bControlSize`, 0 is a drop; channels = (`bLength` − 7) / n − 1; more than 64 is a drop (behaviour §2) |
+   | processing unit | 13 + p + n + x (Table 4-8) | sources and cluster kept; controls not parsed |
+   | extension unit | 13 + p + n (Table 4-15) | the same |
+   | associated interface | - | ignored |
+
+   Drops, duplicates and the reference sweep work as in 2.0 (§4.3 step 3).
+3. **Control inventory.** 1.0 has one bit per control and no read-only state (behaviour §10): a set
+   bit is a row with read and write access.
+   - Feature unit: bits D0 to D9 are mute, volume, bass, mid, treble, graphic equalizer, automatic
+     gain, delay, bass boost, loudness (Table 4-7), the model's first ten feature kinds in the same
+     order. Element 0 is the master. A per-channel control exists only when channel 1 has its
+     bit; its channels are then the ones that have the bit (behaviour §10).
+   - Selector unit: no bitmap. A selector with more than one pin gets a selector row; one pin has
+     nothing to control (behaviour §10).
+   - Mixer unit: a row per set bit of `bmControls`, numbered by its bit index, as in 2.0. The bit
+     index is input × outputs + output, most significant bit first (Table 4-5).
+   - Terminals: none. The copy protect control has no descriptor bit.
+4. **Clusters.** `wChannelConfig`'s twelve bits are, bit for bit, the first twelve of ADC 2.0's
+   `bmChannelConfig` (ADC 1.0 §3.7.2.3; ADC 2.0 §4.1): 1.0's left and right surround are 2.0's
+   back left and back right, its surround is back centre, its top is top centre. The shared
+   position routine serves, on those twelve bits.
+5. **Streaming interfaces,** per alternate:
+   - `bInterfaceProtocol` is not tested: ADC 1.0 sets it to 0, and behaviour §1 asks only that it
+     be read per alternate;
+   - AS general (7 bytes, Table 4-19): `bTerminalLink`, `wFormatTag`. Tag 1 is PCM; 0 and 64 and
+     up count as PCM (behaviour §5); 2 to 5 are `UACU_NOT_PCM`;
+   - format type (FMT 1.0 Table 2-1): `bFormatType` 1, else `UACU_FORMAT_TYPE`; channels, subframe
+     and resolution come from here, not from AS general. Length 8 + 3 × ns, or 14 for a continuous
+     range;
+   - rates: ns discrete rates, 0 dropped, all 0 is `UACU_NO_RATES`; ns = 0 is a range, lowest to
+     highest (behaviour §5). The quirk set's rate rules are applied here (§13.2);
+   - the mono-labelled stereo alternate (behaviour §5), a rule for every 1.0 function and no
+     quirk: alternate 2 of an interface with exactly three alternates is `UACU_MISLABELLED` when
+     alternate 1 is mono 16-bit PCM in 2 bytes, alternate 2 says the same of itself, and alternate
+     2's `wMaxPacketSize` is exactly twice alternate 1's. The class adds one condition of its own:
+     both list the same rates, since a mono device whose alternate 2 runs at twice the rate has
+     twice the packet too;
+   - the cluster of an alternate: the format's channel count, with the positions of the terminal
+     `bTerminalLink` names, or of the first cluster upstream of it, when the counts agree
+     (behaviour §5), by the shared finish step;
+   - the data endpoint is the first endpoint. Its standard descriptor may be 7 or 9 bytes
+     (behaviour §2): `bRefresh` and `bSynchAddress` are read only from 9;
+   - the class-specific endpoint descriptor (Table 4-21), searched for as in 2.0 and counted only
+     when it is at least 7 bytes with subtype 1 (behaviour §2): bit D0 gives `UACAF_RATE_CONTROL`,
+     D1 the pitch control, D7 MaxPacketsOnly; the lock delay with the three unit codes 2.0 also
+     has.
+6. **The synch endpoint** (ADC 1.0 §3.7.2.2, Tables 4-20 and 4-22; behaviour §6). 1.0 endpoints
+   have no usage bits, so the 2.0 test doesn't apply:
+   - the second endpoint, if isochronous, is the candidate;
+   - with 9-byte descriptors: its `bSynchAddress` is 0, and the data endpoint's `bSynchAddress`
+     names it, compared with the direction bit forced, or is 0, which pairs by position;
+   - on a mismatch, a data endpoint of sync type "none" runs without it; any other alternate is
+     `UACU_SYNCH`;
+   - with 7-byte descriptors: by position;
+   - with the quirk "sync as adaptive" (§13.2) none is looked for.
+
+   It becomes `ua_Feedback` for a playback alternate and the synch OUT endpoint for an adaptive
+   capture alternate.
+7. **Facts:** `uf_RateTarget` endpoint, `uf_OpenOrder` alternate first, `uf_Version` from `bcdADC`,
+   `UACF_NO_STREAMS` when no stream was added.
 
 ---
 
@@ -297,19 +467,84 @@ Retries and failures count into binding counters (§15.2).
   answer to use.
 - **One answer buffer** serves every read, as the binding task is the codec's only caller.
 - **Retries:** none in the 2.0 codec; behaviour §3's retry rule is a 1.0 one.
+- **The requests every codec sends the same way** are in `codec/uac_request.c`: the setup made
+  from a table row, the send through the policy, the recording (§5.3), and a little-endian
+  parameter read as a number.
 
 ### 5.3 Bind-time replies are recorded
 
-Every class GET sent while binding (clock RANGE, selector CUR, control CUR and RANGE) is recorded by
+Every class GET sent while binding (clock RANGE, selector CUR, control CUR and RANGE; for 1.0 the
+MIN, MAX and RES replies, told apart by the `bRequest` the set text's `r` lines carry) is recorded by
 the codec in the descriptor set's reply list (room for 128 replies and 16 KB of their bytes; what
 finds no room is counted in the dump); a RANGE under its full answer only, which then also answers
 the count read. The clock table, port map and control ranges are then a function of the set alone:
 the host suite replays it (tests §7), and the dump carries it (§15.3). Requests after the bind are
 not recorded; they show as counters.
 
+### 5.4 The 1.0 codec
+
+`codec/uac_codec10.c`. **Requests** (ADC 1.0 §5.2.1, Table A-9): `bmRequestType` 0x21 and 0xA1 for
+the interface, 0x22 and 0xA2 for the endpoint; SET_CUR 0x01, GET_CUR 0x81, GET_MIN 0x82, GET_MAX
+0x83, GET_RES 0x84. `wIndex` is entity << 8 | AudioControl interface, or the full endpoint address.
+
+| Kind | On | `wValue` | Bytes | Number |
+|---|---|---|---|---|
+| mute | feature unit | 0x01 << 8 \| channel | 1 | boolean |
+| volume | feature unit | 0x02 << 8 \| channel | 2 | signed, 1/256 dB; 0x8000 is silence |
+| bass, mid, treble | feature unit | 0x03, 0x04, 0x05 | 1 | signed, 1/4 dB |
+| graphic equalizer | feature unit | 0x06 | 4 + bands | `uco_GetBands`, `uco_SetBands`: the layout 2.0 kept (Table 5-27) |
+| automatic gain | feature unit | 0x07 | 1 | boolean |
+| delay | feature unit | 0x08 | 2 | unsigned, 1/64 ms |
+| bass boost, loudness | feature unit | 0x09, 0x0A | 1 | boolean |
+| selector | selector unit | 0 | 1 | pin, from 1 (Table 5-11: no selector code) |
+| mixer | mixer unit | input channel << 8 \| output channel, both from 1 | 2 | signed, 1/256 dB (Table 5-6) |
+| sampling frequency | endpoint | 0x01 << 8 | 3 | Hz, exact (Table 5-58) |
+| pitch | endpoint | 0x02 << 8 | 1 | boolean (Table 5-59) |
+
+- **Operations:**
+  - `uco_Get`, `uco_Set`: CUR at the parameter's size. Short and padded answers as in 2.0.
+  - `uco_Range`: GET_MAX, GET_MIN and GET_RES, in that order, on the control's first channel,
+    give one subrange (behaviour §10). A failed RES, or RES 0, is 1. A failed MIN or MAX fails
+    the read; the control service keeps the row and tries again at first use. MAX at or below MIN
+    makes the control unusable.
+  - **The finest step** (behaviour §10): a 1.0 device may start with a coarser RES than it can
+    do. For volume-like controls, where GET_RES succeeded and gave more than 1, the codec sends
+    SET_RES with half the value, again while that succeeds (16 halvings at most), then reads RES
+    once more and uses what the device reports; if that read fails, the value first read stays.
+    This runs once per control, inside its first range read. A range fix of the quirk set (§13.2)
+    replaces the result. A device that stalls SET_RES keeps its step (behaviour §16). Not asked
+    for: of a device with the fix "ignore control errors", whose failed writes count as done, so
+    nothing would tell a step it took from one it refused; and of the binding's other controls
+    once a SET_RES has timed out, since each would cost another timeout.
+  - The second request forms (channel 0xFF) are never sent.
+- **Same numbers as 2.0** (§5.2), so the services need no 1.0 code:
+  - the delay: 2.0 gives seconds in 10.22 fixed point, 1.0 gives 1/64 ms. The codec converts
+    with × 8192 / 125 and back (2²² / 64,000 = 8192 / 125); the largest product is under 2³⁰;
+  - a mixer row's channel is its bit index, as in 2.0. The codec turns it into the input and
+    output channel numbers with the mixer's output channel count: input = index / outputs + 1,
+    output = index mod outputs + 1.
+- **Refused without a request:** the 2.0-only kinds, and any kind on an entity kind the table
+  doesn't have.
+- **Attempts** (behaviour §3): a failed request to a feature, mixer or selector unit is sent
+  again, up to 10 attempts in all, reads and writes alike (`uv_Retries` 9, §3.1). A timeout ends
+  the attempts at once, and a read that returns fewer bytes than the value has counts as a
+  failed attempt. A device's pause after class requests follows every attempt.
+- **Sent once:** the endpoint's rate and pitch requests, the rate read-back (§6.4), the SET_RES
+  probes and the status answer (§12.4). The policy has `clsEp0RequestBy()` for it, the paced
+  request with two flags a codec row sets: `CLS_EP0F_ONCE`, no further attempt, and
+  `CLS_EP0F_WHOLE`, a short answer is a failed attempt.
+- **The status answer** is `uco_StatusAnswer` (§12.4), absent in the 2.0 codec, whose messages
+  need none.
+
 ---
 
 ## 6. Clock service
+
+A domain is a set of streams that run at one rate, the first to open setting it (§6.3). How a
+domain is made and where its rate goes depends on `uf_RateTarget`, which only the clock service
+reads: clock entities (§6.1, §6.2) or the streams' endpoints (§6.4). The table maps each stream to
+its domain (`uck_StreamDomain`, a `UacDomainRef` per stream); the port map and the open ask by
+stream.
 
 ### 6.1 The clock table, built at bind
 
@@ -360,6 +595,52 @@ not recorded; they show as counters.
 - Any later stream on the domain runs at the running rate: AllocAudio gives AHI that rate as
   `ahiac_MixFreq`.
 - After bind only the binding task touches the table.
+
+### 6.4 Endpoint domains
+
+For a function whose rate is set on its streams' data endpoints (`clock/uac_clock_endpoint.c`).
+
+**Making the domains,** at bind, without a request:
+1. A stream's rates: the union of its usable alternates' lists, through `uacRatesFromSubranges()`:
+   a discrete rate is a subrange of one value, a range is a continuous subrange, which gives the
+   standard rates inside it (§6.1), sorted, capped at 384 kHz.
+2. **The pairing rule:** a playback stream and a record stream share a domain when the record
+   stream carries every rate of the playback stream. Streams are taken lowest interface first,
+   each record stream once. Playback then never loses a rate to its record half. Not chosen:
+   pairing on any common rate, which costs playback the rates its record half lacks; and pairing
+   only on equal lists, the old class's rule.
+3. A domain's rates are its playback stream's; a record stream on its own has its own.
+4. A stream without rates gets no domain, and so no modes.
+
+With this the port map's rule stands (§7.1): a pair is a playback stream and the record stream on
+its domain; a record stream left over is a record-only pair on the timer clock. An implicit
+partner set by a device fix still takes precedence. A mode keeps a rate only when both halves have
+an alternate that carries it (§7.4).
+
+| Device's lists | Result |
+|---|---|
+| playback 44.1 and 48 kHz, record the same | one pair, full duplex |
+| playback 32, 44.1, 48 kHz; record 8 to 48 kHz | one pair, full duplex at the playback rates |
+| playback 44.1, 48, 96 kHz; record 44.1, 48 kHz | a playback pair with all three rates, and a record-only pair |
+| playback 48 kHz, record 16 kHz | the same |
+| record only (a camera's microphone) | a record-only pair |
+
+**Setting the rate** at open, with the alternate chosen:
+- The domain machine is §6.3's: the first open fixes the running rate, later opens join it.
+- Each stream's open then sets its own endpoint, **at every open** (behaviour §8):
+  1. No request when the alternate lacks `UACAF_RATE_CONTROL`, or with the quirk "clock fixed"
+     (the Optoplay advertises the control falsely, behaviour §5).
+  2. SET_CUR, 3 bytes. A failure fails the open, unless the alternate lists a single rate: it
+     runs at that rate whether the write is taken or not, so the failure is passed over and
+     nothing is read back.
+  3. Read back, once (§5.4), unless the quirk "no rate read-back" is set. A mismatch is counted,
+     never fatal (arch §7.3).
+  4. After three failed read-backs, or one that reads 0, the binding reads back no more
+     (behaviour §5).
+- There is no validity, no selector and no supervisor work: such a domain has none of the controls
+  they read.
+- The dump's domain line names "endpoint" in place of a clock source, and each alternate line
+  shows its rates and whether it has the rate control.
 
 ---
 
@@ -427,7 +708,8 @@ walk (§17.2, pattern 10):
   needs no selector. Without a selector, a record stream of two or more channels offers channel
   choices instead (§11.5).
 - **Input gain:** an input gain control on the record path below the selector (between it and the
-  record stream), else a volume there: one control for every input.
+  record stream), else a volume there: one control for every input. A selector with a single pin
+  chooses nothing and is passed: the control behind it serves the one input.
 - **Monitor:** a volume on a path from an input terminal to an output terminal, neither USB
   streaming, that is on no stream's path: not downstream of a USB streaming input terminal, not
   upstream of a USB streaming output terminal. So it is never the output volume's or the input
@@ -441,10 +723,15 @@ walk (§17.2, pattern 10):
 
 ### 7.4 Rates per mode
 
-A mode's rates are the domain's rates that some usable alternate of the mode's format can carry:
-- the most frames an interval can bring at that rate, nominal rounded up plus one (arch §6.1), times
-  the frame size, fits the alternate's payload;
-- the rate is inside the alternate's limits from the quirk set (behaviour §5).
+A mode's rates are the domain's rates that some usable alternate of the mode's format can carry
+(`uacAltCarries()`), in both halves of a full-duplex mode:
+- the most frames an interval can bring at that rate, nominal rounded up plus the headroom
+  (arch §6.1), times the frame size, fits the alternate's payload. The headroom is one frame on a
+  playback endpoint the device's clock paces (asynchronous, or no sync type), and none on an
+  adaptive or synchronous playback endpoint or on any capture endpoint: 1.0 devices size those
+  for exactly the nominal frames, the specification's own examples among them;
+- the rate is inside the alternate's limits from the quirk set (behaviour §5);
+- the rate is in the alternate's own list, or inside its range, when it has one (§3.2).
 
 A mode with no rate is not published.
 
@@ -473,16 +760,19 @@ Among the stream's usable alternates:
 ### 8.3 Sync mode and partners
 
 - **From the data endpoint's sync type** (behaviour §6):
-  - asynchronous OUT with a feedback endpoint paired by position (behaviour §6, 2.0 rule):
+  - asynchronous OUT whose alternate has a feedback endpoint, paired by the parser with its
+    version's rule (§4.3 step 5, §4.4 step 6):
     explicit feedback, unless the quirk "prefer implicit feedback" is set and a partner is found;
   - asynchronous OUT without one: implicit feedback;
   - adaptive or synchronous OUT: paced at the nominal rate (§9.3);
   - capture: no synch endpoint, as a rule. An adaptive capture alternate may have an OUT synch
     endpoint (USB 2.0 §5.12.4.3), on which the class sends the nominal rate, never a measured one
-    (behaviour §6; §9.6).
+    (behaviour §6; §9.6). Without one it is plain capture at the device's pace, as the C-Media
+    dongles' is (`devices/cmedia-08bb-2902/notes.md`).
 - **The implicit partner,** the first found in this order (§17.2, pattern 9):
   1. the quirk set's fixed partner (endpoint, interface, alternate 1);
-  2. the generic 2.0 rule (behaviour §6, item 2), unless the quirk "never implicit" is set;
+  2. the generic 2.0 rule (behaviour §6, item 2), unless the quirk "never implicit" is set; a
+     1.0 function has no generic rule;
   3. interface ±1 with the quirk "partner search" or "prefer implicit feedback" (behaviour §6,
      item 3).
 
@@ -495,8 +785,30 @@ Among the stream's usable alternates:
   drift against it. With "prefer implicit feedback", the feedback endpoint is used after all.
 - **The partner endpoint is shared:** when the pair also records, both directions run at one rate,
   on one alternate per interface.
-- **Synchronous, adaptive and adaptive capture** streams are proven on the simulated bus only: no
-  such device is at hand.
+- **Feedback values** at full speed are 10.14 in 3 bytes (ADC 1.0 §3.7.2.2). The pacer detects
+  the format from the first value and reads 3- and 4-byte packets (§9.4).
+- **A full-speed synch endpoint is asked only when a value is due** (behaviour §6). It gives a
+  value every 2^`bRefresh` ms (ADC 1.0 Table 4-22) while its `bInterval` is 1.
+  - The feedback handler's period is 2^`bRefresh` frames for a `bRefresh` of 1 to 9, and 2 ms
+    when it is absent (7-byte descriptors) or out of that range. The parser puts it into the
+    synch endpoint's `uep_IntervalShift`.
+  - USB 2.0 §5.12.4.2 would allow a poll every frame, answered by the current value or a
+    zero-length packet. The class does not rely on it: what devices answer in between is not
+    known (behaviour §16), and asking at the device's period is what is known to work.
+  - Between two values the last accepted one stays in force (§9.4).
+  - The prefetch stays the latency setting's (§9.2), also where it is longer than the feedback
+    period.
+  - A high-speed 1.0 function keeps the rule of §8.4.
+  - **How the period reaches the controller driver.** At bind the class tells the device port
+    the period of every full-speed synch endpoint (`uio_Period`, `uacBindPeriods()`), which sets
+    the endpoint's `EA_IntervalCode` in neptune.library: the `bInterval` the controller driver is
+    given when the endpoint's alternate is selected, in place of the descriptor's. xhci.device
+    serves a full-speed isochronous endpoint every 2^(`bInterval` − 1) frames. A neptune.library
+    without the attribute ignores it; the endpoint is then asked every frame, and the feedback
+    hook passes over the packets that carry no value.
+- **Synchronous streams, adaptive capture with a synch OUT endpoint and 1.0 explicit feedback** are
+  proven on the simulated bus only: no such device is at hand. Adaptive playback and plain
+  adaptive capture run on the C-Media dongles.
 
 ### 8.4 Packet geometry
 
@@ -531,8 +843,10 @@ had; the interface is on alternate 0 then, where bind leaves it and every close 
 6. the RT-ISO handlers: `psdAllocRTIsoHandler` on the data endpoint and on the feedback endpoint,
    with `RTA_OutPrefetchSize` (§9.2), `RTA_ReportInErrors` on IN endpoints, and `RTA_ReleaseHook`.
 
-With `uf_OpenOrder` "alternate first" (the 1.0 order, which the quirk "legacy order" asks of two 2.0
-devices), step 5 comes before steps 3 and 4. With "valid alternates" (§8.2): the clock first, then
+With `uf_OpenOrder` "alternate first" (the 1.0 order of behaviour §8, which the quirk "legacy
+order" also asks of two 2.0 devices), step 5 comes before steps 3 and 4: plan, rings, alternate,
+pitch, clock, handlers. The clock step of an endpoint domain sets each stream's endpoint (§6.4),
+at every open and every full re-setup, so a resume sends the rate again. With "valid alternates" (§8.2): the clock first, then
 the valid alternates read at that rate, then the plan and the rest.
 
 **Start:** prefill the playback ring (§9.2); reset pacer, FIFO and counters; `psdStartRTIso` on the
@@ -569,7 +883,7 @@ checked: its next start sets it up.
 - **If that fails,** the pair goes to the timer clock (§9.9) as an unplugged one does (`UACRE_FAIL`):
   its handlers freed, its passes silent, a later start refused until it closes, a warning logged.
 - The dump counts, per open pair, the events checked, the recoveries and the failures. Proven in
-  scenarios only: the UMC204HD has no status endpoint.
+  scenarios only: no device at hand has a status endpoint.
 
 ---
 
@@ -1168,12 +1482,53 @@ default, and for the Controls page's reading (§14.5): never per sample.
   2.0 §6.1), drops the ones behaviour §11 says to drop and applies the quirk set's originator
   remaps. It finds the control among the originator's rows by the selector its table row carries,
   so no reverse table is kept.
+- **The 1.0 decoder** (`uacStatus10`) reads 2-byte words (ADC 1.0 Table 3-1). A transfer can
+  carry several: the listener's row cuts it into words of `uv_StatusBytes` and drops an odd last
+  byte (behaviour §11). Per word:
+  - originator type, bits 3..0 of `bStatusType`: only 0, the AudioControl interface, is kept
+    (behaviour §11);
+  - `bOriginator` is the entity; 0, the interface itself, is dropped. No remap is known for a
+    1.0 device (behaviour §11); the quirk set's remaps apply if a row ever has one;
+  - bit 6, memory changed, is dropped.
+
+  Its event names an entity, not a control: the kind is `UACC_NONE`, which the routing table
+  sends to the control service.
+- **Stale rows.** A 1.0 word would cost a read per cached row of the entity if the cache read
+  them all again at once (`uacControlMarkStale()`):
+  - a row AHI or the class owns is read at once, as at bind: a resume writes back only rows whose
+    value is held (§10.5), so AHI's level must not stay unread;
+  - every other row is marked stale, and read when it is next needed: when the Controls page
+    lists it, and when the kept `UACCMD_CTRL_WAIT` is replied and the window lists again. Marking
+    is idempotent, so a repeated word costs nothing there while no window is open;
+  - a row left alone, served from a constant, or on its safe default after a failed read keeps
+    what it holds.
+- **Every 1.0 word is answered with GET_STAT,** as ADC 1.0 §3.7.1.2 asks: the request to the
+  originator clears the device's interrupt-pending bit. The codec carries it as
+  `uco_StatusAnswer` (§5.4).
+  - The request (ADC 1.0 §5.2.4.2): `bRequest` 0xFF, `wValue` 0, `wLength` 2. To an entity or the
+    AudioControl interface, `bmRequestType` 0xA1 and `wIndex` = entity << 8 | interface; to an
+    AudioStreaming interface, 0xA1 and the interface number; to an endpoint, 0xA2 and the endpoint
+    address. The originator is taken from the word as the device sent it, before any remap.
+  - The answer's content is reserved, and the specification expects a null packet: any length is
+    accepted and nothing is read from it.
+  - Words of all three originator types are answered, the dropped ones too: dropping is about
+    what the class does with a word, the answer about the device's state.
+  - A word with bit 6 set asks for Get Memory instead, which the class does not send (memory
+    requests are out of scope): such a word is counted and not answered.
+  - Sent once, from the binding task, as each word is served, before the next is read, so no
+    answer waits. A failure is counted and changes nothing: behaviour §11 reports devices working
+    without the request, so one that stalls it is not at fault.
+  - The status counters of the dump have "answers" and "refused" for it.
+
+  No device at hand has a status endpoint: the words and their answer are proven in scenarios
+  only.
 - **Routing:** the neutral events (`UacEvent`: the control's address, CUR or RANGE) go by a const
   table (`control/uac_status`), and the binding counts every message by where it went:
 
   | Event | Goes to |
   |---|---|
   | a cached control's CUR changed | control service: read again, cache updated, the device window's waiting `UACCMD_CTRL_WAIT` replied |
+  | an entity changed (a 1.0 word) | control service: the entity's owned rows read, the others marked stale, the waiting `UACCMD_CTRL_WAIT` replied |
   | a clock frequency's RANGE changed | clock service: logged (§6.1) |
   | clock validity changed; active alternate changed | supervisor (§8.6) |
   | a connector changed | connector state (§12.5) |
@@ -1215,8 +1570,13 @@ They go to the class's own GUI: the device window's Controls page (§14.5), owne
   in the table and out of the code (arch rule 6).
 - **The result**, `struct UacQuirks`, is copied into the binding and the model. Each bit is read by
   one layer, at setup. The user's forced bits are applied on top (§14.3).
+- **A device's own entry replaces its vendor's,** so each entry carries everything its device
+  needs.
 - **The entries** are transcribed from `device-behaviour.md` with its device IDs; this document
-  names the bits, not the devices. Every entry gets a test (tests §7).
+  names the bits, not the devices, but for the lists below that say what a row means. Behaviour
+  §15 does not record which listed devices are 1.0 (behaviour §16): an entry is keyed by ID and
+  applies whatever the version. Every bit, rule kind and fix kind gets a scenario, and a host test
+  reads the lists of behaviour §15 and looks every listed device up in the table (tests §7).
 
 ### 13.2 Bits and fields
 
@@ -1227,9 +1587,10 @@ The fields of an entry:
 | request pause (ms) | codec, via `cls_ep0` | pause after every class request | §3 |
 | SET_INTERFACE pause (ms) | stream, via `cls_ep0` | pause after every SET_INTERFACE | §8 |
 | rate-limit list | port map, plan | rates allowed per alternate | §5 |
+| rate-rule list | 1.0 parser (§4.4 step 5) | a listed rate that is wrong, in three kinds (below) | §5, §15 |
 | interface skip mask | parser | interfaces left out of the function | §5 |
 | implicit partner | plan | the fixed partner | §6 |
-| control-fix list | control, port map | range, MIN, RES and dB fixes, lowest-is-mute, linear volume, constant GET_CUR, controls left alone, writes at bind | §10 |
+| control-fix list | control, port map | range, MIN, RES and dB fixes, lowest-is-mute, linear volume, constant GET_CUR, controls left alone, writes at bind, a unit's role (below) | §10 |
 | status-remap list | status decoder | the status remaps: originator IDs mapped to terminals | §11 |
 
 The bits, by the behaviour section each comes from; `uac_quirks.h` gives each its layer and effect:
@@ -1238,8 +1599,8 @@ The bits, by the behaviour section each comes from; `uac_quirks.h` gives each it
 |---|---|
 | §3 | `UACQ_IGNORE_CTRL_ERRORS` |
 | §4 | `UACQ_NO_SELECTOR_WRITE`, `UACQ_CLOCK_FIXED`, `UACQ_SLOW_CLOCK` |
-| §5 | `UACQ_RATE_48K_ONLY`, `UACQ_ALT_RATE_PAIRS`, `UACQ_VALID_ALTS` |
-| §6 | `UACQ_PARTNER_SEARCH`, `UACQ_PREFER_IMPLICIT` (also §15), `UACQ_NEVER_IMPLICIT`, `UACQ_PLAYBACK_FIRST`, `UACQ_FB_FRAME_JUMP`, `UACQ_FB_SKIP_FIRST` |
+| §5 | `UACQ_RATE_48K_ONLY`, `UACQ_ALT_RATE_PAIRS`, `UACQ_VALID_ALTS`, `UACQ_NO_RATE_READBACK` (the endpoint's rate is not read back, §6.4) |
+| §6 | `UACQ_PARTNER_SEARCH`, `UACQ_PREFER_IMPLICIT` (also §15), `UACQ_NEVER_IMPLICIT`, `UACQ_PLAYBACK_FIRST`, `UACQ_FB_FRAME_JUMP`, `UACQ_FB_SKIP_FIRST`, `UACQ_SYNC_AS_ADAPTIVE` (playback counts as adaptive, capture as synchronous, and no synch endpoint is looked for) |
 | §8 | `UACQ_LEGACY_ORDER`, `UACQ_NO_PITCH`, `UACQ_FULL_RESETUP`, `UACQ_NEVER_ALT0`, `UACQ_FIRST_REQUEST_DELAY` |
 | §14 | `UACQ_NO_SUSPEND` |
 
@@ -1247,6 +1608,21 @@ No table entry sets `UACQ_PREFER_IMPLICIT`: pacing playback from the capture par
 feedback endpoint exists. Behaviour §15 implies it for the Behringer UMC family, whose descriptors
 show a feedback endpoint as well; the UMC204HD's notes (`devices/`) record how it plays with and
 without the bit.
+
+**Rate rules** (`UACRR_*`), read by the 1.0 parser as it takes an alternate's list:
+
+| Kind | Rule |
+|---|---|
+| replace | an alternate that lists the rate gets the real one; a rule can also name the alternate, ask for a single listed rate, and give a `wMaxPacketSize`. The 96 kHz rule of behaviour §15 keeps all three tests together: no device shows that the packet size alone would do (behaviour §16) |
+| one rate unless single | an alternate whose list is not one single rate runs at the given rate only |
+| single rates only | an alternate is usable only when its whole list is one rate of the given set |
+
+**A role** (`UACX_ROLE`, a control fix) is the unit's real purpose where the descriptors suggest
+another (behaviour §10, §15 "control meanings"). The roles are the three levels the port map gives
+out: master playback (`UACRO_MASTER`), capture level (`UACRO_CAPTURE`), monitor level
+(`UACRO_MONITOR`); a side tone is a monitor. The port map takes the unit a role names before it
+derives the level from the graph, and a unit with a role is never the derived answer for another
+level (§7.3).
 
 ### 13.3 Device facts this design meets without a quirk
 
@@ -1260,22 +1636,65 @@ without the bit.
 | §9 | capture packets that end mid-frame | the capture ring carries byte positions (§9.6) |
 | §1, §5 | no stream set-up at bind (Focusrite); the Sennheiser probe order | no alternate is selected and no rate set at bind, for any device |
 | §1 | the NuForce IAD after the AudioControl interface | the scope rule (§4.3) |
+| §8 [1] | the 1.0 set-up order and the rate at every open (Yamaha THR10) | the alternate-first step table and the endpoint clock step (§8.5, §6.4) |
+| §2 | 7-byte endpoint descriptors; the M-Audio Transit's unpaired second endpoint | the synch pairing (§4.4 step 6) |
+| §3 | intermittent control failures of 1.0 devices | ten attempts (§5.4) |
+| §5 | the mono-labelled stereo alternate | `UACU_MISLABELLED` (§4.4 step 5) |
 
 Each of these gets a scenario that shows it met (tests §7).
 
-### 13.4 Not in the 2.0 stage
+### 13.4 Not built
 
-- 1.0 facts (behaviour [1]): the 1.0 stage.
-- 3.0 facts, BADD and power domains (behaviour §13, §14): the 3.0 stage.
-- Stream data that needs a per-device transform (MacroSilicon, Zoom, E-Mu; behaviour §9): later, if
-  ever, as converter variants chosen at open.
+- 3.0 facts, BADD and power domains (behaviour §13, §14): with 3.0.
 - The slow-boot probe (Axe-Fx III, behaviour §8): if such a device is met.
-- Vendor sequences and vendor-class devices (behaviour §15): out of scope.
-- Control fixes behaviour §10 gives without what an entry needs, or that need a kind of fix this
-  stage lacks: a transform of raw values (ESS's MIN/256), a curve (AudioQuest DragonFly), a fix
-  that holds only under a condition (UDA1321; MV-SILICON's linear volume, recognised by its 0..4096
-  range on any vendor), devices it names without an ID or values, and the members of the lists it
-  only counts. Each gets an entry when a report gives what is missing.
+- PCM8 (unsigned 8-bit), IEEE float, A-law and µ-law: recorded as not streamable, for every
+  version.
+- Control fixes no fix kind says. These controls work as the device describes them, with the
+  range it reports:
+  - a fix that depends on a value read at run time: the UDA1321 devices 0471:0101, 0471:0104,
+    0471:0105 and 0672:1041, whose MAX is fixed only when the device answers one MIN; MV-SILICON's
+    linear volume, recognised by its 0..4096 range on any vendor;
+  - a transform of raw values: ESS 0495:3042, whose MIN is the device's own answer divided by 256;
+  - a scale that ends above 0 dB or a curve: the SB MP3+'s units 10 and 11, the AudioQuest
+    DragonFly. A dB scale fix is a span that ends at 0 dB;
+  - roles that are no level of the port map: the two line input levels of the Rane SL-1, the
+    speaker and headphone units of KTMicro 31b2:0022, the capture and monitor units of the SB MP3+
+    family beyond the master, and a microphone boost;
+  - devices behaviour §10 names without an ID or values, and the members of the lists it only
+    counts. Each gets an entry when a report gives what is missing.
+- **Device families deferred,** each until a report brings the device; none is built without a
+  device or a report. The README lists them for users, with the reason and an offer to build each
+  for an owner who will test; a family that gets built leaves both lists. What each takes
+  (behaviour §5, §9, §11, §15):
+
+  | Family | Devices | The work |
+  |---|---|---|
+  | alternates that are modes, big-endian samples | M-Audio Audiophile USB 0763:2003, Quattro 0763:2001, Fast Track Pro 0763:2012 | a mode choice per device, a byte-swapping sample path for 2- and 3-byte subframes, their sync types (the "sync as adaptive" rows of these two lists wait with them), the unadvertised rate control; the Fast Track Pro also needs configuration 2, which is neptune.library's |
+  | a vendor sequence, then 1.0 | SB Extigy 041e:3000, Audigy 2 NX 041e:3020 | one or two vendor requests and a second enumeration; then the single-rates rule, their ignored units and roles |
+  | register writes at bind | C-Media CM106 10f5:0200, CM6206 0d8c:0102, Terratec Aureon 7.1 0ccd:00b1 | a list of class requests sent once at bind; the values are known. They stream without it, with outputs off or wrongly routed |
+  | fixed streams | Creative BT-D1 041e:0005, Live! Cam Sync HD 041e:4095, PreSonus AudioBox USB 194f:0301, Bowers & Wilkins PX 19b5:0021, Reloop Play 200c:100b, Digidesign Mbox 0dba:1000, Xbox Communicator 045e:0283 | a list of known streams that stand in for the streaming descriptors; the Xbox one streams on alternate 0, the Mbox is big-endian |
+  | a stream transform | MacroSilicon 534d:0021, 534d:2109; Zoom, E-Mu (behaviour §9) | a fixed stream or a converter variant chosen at open; for MacroSilicon two bytes dropped at each start and partial frames carried across packets |
+  | wrong formats | Edirol SD-90 0582:0016, Roland SC-D70 0582:000c; Dallas DS4201 04fa:4201 | one more subframe size for one alternate, on vendor-class interfaces; a signed 8-bit path |
+  | a wrong header | Android accessory 18d1:2d04, 18d1:2d05 | a scope fix: the stream is interface 2 |
+  | buttons and jacks in "memory changed" words | Creative Extigy, Audigy 2 NX, Live! 24-bit External, X-Fi S51 | Get Memory requests and a place to report a remote control; streaming and the controls do not depend on it |
+- Other vendor sequences and vendor-class devices (behaviour §15): out of scope.
+- **Retiring `usbaudio.usbclass`** is planned for a later release; until then the old class stays
+  the default for 1.0 functions (arch §10). What the retirement takes, in one change:
+  - **Priority:** `UCCA_Priority` goes back to 0 or above, so a copy of the old class left in
+    `DEVS:USBClasses` no longer comes first. Forced bindings that name `usbaudio2.usbclass` keep
+    working; ones that name the old class fail with a message and are the user's to clear.
+  - **Build:** `classes/audio/` and its `add_subdirectory` go; `docs/usbaudio.class-architecture.md`
+    goes, and the documents that point at it point at `docs/usbaudio2/`.
+  - **Distribution:** no list names the class: the build's upload and the Installer both take
+    every `#?.usbclass` there is. The Installer deletes `DEVS:USBClasses/usbaudio.usbclass` and
+    takes it out of the stored class list, one delete line, as `bluetooth.usbclass` has.
+  - **AHI:** the mode IDs change from 0x003Bxxxx to 0x0ADCxxxx and the driver name from
+    `usbaudio` to `usbaudio2`, so an AHI preferences unit set to an old mode has to be set again
+    (arch §10.1). The release notes say so, first among the changes.
+  - **Settings:** the old class's config chunk holds no fields; nothing migrates.
+  - **`docs/implementation-plan.md`:** its audio items that name the old class are closed by this
+    class (feedback endpoint, `AHIDB_Volume`, multichannel) or move to these documents.
+  - §3.4 and this item go.
 
 ---
 
@@ -1379,7 +1798,7 @@ forbid.
 - **The window is a client of its binding task.** It reads the device through commands, so it holds
   no pointer into the model. The release closes it and waits for its task before it stops the
   binding task (§10.4).
-- **The fixes it offers:** thirteen quirk bits (`gui/uac_gui_fixes.c` lists them) and the two
+- **The fixes it offers:** fifteen quirk bits (`gui/uac_gui_fixes.c` lists them) and the two
   pauses. The rest of the quirk data (rate pairs, rate limits, skip masks, control fixes, remaps)
   can't be set sensibly by hand, and stays in the table.
 - **Why fixes are settings:** a device that needs one works without a new build. Its dump then
@@ -1566,6 +1985,11 @@ applied, the status messages and where they went, what the set lost) and **open 
 pair's plan, the engine's counters, what the supervisor did, the record half). `uac_diag.c`'s
 writers each show their lines and say what every field means.
 
+What differs by version is in the same lines: the function's `version` (`bcdADC`: 1.00 or 2.00)
+and its interface list; per alternate the rates it lists itself and its flags (the rate control
+among them), and a synch endpoint's `refresh`; a domain whose source is "endpoint"; the status
+counters' "answers" and "refused" (§12.4).
+
 `uac_diag.c` is pure and writes to a string buffer (`cls_strbuf`), so the host suite prints the same
 text from the same model and keeps it as golden files (tests §5).
 
@@ -1623,12 +2047,12 @@ Each rule is checked against the code where the table says.
 | Rule | Where it holds |
 |---|---|
 | arch 1: layers with one direction | §2 |
-| arch 2: version in two seams | §3.1 |
-| arch 3: pure, immutable model | §3.2, §4.3; the clock table §6.1; the port map §14.3 |
+| arch 2: version in two seams | §3.1; the facts that reach past them §3.1, §6.4, §12.4 |
+| arch 3: pure, immutable model | §3.2, §4.3, §4.4; the clock table §6.1, §6.4; the port map §14.3 |
 | arch 4: one owner per state | §9.10, §10.3, §12.1 |
 | arch 5: decide at open | §8.1; hook variants §9.3, §9.4 |
-| arch 6: quirks are data | §13.1, §13.2, §14.3 |
-| arch 7: facts checked where they enter | §4.3, §5.2, §9.4 |
+| arch 6: quirks are data | §13.1, §13.2 (rate rules and roles included), §14.3 |
+| arch 7: facts checked where they enter | §4.3, §4.4, §5.2, §5.4, §9.4, §12.4 |
 | arch 8: teardown designed with setup | §8.5, §10.4; step tables §17.2 |
 | arch 9: Half-Sync/Half-Async | §9.10; the capture ring §9.6; §17.1 |
 | arch 10: the binding task as Active Object | §10.3 |
@@ -1699,8 +2123,8 @@ rules 9-11.
 
    - **Cost:** one indirect call per EP0 request, per `Cause()` and per AHI hook call. Const tables
      keep it ROM-able.
-   - **Why:** the UMC204HD is the only device (§1). The ports let adaptive and synchronous pacing,
-     drift, priming, underruns and every quirk path run before a device turns up.
+   - **Why:** few devices are at hand (§1). The ports let synchronous pacing, 1.0 feedback, status
+     words, drift, priming, underruns and every quirk path run before a device turns up.
 
 ### 17.2 Design
 
@@ -1742,7 +2166,7 @@ rules 9-11.
 
    This makes arch rule 8 hold by construction. The runner is generic: `cls_steps`.
 9. **Chain of Responsibility** for ordered searches: the implicit partner (fixed partner, generic
-   rule, partner search; Roland's vendor rule at the 1.0 stage; §8.3), the class-specific endpoint
+   rule, partner search; §8.3), the class-specific endpoint
    descriptor's position (behaviour §2), quirk lookup (product, then vendor; §13.1). Each is an
    ordered const array of finders where the first hit wins, and a new rule is a new row.
 10. **Visitor over one bounded graph walk.** `uacGraphWalk()` (`uac_graph.c`) owns the 256-bit

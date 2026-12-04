@@ -66,6 +66,22 @@ static const struct UacStatusRemap B450Remaps[] =
 #define EVERY_ENTITY   UAC_FIX_EVERY_ENTITY
 #define EVERY_CHANNEL  UAC_FIX_EVERY_CHANNEL
 
+/* a volume silent below a raw value: that value is its MIN */
+#define MINIMUM_FIX(raw) \
+    { .ucx_Fix = UACX_MINIMUM, .ucx_Entity = EVERY_ENTITY, .ucx_Kind = UACC_VOLUME, .ucx_Channel = EVERY_CHANNEL, \
+      .ucx_Min = (raw) }
+/* every control of a unit left alone */
+#define UNIT_ALONE(unit) \
+    { .ucx_Fix = UACX_LEAVE_ALONE, .ucx_Entity = (unit), .ucx_Kind = UACC_NONE, .ucx_Channel = EVERY_CHANNEL }
+/* a unit's real purpose: the port map binds that level to its volume (behaviour §10, "control meanings") */
+#define ROLE_FIX(unit, role) \
+    { .ucx_Fix = UACX_ROLE, .ucx_Entity = (unit), .ucx_Kind = UACC_VOLUME, .ucx_Channel = EVERY_CHANNEL, \
+      .ucx_Role = (role) }
+/* a unit's volume spans so many 1/256 dB, up to 0 dB */
+#define UNIT_DB_SCALE(unit, span) \
+    { .ucx_Fix = UACX_DB_SCALE, .ucx_Entity = (unit), .ucx_Kind = UACC_VOLUME, .ucx_Channel = EVERY_CHANNEL, \
+      .ucx_Res = (span) }
+
 /* KEF X300A, Arcam rPAC: any access to feature unit 10 locks up the firmware */
 static const struct UacControlFix FeatureUnit10Alone[] =
 {
@@ -78,7 +94,7 @@ static const struct UacControlFix FeatureUnit10Alone[] =
 static const struct UacControlFix GameComFixes[] =
 {
     { .ucx_Fix = UACX_LEAVE_ALONE, .ucx_Entity = 9, .ucx_Kind = UACC_VOLUME, .ucx_Channel = EVERY_CHANNEL },
-    { .ucx_Fix = UACX_WRITE_AT_BIND, .ucx_Entity = 9, .ucx_Kind = UACC_VOLUME, .ucx_Channel = 0, .ucx_Min = -7308 },
+    { .ucx_Fix = UACX_WRITE_AT_BIND, .ucx_Entity = 9, .ucx_Kind = UACC_VOLUME, .ucx_Channel = 0, .ucx_Value = -7308 },
 };
 
 /* mainboard audio on the ALC1220-VB: feature unit 19's input gain pad
@@ -100,13 +116,6 @@ static const struct UacControlFix DellWd15Fixes[] =
     { .ucx_Fix = UACX_WRITE_AT_BIND, .ucx_Entity = 16, .ucx_Kind = UACC_VOLUME, .ucx_Channel = 2 },
     { .ucx_Fix = UACX_WRITE_AT_BIND, .ucx_Entity = 19, .ucx_Kind = UACC_VOLUME, .ucx_Channel = 1 },
     { .ucx_Fix = UACX_WRITE_AT_BIND, .ucx_Entity = 19, .ucx_Kind = UACC_VOLUME, .ucx_Channel = 2 },
-};
-
-/* range fixes, raw: MS LifeChat LX-3000's speaker volume steps by 192 (0.75 dB) */
-static const struct UacControlFix LifeChatFixes[] =
-{
-    { .ucx_Fix = UACX_RESOLUTION, .ucx_Entity = EVERY_ENTITY, .ucx_Kind = UACC_VOLUME, .ucx_Channel = EVERY_CHANNEL,
-      .ucx_Res = 192 },
 };
 
 /* QuickCam E3500's microphone volume */
@@ -169,6 +178,7 @@ static const struct UacControlFix MsUsbLinkFixes[] =
       .ucx_Min = 2, .ucx_Max = 129, .ucx_Res = 1 },
     DB_SCALE_FIX(8256),
     LOWEST_IS_MUTE_FIX,
+    UNIT_ALONE(10),     /* its feature unit 10 doesn't work */
 };
 
 /* linear volumes: the raw value is proportional to amplitude, MIN silent */
@@ -178,19 +188,107 @@ static const struct UacControlFix LinearVolume[] =
       .ucx_Channel = EVERY_CHANNEL },
 };
 
+/* MS LifeChat LX-3000: the speaker volume steps by 192 (0.75 dB), and its lowest value mutes */
+static const struct UacControlFix LifeChatFixes[] =
+{
+    { .ucx_Fix = UACX_RESOLUTION, .ucx_Entity = EVERY_ENTITY, .ucx_Kind = UACC_VOLUME, .ucx_Channel = EVERY_CHANNEL,
+      .ucx_Res = 192 },
+    LOWEST_IS_MUTE_FIX,
+};
+
+/* C-Media CM102-A+: the PCM volume's real MIN is -256 */
+static const struct UacControlFix Cm102Fixes[] = { MINIMUM_FIX(-256) };
+/* PDP Riffmaster: silent below -2560 (-10 dB) */
+static const struct UacControlFix RiffmasterFixes[] = { MINIMUM_FIX(-2560) };
+/* MOONDROP JU Jiu: silent below -10880 (-42.5 dB) */
+static const struct UacControlFix JuJiuFixes[] = { MINIMUM_FIX(-10880) };
+/* Huawei CM-Q3 headset: silent below -11264 (-44 dB); the lowest value mutes, on playback and capture */
+static const struct UacControlFix HuaweiHeadsetFixes[] = { MINIMUM_FIX(-11264), LOWEST_IS_MUTE_FIX };
+
+/* GET_CUR answers a constant: the last value written is served instead */
+static const struct UacControlFix ConstantCur[] =
+{
+    { .ucx_Fix = UACX_CONSTANT_CUR, .ucx_Entity = EVERY_ENTITY, .ucx_Kind = UACC_NONE, .ucx_Channel = EVERY_CHANNEL },
+};
+
+/* LineX FM Transmitter: the master volume of feature unit 3 doesn't work */
+static const struct UacControlFix LineXFixes[] =
+{
+    { .ucx_Fix = UACX_LEAVE_ALONE, .ucx_Entity = 3, .ucx_Kind = UACC_VOLUME, .ucx_Channel = 0 },
+};
+/* SB0500: extension units without a known purpose */
+static const struct UacControlFix Sb0500Fixes[] = { UNIT_ALONE(17), UNIT_ALONE(21), UNIT_ALONE(23), UNIT_ALONE(27) };
+/* a USB adapter with optical and analogue out: it describes a microphone and capture controls it lacks */
+static const struct UacControlFix OpticalAdapterFixes[] =
+{
+    UNIT_ALONE(3), UNIT_ALONE(8), UNIT_ALONE(9), UNIT_ALONE(12),
+};
+/* Tenx TP6911 headset: the per-channel controls of its feature unit don't work */
+static const struct UacControlFix TenxFixes[] =
+{
+    { .ucx_Fix = UACX_LEAVE_ALONE, .ucx_Entity = EVERY_ENTITY, .ucx_Kind = UACC_NONE, .ucx_Channel = 1 },
+    { .ucx_Fix = UACX_LEAVE_ALONE, .ucx_Entity = EVERY_ENTITY, .ucx_Kind = UACC_NONE, .ucx_Channel = 2 },
+};
+/* Electrix Ebox-44: its real controls are vendor requests */
+static const struct UacControlFix Ebox44Fixes[] =
+{
+    UNIT_ALONE(4), UNIT_ALONE(6), UNIT_ALONE(7), UNIT_ALONE(10), UNIT_ALONE(11),
+};
+
+/* SB MP3+ and Hercules Muse Pocket LT: feature unit 9 is the master playback volume, though it looks like one
+   speaker path; the MP3+'s monitors 13 and 14 span 47.81 dB up to 0 dB */
+static const struct UacControlFix SbMp3Fixes[] =
+{
+    ROLE_FIX(9, UACRO_MASTER), UNIT_DB_SCALE(13, 12239), UNIT_DB_SCALE(14, 12239),
+};
+static const struct UacControlFix MusePocketFixes[] = { ROLE_FIX(9, UACRO_MASTER) };
+/* SB Live! 24-bit External: feature unit 2 is PCM playback; 5 is the microphone capture level */
+static const struct UacControlFix SbLive24Fixes[] = { ROLE_FIX(2, UACRO_MASTER), ROLE_FIX(5, UACRO_CAPTURE) };
+/* ESI Maya44: feature unit 7 is the master playback, 10 the line capture, 2 a line-in monitor; its mixer units
+   6 and 11 have no usable control bitmap */
+static const struct UacControlFix Maya44Fixes[] =
+{
+    ROLE_FIX(7, UACRO_MASTER), ROLE_FIX(10, UACRO_CAPTURE), ROLE_FIX(2, UACRO_MONITOR), UNIT_ALONE(6), UNIT_ALONE(11),
+};
+/* Terratec Aureon 5.1 MkII: feature unit 9 is the master playback */
+static const struct UacControlFix Aureon51Fixes[] = { ROLE_FIX(9, UACRO_MASTER) };
+/* Corsair Virtuoso and HS80: unit 3 is the microphone capture and 6 the side tone; both look like the headset's
+   main volume otherwise */
+static const struct UacControlFix CorsairFixes[] = { ROLE_FIX(3, UACRO_CAPTURE), ROLE_FIX(6, UACRO_MONITOR) };
+
+/* behaviour §5, §15: rate fixes. The Live! Cams list 16 kHz and run at 8 kHz */
+static const struct UacRateRule LiveCamRates[] =
+{
+    { .urr_Kind = UACRR_REPLACE, .urr_Listed = 16000, .urr_Real = 8000 },
+};
+/* the C-Media 7.1 family: alternate 5, with one listed rate and 392-byte packets, says 48 kHz and runs at 96 */
+static const struct UacRateRule CMedia96Rates[] =
+{
+    { .urr_Kind = UACRR_REPLACE, .urr_Listed = 48000, .urr_Real = 96000, .urr_Alternate = 5, .urr_MaxPacket = 392 },
+};
+/* Jabra Evolve 65: an alternate that lists several rates or a range runs at 48 kHz only */
+static const struct UacRateRule Evolve65Rates[] = { { .urr_Kind = UACRR_ONE_UNLESS_SINGLE, .urr_Real = 48000 } };
+/* SB Audigy 2 ZS: only the alternates that list exactly 48 kHz or exactly 96 kHz work */
+static const struct UacRateRule AudigyRates[] =
+{
+    { .urr_Kind = UACRR_SINGLE_ONLY, .urr_Allowed = { 48000, 96000 } },
+};
+
 #define RATE_LIMITS(list)   .uqe_RateLimits = list, .uqe_RateLimitCount = CLS_COUNT(list)
 #define STATUS_REMAPS(list) .uqe_StatusRemaps = list, .uqe_StatusRemapCount = CLS_COUNT(list)
+#define RATE_RULES(list)    .uqe_RateRules = list, .uqe_RateRuleCount = CLS_COUNT(list)
 #define CONTROL_FIXES(list) .uqe_ControlFixes = list, .uqe_ControlFixCount = CLS_COUNT(list)
 #define ALC1220             CONTROL_FIXES(Alc1220Fixes)
 #define LOGITECH_PAUSE      .uqe_RequestPause = 2
+#define CORSAIR             CONTROL_FIXES(CorsairFixes)
 #define PRESONUS            RATE_LIMITS(PresonusRates)
 #define TRX40               STATUS_REMAPS(Trx40Remaps)
 
 const struct UacQuirkEntry UacQuirkTable[] =
 {
     /* behaviour §3: 20 ms after every class request */
-    { .uqe_Vendor = 0x045e, .uqe_Product = 0x083c, .uqe_RequestPause = 20, .uqe_Bits = UACQ_NO_SUSPEND,
-      CONTROL_FIXES(MsUsbLinkFixes) },
+    { .uqe_Vendor = 0x045e, .uqe_Product = 0x083c, .uqe_RequestPause = 20,
+      .uqe_Bits = UACQ_NO_SUSPEND | UACQ_NO_RATE_READBACK, CONTROL_FIXES(MsUsbLinkFixes) },
     { .uqe_Vendor = 0x154e, .uqe_Product = 0x1002, .uqe_RequestPause = 20 },
     { .uqe_Vendor = 0x154e, .uqe_Product = 0x1003, .uqe_RequestPause = 20 },
     { .uqe_Vendor = 0x154e, .uqe_Product = 0x3005, .uqe_RequestPause = 20 },
@@ -199,19 +297,24 @@ const struct UacQuirkEntry UacQuirkTable[] =
     { .uqe_Vendor = 0x1852, .uqe_Product = 0x5065, .uqe_RequestPause = 20 },
     { .uqe_Vendor = 0x3255, .uqe_Product = 0x0000, .uqe_RequestPause = 20 },
     { .uqe_Vendor = 0x2fc6, .uqe_Product = 0xf06b, .uqe_RequestPause = 20 },
-    { .uqe_Vendor = 0x047f, .uqe_Product = ANY, .uqe_RequestPause = 20 },
+    { .uqe_Vendor = 0x047f, .uqe_Product = 0x0ca1, .uqe_RequestPause = 20,
+      .uqe_Bits = UACQ_NO_RATE_READBACK | UACQ_SYNC_AS_ADAPTIVE },
+    { .uqe_Vendor = 0x047f, .uqe_Product = ANY, .uqe_RequestPause = 20, .uqe_Bits = UACQ_NO_RATE_READBACK },
     /* behaviour §3: 1 to 2 ms */
-    { .uqe_Vendor = 0x07fd, .uqe_Product = 0x000b, .uqe_RequestPause = 1 },
+    { .uqe_Vendor = 0x07fd, .uqe_Product = 0x000b, .uqe_RequestPause = 1 }, /* and not its vendor's rate check */
     { .uqe_Vendor = 0x0951, .uqe_Product = 0x16ad, .uqe_RequestPause = 2 },
     { .uqe_Vendor = 0x0b0e, .uqe_Product = 0x0349, .uqe_RequestPause = 2 },
-    { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x0014, .uqe_RequestPause = 2 },
+    { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x0014, .uqe_RequestPause = 2, CONTROL_FIXES(LowestIsMute) },
     { .uqe_Vendor = 0x1686, .uqe_Product = 0x00dd, .uqe_RequestPause = 2 },
     { .uqe_Vendor = 0x2d95, .uqe_Product = 0x8011, .uqe_RequestPause = 2 },
     { .uqe_Vendor = 0x2d95, .uqe_Product = 0x8021, .uqe_RequestPause = 2 },
     { .uqe_Vendor = 0x2fc6, .uqe_Product = 0xf0b5, .uqe_RequestPause = 2 },
     { .uqe_Vendor = 0x2fc6, .uqe_Product = 0xf0b7, .uqe_RequestPause = 2 },
-    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0af7 },
-    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0991, .uqe_RequestPause = 2, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS },
+    /* the exception in its vendor: no pause */
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0af7, CONTROL_FIXES(ConstantCur) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0991, .uqe_RequestPause = 2, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS,
+      CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x084c, LOGITECH_PAUSE, .uqe_Bits = UACQ_NO_RATE_READBACK },
     { .uqe_Vendor = 0x046d, .uqe_Product = ANY, .uqe_RequestPause = 2 },
     /* behaviour §3, §4: the Samsung AKG headset; never write its clock selector */
     { .uqe_Vendor = 0x04e8, .uqe_Product = 0xa051, .uqe_RequestPause = 6, .uqe_Bits = UACQ_NO_SELECTOR_WRITE },
@@ -219,11 +322,17 @@ const struct UacQuirkEntry UacQuirkTable[] =
     { .uqe_Vendor = 0x041e, .uqe_Product = 0x3000, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS },
     { .uqe_Vendor = 0x2708, .uqe_Product = 0x0002, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS },
     { .uqe_Vendor = 0x30be, .uqe_Product = 0x0101, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS },
+    { .uqe_Vendor = 0x06f8, .uqe_Product = 0xb000, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS },
+    { .uqe_Vendor = 0x06f8, .uqe_Product = 0xd002, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS },
+    { .uqe_Vendor = 0x08bb, .uqe_Product = 0x2702, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS, CONTROL_FIXES(LineXFixes) },
+    { .uqe_Vendor = 0x13e5, .uqe_Product = 0x0001, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS },
     /* behaviour §4: clocks */
     { .uqe_Vendor = 0x154e, .uqe_Product = 0x500e, .uqe_Bits = UACQ_CLOCK_FIXED },
     { .uqe_Vendor = 0x0ecb, .uqe_Product = 0x205c, .uqe_Bits = UACQ_CLOCK_FIXED },
     { .uqe_Vendor = 0x0ecb, .uqe_Product = 0x2125, .uqe_Bits = UACQ_CLOCK_FIXED },
     { .uqe_Vendor = 0x0ecb, .uqe_Product = 0x2069, .uqe_Bits = UACQ_CLOCK_FIXED },
+    /* behaviour §5: AudioTrak Optoplay says it has an endpoint rate control and has none */
+    { .uqe_Vendor = 0x0a92, .uqe_Product = 0x0053, .uqe_Bits = UACQ_CLOCK_FIXED },
     { .uqe_Vendor = 0x07fd, .uqe_Product = 0x0004, .uqe_Bits = UACQ_SLOW_CLOCK | UACQ_VALID_ALTS },
     { .uqe_Vendor = 0x07fd, .uqe_Product = 0x0005, .uqe_Bits = UACQ_SLOW_CLOCK | UACQ_VALID_ALTS },
     /* behaviour §8: MOTU M Series rev 1 waits once before the first request */
@@ -266,7 +375,10 @@ const struct UacQuirkEntry UacQuirkTable[] =
     { .uqe_Vendor = 0x2522, .uqe_Product = 0x0007, .uqe_Bits = UACQ_LEGACY_ORDER },
     /* behaviour §6: fixed implicit partners */
     { .uqe_Vendor = 0x0763, .uqe_Product = 0x2030, .uqe_PartnerEndpoint = 0x81, .uqe_PartnerInterface = 3 },
-    { .uqe_Vendor = 0x0763, .uqe_Product = 0x2080, .uqe_PartnerEndpoint = 0x81, .uqe_PartnerInterface = 2 },
+    { .uqe_Vendor = 0x0763, .uqe_Product = 0x2080, .uqe_PartnerEndpoint = 0x81, .uqe_PartnerInterface = 2,
+      CONTROL_FIXES(ConstantCur) },
+    { .uqe_Vendor = 0x0763, .uqe_Product = 0x2081, .uqe_PartnerEndpoint = 0x81, .uqe_PartnerInterface = 2,
+      CONTROL_FIXES(ConstantCur) },
     { .uqe_Vendor = 0x0499, .uqe_Product = 0x172f, .uqe_PartnerEndpoint = 0x81, .uqe_PartnerInterface = 2 },
     { .uqe_Vendor = 0x19f7, .uqe_Product = 0x000a, .uqe_PartnerEndpoint = 0x84, .uqe_PartnerInterface = 3 },
     { .uqe_Vendor = 0x1686, .uqe_Product = 0xf029, .uqe_PartnerEndpoint = 0x82, .uqe_PartnerInterface = 2 },
@@ -287,24 +399,33 @@ const struct UacQuirkEntry UacQuirkTable[] =
     /* behaviour §8: pitch, alternate 0, full re-setup */
     { .uqe_Vendor = 0x3511, .uqe_Product = 0x2b1e, .uqe_Bits = UACQ_NO_PITCH },
     { .uqe_Vendor = 0x0525, .uqe_Product = 0xa4ad, .uqe_Bits = UACQ_NEVER_ALT0 },
+    /* behaviour §8, §15: the USB-C headsets that want 50 ms after SET_INTERFACE and the full set-up at every restart */
     { .uqe_Vendor = 0x001f, .uqe_Product = 0x0b21, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
     { .uqe_Vendor = 0x001f, .uqe_Product = 0x0b23, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
-    { .uqe_Vendor = 0x0666, .uqe_Product = 0x0880, .uqe_Bits = UACQ_FULL_RESETUP },
-    { .uqe_Vendor = 0x0644, .uqe_Product = 0x805f, .uqe_Bits = UACQ_FULL_RESETUP },
-    { .uqe_Vendor = 0x0644, .uqe_Product = 0x806b, TEAC_PAUSES, .uqe_Bits = UACQ_FULL_RESETUP },
-    { .uqe_Vendor = 0x0644, .uqe_Product = 0x8044, TEAC_PAUSES, .uqe_Bits = UACQ_FULL_RESETUP },
-    { .uqe_Vendor = 0x12d1, .uqe_Product = 0x3a07, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0020, .uqe_Product = 0x0b21, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0124, .uqe_Product = 0x0c21, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x05ac, .uqe_Product = 0x110b, .uqe_Manufacturer = "JKY Technology", HEADSET_PAUSE,
+      .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0624, .uqe_Product = 0x3d3f, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0666, .uqe_Product = 0x0880, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x12d1, .uqe_Product = 0x3a07, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP,
+      CONTROL_FIXES(HuaweiHeadsetFixes) },
+    { .uqe_Vendor = 0x25aa, .uqe_Product = 0x600b, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x3302, .uqe_Product = 0x17c2, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
     { .uqe_Vendor = 0x36f9, .uqe_Product = 0xc009, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
-    /* behaviour §8: 50 ms after SET_INTERFACE */
-    { .uqe_Vendor = 0x0124, .uqe_Product = 0x0c21, HEADSET_PAUSE },
-    { .uqe_Vendor = 0x3302, .uqe_Product = 0x17c2, HEADSET_PAUSE },
-    { .uqe_Vendor = 0x05ac, .uqe_Product = 0x110b, .uqe_Manufacturer = "JKY Technology", HEADSET_PAUSE },
+    { .uqe_Vendor = 0x3c20, .uqe_Product = 0x3d21, HEADSET_PAUSE, .uqe_Bits = UACQ_FULL_RESETUP },
+    /* behaviour §8, §15: TEAC and Esoteric; the Model 12 takes no pauses */
+    { .uqe_Vendor = 0x0644, .uqe_Product = 0x805f, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0644, .uqe_Product = 0x8044, TEAC_PAUSES, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0644, .uqe_Product = 0x806b, TEAC_PAUSES, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0644, .uqe_Product = 0x806c, TEAC_PAUSES, .uqe_Bits = UACQ_FULL_RESETUP },
+    { .uqe_Vendor = 0x0644, .uqe_Product = 0x807d, TEAC_PAUSES, .uqe_Bits = UACQ_FULL_RESETUP },
     { .uqe_Vendor = 0x0644, .uqe_Product = ANY, TEAC_PAUSES },
     { .uqe_Vendor = 0x23ba, .uqe_Product = ANY, TEAC_PAUSES, .uqe_Bits = UACQ_FB_SKIP_FIRST },
     /* behaviour §14: never suspend while bound */
     { .uqe_Vendor = 0x17aa, .uqe_Product = 0x1046, .uqe_Bits = UACQ_NO_SUSPEND, ALC1220 },
     { .uqe_Vendor = 0x17aa, .uqe_Product = 0x104d, .uqe_Bits = UACQ_NO_SUSPEND },
-    { .uqe_Vendor = 0x09da, .uqe_Product = 0x2695, .uqe_Bits = UACQ_NO_SUSPEND },
+    { .uqe_Vendor = 0x09da, .uqe_Product = 0x2695, .uqe_Bits = UACQ_NO_SUSPEND | UACQ_NO_RATE_READBACK },
     /* behaviour §11: wrong originators */
     { .uqe_Vendor = 0x0b05, .uqe_Product = 0x1916, TRX40, ALC1220 },
     { .uqe_Vendor = 0x0414, .uqe_Product = 0xa002, TRX40, ALC1220 },
@@ -313,20 +434,42 @@ const struct UacQuirkEntry UacQuirkTable[] =
     /* behaviour §10: controls to leave alone, and values written at bind */
     { .uqe_Vendor = 0x27ac, .uqe_Product = 0x1000, CONTROL_FIXES(FeatureUnit10Alone) },
     { .uqe_Vendor = 0x25c4, .uqe_Product = 0x0003, CONTROL_FIXES(FeatureUnit10Alone) },
-    { .uqe_Vendor = 0x047f, .uqe_Product = 0xc010, .uqe_RequestPause = 20, CONTROL_FIXES(GameComFixes) },
+    { .uqe_Vendor = 0x047f, .uqe_Product = 0xc010, .uqe_RequestPause = 20, .uqe_Bits = UACQ_NO_RATE_READBACK,
+      CONTROL_FIXES(GameComFixes) },
+    { .uqe_Vendor = 0x041e, .uqe_Product = 0x3048, CONTROL_FIXES(Sb0500Fixes) },
+    { .uqe_Vendor = 0x0c45, .uqe_Product = 0x1158, CONTROL_FIXES(OpticalAdapterFixes) },
+    { .uqe_Vendor = 0x1130, .uqe_Product = 0xf211, CONTROL_FIXES(TenxFixes) },
+    { .uqe_Vendor = 0x200c, .uqe_Product = 0x1018, CONTROL_FIXES(Ebox44Fixes) },
     { .uqe_Vendor = 0x0b05, .uqe_Product = 0x1917, ALC1220 },
     { .uqe_Vendor = 0x0414, .uqe_Product = 0xa001, ALC1220 },
     { .uqe_Vendor = 0x0db0, .uqe_Product = 0x543d, ALC1220 },
     { .uqe_Vendor = 0x26ce, .uqe_Product = 0x0a01, ALC1220 },
     { .uqe_Vendor = 0x0bda, .uqe_Product = 0x4014, CONTROL_FIXES(DellWd15Fixes) },
     /* behaviour §10: range fixes */
+    /* the LifeChat LX-3000 is the exception in its vendor: its endpoint's rate can be read back */
     { .uqe_Vendor = 0x045e, .uqe_Product = 0x070f, CONTROL_FIXES(LifeChatFixes) },
-    { .uqe_Vendor = 0x046d, .uqe_Product = 0x09a4, LOGITECH_PAUSE, CONTROL_FIXES(QuickCamE3500Fixes) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x09a4, LOGITECH_PAUSE, .uqe_Bits = UACQ_IGNORE_CTRL_ERRORS,
+      CONTROL_FIXES(QuickCamE3500Fixes) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0807, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0808, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0809, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0819, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x081d, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x0825, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x08ca, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
+    { .uqe_Vendor = 0x046d, .uqe_Product = 0x09a2, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
     { .uqe_Vendor = 0x046d, .uqe_Product = 0x081b, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
     { .uqe_Vendor = 0x046d, .uqe_Product = 0x0826, LOGITECH_PAUSE, CONTROL_FIXES(Resolution384) },
-    { .uqe_Vendor = 0x03f0, .uqe_Product = 0x654a, CONTROL_FIXES(Resolution16) },
-    { .uqe_Vendor = 0x1bcf, .uqe_Product = 0x2283, CONTROL_FIXES(Resolution16) },
+    { .uqe_Vendor = 0x03f0, .uqe_Product = 0x654a, .uqe_Bits = UACQ_NO_RATE_READBACK, CONTROL_FIXES(Resolution16) },
+    { .uqe_Vendor = 0x1224, .uqe_Product = 0x2a25, .uqe_Bits = UACQ_NO_RATE_READBACK, CONTROL_FIXES(Resolution16) },
+    { .uqe_Vendor = 0x1bcf, .uqe_Product = 0x2281, .uqe_Bits = UACQ_NO_RATE_READBACK, CONTROL_FIXES(Resolution16) },
+    { .uqe_Vendor = 0x1bcf, .uqe_Product = 0x2283, .uqe_Bits = UACQ_NO_RATE_READBACK, CONTROL_FIXES(Resolution16) },
+    { .uqe_Vendor = 0x3443, .uqe_Product = 0x930d, .uqe_Bits = UACQ_NO_RATE_READBACK, CONTROL_FIXES(Resolution16) },
     { .uqe_Vendor = 0x3302, .uqe_Product = 0x12db, CONTROL_FIXES(Quark2Fixes) },
+    { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x0103, CONTROL_FIXES(Cm102Fixes) },
+    { .uqe_Vendor = 0x0e6f, .uqe_Product = 0x0249, CONTROL_FIXES(RiffmasterFixes) },
+    { .uqe_Vendor = 0x0e6f, .uqe_Product = 0x024a, CONTROL_FIXES(RiffmasterFixes) },
+    { .uqe_Vendor = 0x31b2, .uqe_Product = 0x0111, CONTROL_FIXES(JuJiuFixes) },
     /* behaviour §10: the lowest volume is mute, on playback, then on capture */
     { .uqe_Vendor = 0x19f7, .uqe_Product = 0x0003, CONTROL_FIXES(LowestIsMute) },
     { .uqe_Vendor = 0x1038, .uqe_Product = 0x1294, CONTROL_FIXES(LowestIsMute) },
@@ -334,17 +477,78 @@ const struct UacQuirkEntry UacQuirkTable[] =
     { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x000c, CONTROL_FIXES(LowestIsMute) },
     { .uqe_Vendor = 0x046d, .uqe_Product = 0x0a8f, LOGITECH_PAUSE, CONTROL_FIXES(LowestIsMute) },
     { .uqe_Vendor = 0x0572, .uqe_Product = 0x1b08, CONTROL_FIXES(LowestIsMute) },
+    { .uqe_Vendor = 0x0572, .uqe_Product = 0x1b09, CONTROL_FIXES(LowestIsMute) },
+    { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x0012, CONTROL_FIXES(LowestIsMute) },
+    { .uqe_Vendor = 0x0e0b, .uqe_Product = 0xfa01, .uqe_Bits = UACQ_NO_RATE_READBACK, CONTROL_FIXES(LowestIsMute) },
+    { .uqe_Vendor = 0x2d99, .uqe_Product = 0x0026, CONTROL_FIXES(LowestIsMute) },
+    { .uqe_Vendor = 0x339b, .uqe_Product = 0x3a07, CONTROL_FIXES(LowestIsMute) },
     { .uqe_Vendor = 0x0bda, .uqe_Product = 0x498a, CONTROL_FIXES(LowestIsMute) },
     { .uqe_Vendor = 0x2a70, .uqe_Product = 0x1881, CONTROL_FIXES(LowestIsMute) },
     { .uqe_Vendor = 0x0b05, .uqe_Product = 0x18a6, CONTROL_FIXES(LowestIsMute) },
     /* behaviour §10: dB scale fixes */
-    { .uqe_Vendor = 0x05a7, .uqe_Product = 0x1020, CONTROL_FIXES(BoseCompanion5Fixes) },
+    { .uqe_Vendor = 0x05a7, .uqe_Product = 0x1020, .uqe_Bits = UACQ_NO_RATE_READBACK,
+      CONTROL_FIXES(BoseCompanion5Fixes) },
     { .uqe_Vendor = 0x05a7, .uqe_Product = 0x40fa, CONTROL_FIXES(BoseRevolveFixes) },
     { .uqe_Vendor = 0x1532, .uqe_Product = 0x0552, CONTROL_FIXES(BarracudaFixes) },
     { .uqe_Vendor = 0x1395, .uqe_Product = 0x0025, CONTROL_FIXES(SennheiserPc8Fixes) },
     /* behaviour §10: linear volumes */
-    { .uqe_Vendor = 0x05fc, .uqe_Product = 0x0231, CONTROL_FIXES(LinearVolume) },
+    { .uqe_Vendor = 0x05fc, .uqe_Product = 0x0231, .uqe_Bits = UACQ_NO_RATE_READBACK, CONTROL_FIXES(LinearVolume) },
     { .uqe_Vendor = 0x84ef, .uqe_Product = 0x0082, CONTROL_FIXES(LinearVolume) },
+    /* behaviour §10: GET_CUR answers a constant */
+    { .uqe_Vendor = 0x040b, .uqe_Product = 0x0897, CONTROL_FIXES(ConstantCur) },
+    { .uqe_Vendor = 0x1038, .uqe_Product = 0x2232, CONTROL_FIXES(ConstantCur) },
+    { .uqe_Vendor = 0x1377, .uqe_Product = 0x6004, CONTROL_FIXES(ConstantCur) },
+    { .uqe_Vendor = 0x2d99, .uqe_Product = 0xa024, CONTROL_FIXES(ConstantCur) },
+    /* behaviour §5, §15: an endpoint's rate is not read back */
+    { .uqe_Vendor = 0x041e, .uqe_Product = 0x4080, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x0499, .uqe_Product = 0x3108, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x04d8, .uqe_Product = 0xfeea, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x0556, .uqe_Product = 0x0014, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x05a3, .uqe_Product = 0x9420, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x0711, .uqe_Product = 0x5800, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x074d, .uqe_Product = 0x3553, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x0c45, .uqe_Product = 0x6340, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x0c45, .uqe_Product = 0x636b, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x1101, .uqe_Product = 0x0003, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x1395, .uqe_Product = 0x740a, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x17ef, .uqe_Product = 0x3083, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x1901, .uqe_Product = 0x0191, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x19f7, .uqe_Product = 0x0035, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x1ff7, .uqe_Product = 0x0f81, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x21b4, .uqe_Product = 0x0081, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x2912, .uqe_Product = 0x30c8, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x413c, .uqe_Product = 0xa506, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x045e, .uqe_Product = ANY, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    { .uqe_Vendor = 0x1de7, .uqe_Product = ANY, .uqe_Bits = UACQ_NO_RATE_READBACK },
+    /* behaviour §6: sync types that are wrong */
+    { .uqe_Vendor = 0x077d, .uqe_Product = 0x07af, .uqe_Bits = UACQ_SYNC_AS_ADAPTIVE },
+    /* behaviour §5, §15: rates listed wrongly */
+    { .uqe_Vendor = 0x041e, .uqe_Product = 0x4064, RATE_RULES(LiveCamRates) },
+    { .uqe_Vendor = 0x041e, .uqe_Product = 0x4068, RATE_RULES(LiveCamRates) },
+    { .uqe_Vendor = 0x0b0e, .uqe_Product = 0x030b, RATE_RULES(Evolve65Rates) },
+    { .uqe_Vendor = 0x0b0e, .uqe_Product = 0x030c, RATE_RULES(Evolve65Rates) },
+    { .uqe_Vendor = 0x0ccd, .uqe_Product = 0x00b1, RATE_RULES(CMedia96Rates) },
+    { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x0078, RATE_RULES(CMedia96Rates) },
+    { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x0102, .uqe_Bits = UACQ_NO_RATE_READBACK, RATE_RULES(CMedia96Rates) },
+    { .uqe_Vendor = 0x0d8c, .uqe_Product = 0x0201, RATE_RULES(CMedia96Rates) },
+    { .uqe_Vendor = 0x041e, .uqe_Product = 0x3061, RATE_RULES(AudigyRates) },
+    /* behaviour §10, §15: what a unit really is */
+    { .uqe_Vendor = 0x041e, .uqe_Product = 0x3010, CONTROL_FIXES(SbMp3Fixes) },
+    { .uqe_Vendor = 0x041e, .uqe_Product = 0x3040, CONTROL_FIXES(SbLive24Fixes) },
+    { .uqe_Vendor = 0x06f8, .uqe_Product = 0xc000, CONTROL_FIXES(MusePocketFixes) },
+    { .uqe_Vendor = 0x0a92, .uqe_Product = 0x0091, CONTROL_FIXES(Maya44Fixes) },
+    { .uqe_Vendor = 0x2573, .uqe_Product = 0x0008, CONTROL_FIXES(Maya44Fixes) },
+    { .uqe_Vendor = 0x0ccd, .uqe_Product = 0x0028, CONTROL_FIXES(Aureon51Fixes) },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a3d, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a3e, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a3f, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a40, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a41, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a42, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a43, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a44, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a6a, CORSAIR },
+    { .uqe_Vendor = 0x1b1c, .uqe_Product = 0x0a6b, CORSAIR },
 };
 
 const ULONG UacQuirkTableSize = CLS_COUNT(UacQuirkTable);
@@ -371,6 +575,8 @@ static const char *const UacQuirkNames[UACQ_BITS] =
     "never alternate 0",
     "first request delay",
     "no suspend",
+    "no rate read-back",
+    "sync types as adaptive",
 };
 
 /**
@@ -475,6 +681,8 @@ void uacQuirkLookup(UWORD vendor, UWORD product, const char *manufacturer, struc
     quirks->uq_ControlFixCount = entry->uqe_ControlFixCount;
     quirks->uq_StatusRemaps = entry->uqe_StatusRemaps;
     quirks->uq_StatusRemapCount = entry->uqe_StatusRemapCount;
+    quirks->uq_RateRules = entry->uqe_RateRules;
+    quirks->uq_RateRuleCount = entry->uqe_RateRuleCount;
     quirks->uq_RequestPause = entry->uqe_RequestPause;
     quirks->uq_InterfacePause = entry->uqe_InterfacePause;
     quirks->uq_PartnerEndpoint = entry->uqe_PartnerEndpoint;
@@ -552,6 +760,50 @@ BOOL uacQuirkLeavesAlone(const struct UacQuirks *quirks, const struct UacControl
         const struct UacControlFix *fix = &quirks->uq_ControlFixes[i];
 
         if((fix->ucx_Fix == UACX_LEAVE_ALONE) && uacQuirkFixMatches(fix, control))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/**
+ * uacQuirkRoleEntity() - Find the unit the quirk set gives a role (behaviour
+ * §10, "control meanings").
+ * @quirks: the device's quirk set.
+ * @role: the UACRO_* role.
+ *
+ * Return: the unit's ID, or 0 if the set gives no unit that role.
+ */
+UacEntityId uacQuirkRoleEntity(const struct UacQuirks *quirks, enum UacRole role)
+{
+    for(ULONG i = 0; i < quirks->uq_ControlFixCount; i++)
+    {
+        const struct UacControlFix *fix = &quirks->uq_ControlFixes[i];
+
+        if((fix->ucx_Fix == UACX_ROLE) && (fix->ucx_Role == role))
+        {
+            return fix->ucx_Entity;
+        }
+    }
+    return 0;
+}
+
+/**
+ * uacQuirkHasRole() - Tell whether the quirk set gives a unit a role: such a
+ * unit is that level's and no other's, whatever the graph suggests.
+ * @quirks: the device's quirk set.
+ * @entity: the unit's ID.
+ *
+ * Return: TRUE if it has one.
+ */
+BOOL uacQuirkHasRole(const struct UacQuirks *quirks, UacEntityId entity)
+{
+    for(ULONG i = 0; i < quirks->uq_ControlFixCount; i++)
+    {
+        const struct UacControlFix *fix = &quirks->uq_ControlFixes[i];
+
+        if((fix->ucx_Fix == UACX_ROLE) && (fix->ucx_Entity == entity))
         {
             return TRUE;
         }

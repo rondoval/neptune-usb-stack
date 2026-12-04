@@ -50,6 +50,7 @@ enum BusEventKind : UBYTE
 {
     BEK_OUT,
     BEK_FEEDBACK,
+    BEK_EMPTY,
     BEK_PARTNER,
     BEK_CAPTURE
 };
@@ -84,6 +85,8 @@ struct BusConfig
     ULONG bc_SkipEvery;           /* AHI's overload guard skips every n-th pass; 0: none */
     ULONG bc_HiFi;                /* a HiFi mode: AHI mixes 32-bit samples */
     ULONG bc_FeedbackBytes;       /* 3 or 4 */
+    ULONG bc_PollAll;             /* the HCD asks the feedback endpoint every bus interval, not at its period,
+                                     and the device answers with an empty packet when it has no new value */
     ULONG bc_OutPeriod;           /* ms between the HCD's OUT completion interrupts */
     ULONG bc_InPeriod;            /* ms between its IN completion interrupts */
     ULONG bc_PartnerDelay;        /* bus intervals the implicit partner starts after the playback */
@@ -613,6 +616,21 @@ static void busFeedbackDone(struct Bus *bus, ULONG value)
 }
 
 /**
+ * busFeedbackEmpty() - Report a feedback interval that brought no value: an
+ * empty packet, as a device sends between two values when it is asked every
+ * interval.
+ * @bus: the bus.
+ */
+static void busFeedbackEmpty(struct Bus *bus)
+{
+    struct IOUsbHWBufferReq request = { NULL, bus->b_Config.bc_FeedbackBytes, 0, 0 };
+
+    uacFeedbackRequest(&bus->b_Hook, &request);
+    request.ubr_Length = 0;
+    uacFeedbackDone(&bus->b_Hook, &request);
+}
+
+/**
  * busRecordFill() - The device's record signal into an IN packet: frame n
  * carries n on its first channel and -n on its second, little-endian, the
  * 16 bits at the top of each sample.
@@ -700,6 +718,10 @@ static void busInterrupt(struct Bus *bus)
 
             case BEK_FEEDBACK:
                 busFeedbackDone(bus, event->be_Value);
+                break;
+
+            case BEK_EMPTY:
+                busFeedbackEmpty(bus);
                 break;
 
             case BEK_CAPTURE:
@@ -817,6 +839,29 @@ static void busTimer(struct Bus *bus, ULONG tick)
 }
 
 /**
+ * busFeedbackTick() - The feedback endpoint's share of a bus interval: at
+ * its period the device answers with its value; between, with an empty
+ * packet if the HCD asks every interval ("pollall").
+ * @bus: the bus.
+ * @tick: the bus interval.
+ */
+static void busFeedbackTick(struct Bus *bus, ULONG tick)
+{
+    if(bus->b_Setup.ups_Pacing != UACPC_EXPLICIT)
+    {
+        return;
+    }
+    if(!(tick % (1UL << bus->b_FeedbackShift)))
+    {
+        busFeedback(bus);
+    }
+    else if(bus->b_Config.bc_PollAll)
+    {
+        busQueue(bus, BEK_EMPTY, FALSE, 0);
+    }
+}
+
+/**
  * busTick() - One bus interval: OUT sends and the device plays on each
  * service interval, the device answers feedback or sends its IN packet; the
  * HCD reports what completed at its interrupts. Once the device is gone,
@@ -846,10 +891,7 @@ static void busTick(struct Bus *bus, ULONG tick)
             busQueue(bus, BEK_CAPTURE, FALSE, uacPaceNominal(&bus->b_Device.bd_Records));
         }
     }
-    if((bus->b_Setup.ups_Pacing == UACPC_EXPLICIT) && !(tick % (1UL << bus->b_FeedbackShift)))
-    {
-        busFeedback(bus);
-    }
+    busFeedbackTick(bus, tick);
     if(busInterrupting(bus, tick))
     {
         busInterrupt(bus);
@@ -876,6 +918,7 @@ static void busConfigRead(struct BusConfig *config, const char *text)
         { "feedbackshift", offsetof(struct BusConfig, bc_FeedbackShift) },
         { "skip", offsetof(struct BusConfig, bc_SkipEvery) }, { "hifi", offsetof(struct BusConfig, bc_HiFi) },
         { "feedbackbytes", offsetof(struct BusConfig, bc_FeedbackBytes) },
+        { "pollall", offsetof(struct BusConfig, bc_PollAll) },
         { "outperiod", offsetof(struct BusConfig, bc_OutPeriod) },
         { "inperiod", offsetof(struct BusConfig, bc_InPeriod) },
         { "partnerdelay", offsetof(struct BusConfig, bc_PartnerDelay) },

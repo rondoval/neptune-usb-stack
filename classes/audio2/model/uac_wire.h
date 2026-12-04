@@ -46,6 +46,27 @@
 #define ADC_SUBCLASS_AUDIOCONTROL  0x01
 #define ADC_SUBCLASS_STREAMING     0x02
 
+/* bInterfaceProtocol of an Audio interface names the version of the
+   specification its function follows (ADC 1.0 A.3, which defines none; ADC
+   2.0 A.6; ADC 3.0 A.6) */
+#define ADC_PROTOCOL_10            0x00
+#define ADC_PROTOCOL_20            0x20
+#define ADC_PROTOCOL_30            0x30
+
+/* Class-specific descriptor types and the subtypes every version numbers
+   alike (ADC 1.0 §A.4 to §A.8, ADC 2.0 §A.8 to §A.13) */
+#define ADC_CS_INTERFACE           0x24
+#define ADC_CS_ENDPOINT            0x25
+#define ADC_AC_HEADER              0x01   /* AudioControl: the header */
+#define ADC_AS_GENERAL             0x01   /* AudioStreaming: the AS general descriptor */
+#define ADC_AS_FORMAT_TYPE         0x02   /* AudioStreaming: the format type descriptor */
+#define ADC_EP_GENERAL             0x01   /* class-specific endpoint: the general descriptor */
+
+/* The units of a class-specific endpoint's lock delay, 0: undefined (ADC 1.0
+   Table 4-21, ADC 2.0 §4.10.1.2) */
+#define ADC_LOCK_DELAY_MS          1
+#define ADC_LOCK_DELAY_SAMPLES     2
+
 /* Termt 1.0 and 2.0 (Termt 2.0 §2): terminal types the class tells apart.
    The high byte is the type's class, and a class's "undefined" type
    (TERMT_*_CLASS) stands for the whole class */

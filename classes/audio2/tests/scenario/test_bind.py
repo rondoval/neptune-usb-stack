@@ -47,8 +47,13 @@ def test_every_fixture_binds_publishes_its_modes_and_gives_everything_back(host,
 @pytest.mark.covers('test-strategy §7 bind', 'design §12.1 no probes at bind')
 @pytest.mark.parametrize('fixture', sorted(FIXTURES.glob('*.uacset')), ids=lambda p: p.stem)
 def test_a_bind_sends_no_write_and_no_set_interface(host, fixture):
+    """The one request a bind writes is a 1.0 volume's SET_RES, asking for its finest step: it changes how
+    finely the control moves, never what is heard. A synch endpoint's period is told to the device port, not
+    the device."""
+    set_res = 0x04
     report = host.bind(fixture.read_text(encoding='latin-1'))
-    assert {request.kind for request in report.requests} <= {'get', 'delay'}
+    assert {request.kind for request in report.requests} <= {'get', 'set', 'delay', 'period'}
+    assert {request.request for request in report.requests if request.kind == 'set'} <= {set_res}
 
 
 @pytest.mark.scenario
@@ -114,8 +119,15 @@ def test_a_function_with_a_fault_is_declined(host):
 
 @pytest.mark.scenario
 @pytest.mark.covers('design §3.1')
+def test_the_glue_takes_the_protocols_the_version_table_has(host):
+    """ADC 1.0's code is 0x00 and 2.0's 0x20; 0x30 is ADC 3.0's, which no version serves."""
+    assert [protocol for protocol in range(0x100) if host.serves(protocol)] == [0x00, 0x20]
+
+
+@pytest.mark.scenario
+@pytest.mark.covers('design §3.1')
 def test_an_interface_of_another_protocol_is_declined(host):
-    report = host.bind(stereo(), protocol=0x00)
+    report = host.bind(stereo(), protocol=0x30)
     assert report.result == NO_VERSION
     assert report.requests == []
     assert report.clean()

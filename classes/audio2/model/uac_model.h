@@ -16,9 +16,11 @@
 
 #define UAC_ENTITY_IDS      256   /* the ID space: 8-bit IDs, 0 reserved */
 #define UAC_INTERFACE_NUMBERS 256 /* the bInterfaceNumber space */
+#define UAC_INTERFACE_SET_BYTES (UAC_INTERFACE_NUMBERS / 8) /* a bit per interface number */
 #define UAC_MAX_CHANNELS    64    /* channels per cluster (behaviour §2) */
 #define UAC_MAX_SUBSLOT     4     /* bytes per sample: a Type I subslot holds 1 to 4 */
 #define UAC_MAX_CONTROLS    4096  /* control rows per function */
+#define UAC_MIXER_CONTROLS   256   /* crosspoint bits kept of a mixer unit's bitmap */
 #define UAC_NO_ALTERNATE    0xff  /* a stream without a zero-bandwidth alternate */
 #define UAC_TOP_RATE        384000 /* Hz: nothing above is offered (arch §6.4) */
 
@@ -144,6 +146,9 @@ enum UacUnusable : UBYTE
     UACU_NOT_ISOCHRONOUS,    /* its data endpoint is not isochronous */
     UACU_NO_PAYLOAD,         /* wMaxPacketSize 0 */
     UACU_RATE_LIMIT,         /* the quirk set allows it no rate */
+    UACU_NO_RATES,           /* it lists rates, and every one is 0 */
+    UACU_SYNCH,              /* its synch endpoint is not the one its data endpoint names */
+    UACU_MISLABELLED,        /* it says mono and carries stereo (behaviour §5) */
     UACU_REASONS
 };
 
@@ -154,6 +159,8 @@ enum UacFault : UBYTE
     UACF_NO_CONTROL_INTERFACE,  /* the bound interface is not in the set */
     UACF_NO_IAD,                /* no interface association covers it */
     UACF_NO_HEADER,             /* no valid AC header */
+    UACF_NO_STREAMS,            /* no AudioStreaming interface: a MIDI device's AudioControl interface, or a
+                                   function that only has controls */
     UACF_FAULTS
 };
 
@@ -189,6 +196,34 @@ struct UacRateLimit
     UacAltSetting url_Alternate; /* 0: every alternate not listed */
 };
 
+/* What a rate rule does to the rates an ADC 1.0 alternate lists (behaviour §5, §15 "rate fixes") */
+enum UacRateRuleKind : UBYTE
+{
+    UACRR_REPLACE,            /* a listed urr_Listed is really urr_Real */
+    UACRR_ONE_UNLESS_SINGLE,  /* an alternate that lists more than one rate, or a range, runs at urr_Real only */
+    UACRR_SINGLE_ONLY         /* an alternate is used only when it lists one rate, and that one of urr_Allowed */
+};
+
+#define UAC_RULE_ALLOWED_RATES 2  /* the rates a UACRR_SINGLE_ONLY rule names */
+
+/* One rate rule of a device's quirk set */
+struct UacRateRule
+{
+    union
+    {
+        struct
+        {
+            ULONG urr_Listed;      /* UACRR_REPLACE: Hz, the rate as the descriptor lists it */
+            ULONG urr_Real;        /* UACRR_REPLACE, UACRR_ONE_UNLESS_SINGLE: Hz, the rate the alternate runs at */
+        };
+        ULONG urr_Allowed[UAC_RULE_ALLOWED_RATES]; /* UACRR_SINGLE_ONLY: Hz, the rates such an alternate may list */
+    };
+    UWORD urr_MaxPacket;           /* with urr_Alternate: the data endpoint's wMaxPacketSize the alternate has */
+    UacAltSetting urr_Alternate;   /* UACRR_REPLACE: only this alternate, when it lists one rate and has
+                                      urr_MaxPacket; 0: every alternate, each listed rate */
+    enum UacRateRuleKind urr_Kind; /* what the rule does */
+};
+
 /* What a control fix does to a control (behaviour §10); append, never renumber */
 enum UacControlFixKind : UBYTE
 {
@@ -198,9 +233,20 @@ enum UacControlFixKind : UBYTE
     UACX_LINEAR_VOLUME,      /* the value is proportional to amplitude, MIN is silence */
     UACX_CONSTANT_CUR,       /* GET_CUR returns a constant: serve the last write */
     UACX_LEAVE_ALONE,        /* never read or write it, nor give it to AHI */
-    UACX_WRITE_AT_BIND,      /* write ucx_Min, raw, at bind and after a resume */
+    UACX_WRITE_AT_BIND,      /* write ucx_Value, raw, at bind and after a resume */
     UACX_RESOLUTION,         /* replace RES only, keeping the device's MIN and MAX */
-    UACX_MINIMUM             /* replace MIN only, keeping the device's MAX and RES */
+    UACX_MINIMUM,            /* replace MIN only, keeping the device's MAX and RES */
+    UACX_ROLE                /* the unit's real purpose, ucx_Role: the port map binds that level to it, and no
+                                other */
+};
+
+/* What a unit really is, where the descriptors suggest otherwise (behaviour §10, §15 "control meanings"): the
+   level of the port map its volume is */
+enum UacRole : UBYTE
+{
+    UACRO_MASTER,            /* the playback volume every output follows: AHI's output volume */
+    UACRO_CAPTURE,           /* the recording level: AHI's input gain */
+    UACRO_MONITOR            /* an input heard on the outputs, a side tone included: AHI's monitor volume */
 };
 
 #define UAC_FIX_EVERY_ENTITY   0       /* a fix's entity: every entity with the kind (IDs start at 1) */
@@ -209,7 +255,12 @@ enum UacControlFixKind : UBYTE
 /* One control fix of a device's quirk set: which controls, and what it does */
 struct UacControlFix
 {
-    LONG ucx_Min;                   /* raw; UACX_RANGE, UACX_MINIMUM: MIN; UACX_WRITE_AT_BIND: the value written */
+    union
+    {
+        LONG ucx_Min;               /* UACX_RANGE, UACX_MINIMUM: MIN, raw */
+        LONG ucx_Value;             /* UACX_WRITE_AT_BIND: the value written, raw */
+        enum UacRole ucx_Role;      /* UACX_ROLE: what the unit is */
+    };
     LONG ucx_Max;                   /* raw; UACX_RANGE: MAX */
     LONG ucx_Res;                   /* UACX_RANGE, UACX_RESOLUTION: RES, 0 counts as 1; UACX_DB_SCALE: the span
                                        in 1/256 dB */
@@ -240,6 +291,8 @@ struct UacQuirks
     const struct UacControlFix *uq_ControlFixes;
     /* the table's, uq_StatusRemapCount of them; NULL: none */
     const struct UacStatusRemap *uq_StatusRemaps;
+    /* the table's, uq_RateRuleCount of them; NULL: none */
+    const struct UacRateRule *uq_RateRules;
     UBYTE uq_RateLimitCount;                /* rows in uq_RateLimits */
     UBYTE uq_ControlFixCount;               /* rows in uq_ControlFixes */
     UBYTE uq_StatusRemapCount;              /* rows in uq_StatusRemaps */
@@ -247,7 +300,7 @@ struct UacQuirks
     UBYTE uq_InterfacePause;                /* ms after every SET_INTERFACE */
     UacEndpointAddress uq_PartnerEndpoint;  /* fixed implicit partner, 0: none */
     UacInterfaceNumber uq_PartnerInterface; /* the fixed partner's interface, at alternate 1 */
-    UBYTE uq_Pad;                           /* padding: rounds the size up to a multiple of four bytes */
+    UBYTE uq_RateRuleCount;                 /* rows in uq_RateRules */
 };
 
 /* A channel cluster: as many positions as channels, up to UAC_MAX_CHANNELS */
@@ -345,12 +398,15 @@ struct UacEndpoint
     enum UacUsageType uep_Usage;          /* the usage type */
     UBYTE uep_Interval;                   /* bInterval as given */
     UBYTE uep_IntervalShift;              /* service interval = bus interval << this */
+    UBYTE uep_Refresh;                    /* bRefresh of a 9-byte descriptor: a synch endpoint gives a value every
+                                             2^this frames; 0: not given */
+    UBYTE uep_Pad;                        /* padding: rounds the size up to a multiple of four bytes */
 };
 
 /* An alternate's sample format */
 struct UacFormat
 {
-    ULONG ufo_Formats;                    /* bmFormats as given, for the dump */
+    ULONG ufo_Formats;                    /* for the dump, as given: 2.0's bmFormats, 1.0's wFormatTag */
     UacClusterRef ufo_Cluster;            /* index + 1 in uf_Clusters */
     UBYTE ufo_Subslot;                    /* bytes per sample */
     UBYTE ufo_Bits;                       /* bit resolution */
@@ -361,6 +417,8 @@ struct UacFormat
 /* Alternate setting flags */
 #define UACAF_MAX_PACKETS_ONLY  0x01
 #define UACAF_CS_ENDPOINT       0x02      /* a class-specific endpoint descriptor was found */
+#define UACAF_RATE_RANGE        0x04      /* its two rates are the ends of a continuous range */
+#define UACAF_RATE_CONTROL      0x08      /* its data endpoint has a sampling frequency control */
 
 /* An alternate setting with endpoints */
 struct UacAlt
@@ -368,8 +426,11 @@ struct UacAlt
     struct UacFormat ua_Format;           /* from its AS general and format type descriptors */
     struct UacEndpoint ua_Data;           /* its first endpoint; uep_Address 0: none */
     struct UacEndpoint ua_Feedback;       /* uep_Address 0: none */
+    const ULONG *ua_Rates;                /* its own rates, in uf_Rates: Hz, what it lists after the quirk set's
+                                             rate rules; with UACAF_RATE_RANGE the two ends of its range */
     ULONG ua_RateMin;                     /* the quirk set's limits; 0 and 0: none */
     ULONG ua_RateMax;                     /* Hz */
+    UWORD ua_RateCount;                   /* entries in ua_Rates; 0: its rates are its clock's */
     UWORD ua_LockDelay;                   /* in ua_LockUnit */
     UacAltSetting ua_Number;              /* bAlternateSetting */
     UacEntityId ua_Terminal;              /* bTerminalLink */
@@ -377,7 +438,6 @@ struct UacAlt
     UBYTE ua_Flags;                       /* UACAF_* */
     UBYTE ua_Pitch;                       /* UACA_* of the pitch control */
     enum UacUnusable ua_Unusable;         /* why it can't be used; UACU_USABLE: it can */
-    UBYTE ua_Pad[2];                      /* padding: rounds the size up to a multiple of four bytes */
 };
 
 /* An AudioStreaming interface */
@@ -412,6 +472,8 @@ struct UacFunction
     struct UacStreamIf *uf_Streams;              /* uf_StreamCount, in the order the configuration names them */
     struct UacAlt *uf_Alts;                      /* uf_AltCount, each stream's together */
     struct UacDrop *uf_Drops;                    /* uf_DropCount, in parse order */
+    ULONG *uf_Rates;                             /* uf_RateCount, in Hz: the alternates' own rates, each one's
+                                                    together */
     ULONG uf_Size;                               /* the whole allocation */
     UWORD uf_EntityCount;                        /* at most 255: one per ID */
     UWORD uf_ClusterCount;                       /* the entities' own, then one per AS general descriptor */
@@ -419,6 +481,7 @@ struct UacFunction
     UWORD uf_StreamCount;                        /* AudioStreaming interfaces of the function */
     UWORD uf_AltCount;                           /* alternates with endpoints, of every stream */
     UWORD uf_DropCount;                          /* an entity can have several */
+    UWORD uf_RateCount;                          /* rates the alternates list themselves */
     UWORD uf_Version;                            /* bcdADC */
     UWORD uf_Vendor;                             /* idVendor */
     UWORD uf_Product;                            /* idProduct */
@@ -426,8 +489,6 @@ struct UacFunction
     UBYTE uf_Protocol;                           /* the AudioControl interface's */
     enum UacSpeed uf_Speed;                      /* the device's bus speed */
     UacInterfaceNumber uf_ControlInterface;      /* the bound AudioControl interface: entity requests' wIndex */
-    UacInterfaceNumber uf_FirstInterface;        /* the interface association's range */
-    UBYTE uf_InterfaceCount;                     /* interfaces from uf_FirstInterface */
     UBYTE uf_Category;                           /* bCategory of the AudioControl header */
     UacEndpointAddress uf_StatusEndpoint;        /* 0: none */
     UBYTE uf_StatusInterval;                     /* the status endpoint's bInterval, as given */
@@ -436,6 +497,7 @@ struct UacFunction
     enum UacFault uf_Fault;                      /* UACF_NONE: none */
     UBYTE uf_Pad;                                /* padding: keeps uf_EntityIndex long-aligned */
     UacEntityRef uf_EntityIndex[UAC_ENTITY_IDS]; /* ID to index + 1, 0: none */
+    UBYTE uf_Interfaces[UAC_INTERFACE_SET_BYTES]; /* bit n: interface n is the function's, the bound one included */
 };
 
 /**
