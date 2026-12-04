@@ -574,7 +574,8 @@ struct PsdEndpoint
     UWORD               pep_MaxPktSize;   /* Maximum packet size for EP */
     UWORD               pep_NumTransMuFr; /* Number of transactions per microframe */
     UWORD               pep_Interval;     /* Interval for polling in ms */
-    UWORD               pep_IntervalRaw;  /* bInterval exactly as in the descriptor (context HCDs re-encode per xHCI rules) */
+    UWORD               pep_IntervalRaw;  /* bInterval as in the descriptor, or that of the period a class set
+                                             (EA_Interval); context HCDs re-encode per xHCI rules */
     UWORD               pep_SyncType;     /* Iso Synchronization Type */
     UWORD               pep_UsageType;    /* Iso Usage Type */
     UWORD               pep_MaxBurst;     /* Superspeed companion: bursts per service interval */

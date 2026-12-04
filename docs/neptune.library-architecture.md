@@ -380,6 +380,12 @@ flowchart TD
   the device or interface only to the named class, with `UCM_Force*`.
 - **Probing is descriptor-only.** Classes decide from the parsed tree; the wire switches once, to
   the accepted alternate, so the probe loop walks a stable list and needs no restore.
+- **A suspended device is woken before it is offered.** A class may bind on a task of its own
+  while the scanning task waits for it, lending its locks. That task's first transfer would wake
+  the device through its hub's class, on the hub's task, which is the one waiting. So the scan
+  resumes a suspended device itself, on its own task, when the device has something to offer: no
+  interface binding yet, or an unbound interface in the pinned configuration. A device with
+  nothing to offer stays asleep.
 
 **Release is direct, claim is routed** (rules 6 and 7). The release calls run the primitives
 `psdHubReleaseDevBinding` and `psdHubReleaseIfBinding` in the caller's task: under the device write
@@ -457,6 +463,14 @@ handler's flags such as `RTA_ReportInErrors` (ABI doc §10.3). A running stream 
 busy from `psdStartRTIso` to `psdStopRTIso`, or to `psdFreeRTIsoHandler` if it was never stopped -
 one hold per stream (`prt_Running`) - since its data never passes a pipe that could stamp
 activity. On unplug each handler's release hook runs before the bindings are released.
+
+The hooks run once per service interval of the endpoint, which the HCD takes from the endpoint's
+`bInterval` when its alternate setting is selected. A class that knows the period better writes
+`EA_Interval` on the endpoint before it selects the alternate: an ADC 1.0 synch endpoint has a
+value every 2^`bRefresh` frames, whatever its `bInterval` says. The period has to be a power of
+two, as a `bInterval` can say no other. A context HCD is given the `bInterval` of that period, a
+classic one the period in `iouh_Interval`; a re-parse of the configuration brings the descriptor's
+value back.
 
 ### 5.8 Stall recovery
 

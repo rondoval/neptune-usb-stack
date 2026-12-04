@@ -3858,6 +3858,46 @@ LONG (psdGetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagIt
 }
 /* \\\ */
 
+/* /// "pSetInterval()" */
+/* The longest period of an isochronous endpoint, in frames or microframes:
+   bInterval 16, as a period of 2^(bInterval-1) */
+#define ISO_INTERVAL_MAX 32768
+
+/**
+ * pSetInterval - give an isochronous endpoint another period
+ * @ps: library base
+ * @pep: the endpoint
+ * @tags: psdSetAttrs()'s tags; EA_Interval is looked for
+ *
+ * EA_Interval, written: a class gives an isochronous endpoint another
+ * period than its descriptor's bInterval says, in frames or microframes as
+ * the tag reads. It has to be a power of two up to ISO_INTERVAL_MAX, as a
+ * bInterval can say no other. The controller driver is given it when the
+ * endpoint's alternate setting is selected next: a context HCD as the
+ * bInterval of that period, a classic one as the period in iouh_Interval.
+ * Any other period, or an endpoint of another type, changes nothing.
+ *
+ * Return: the number of tags taken, 0 or 1.
+ */
+static ULONG pSetInterval(struct PsdBase *ps, struct PsdEndpoint *pep, struct TagItem *tags)
+{
+    struct TagItem *ti = FindTagItem(EA_Interval, tags);
+    ULONG period = ti ? ti->ti_Data : 0;
+    UWORD raw = 1;
+
+    if((pep->pep_TransType != USEAF_ISOCHRONOUS) || !period || (period > ISO_INTERVAL_MAX) ||
+       (period & (period - 1))) {
+        return(0);
+    }
+    while((1UL << (raw - 1)) < period) {
+        raw++;
+    }
+    pep->pep_IntervalRaw = raw;
+    pep->pep_Interval = (UWORD) period;
+    return(1);
+}
+/* \\\ */
+
 /* /// "psdSetAttrsA()" */
 LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagItem * tags asm("a1"), struct PsdBase * ps asm("a6"))
 {
@@ -3938,6 +3978,7 @@ LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagIt
         UWORD maxstreams;
 
         count += PackStructureTags(psdstruct, packtab, tags);
+        count += pSetInterval(ps, pep, tags);
         maxstreams = pGetMaxStreamsForEndpoint(pep);
         pep->pep_MaxStreams = maxstreams;
         if (!maxstreams && pep->pep_StreamBase) {
@@ -8068,6 +8109,51 @@ static STRPTR pCopyForcedBinding(struct PsdBase *ps, STRPTR devid, STRPTR ifid, 
 }
 /* \\\ */
 
+/* /// "pWakeForBinding()" */
+/**
+ * pWakeForBinding - wake a suspended device a class scan is about to offer
+ * @ps: library base
+ * @pd: the device
+ * @hasifbinding: the number of the configuration with an interface binding,
+ *                0 for none
+ *
+ * The device is woken if it is suspended and has something to offer: no
+ * interface binding yet, or an unbound interface of the configuration its
+ * bindings fix. A class may bind on a task of its own that the scanning
+ * task waits for, and that task's first transfer would wake the device
+ * through its hub's class: on the hub's own task, which is the one scanning
+ * and waiting. Here the hub's task wakes it itself. A device with nothing
+ * to offer stays asleep.
+ *
+ * A resume that fails is not handled: the scan goes on, and a class that
+ * then binds wakes the device with its first transfer, as before.
+ */
+static void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd, UWORD hasifbinding)
+{
+    struct PsdConfig *pc;
+    struct PsdInterface *pif;
+    BOOL offers = !hasifbinding;
+
+    if(!(pd->pd_Flags & PDFF_SUSPENDED)) {
+        return;
+    }
+    pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
+    while(pc->pc_Node.ln_Succ && !offers) {
+        if(pc->pc_CfgNum == hasifbinding) {
+            pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
+            while(pif->pif_Node.ln_Succ && !offers) {
+                offers = !pif->pif_IfBinding;
+                pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
+            }
+        }
+        pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
+    }
+    if(offers) {
+        psdResumeDevice(pd);
+    }
+}
+/* \\\ */
+
 /* /// "psdHubClassScan()" */
 void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
@@ -8113,6 +8199,7 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
             }
             pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
         }
+        pWakeForBinding(ps, pd, hasifbinding);
 
         owner = pCopyForcedBinding(ps, pd->pd_IDString, NULL, ownerbuf, sizeof(ownerbuf));
         if((!hasifbinding) && owner) {
@@ -10424,6 +10511,7 @@ BOOL pGetDevConfig(struct PsdPipe *pp)
                         case UDT_OTHERSPEED_QUALIFIER:
                         case UDT_INTERFACE_POWER:
                         case UDT_OTG:
+                        case UDT_INTERFACE_ASSOCIATION:
                             //psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Skipping descriptor %02lx (pc=0x%08lx, pif=0x%08lx altpif=0x%08lx).", dbuf[1], pc, pif, altif);
                             KPRINTF(1, ("Skipping unknown descriptor %ld.\n", dbuf[1]));
                             break;
