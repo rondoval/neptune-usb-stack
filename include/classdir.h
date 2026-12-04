@@ -17,16 +17,14 @@
 #include <dos/dos.h>
 #include <dos/exall.h>
 #include <string.h>
-#include <nep_paths.h>  /* NEP_CLASSDRAWER, NEP_CLASSSUFFIX */
-
-#define NEP_CLASSNAMEMAX 128
+#include <nep_paths.h>  /* NEP_CLASSDRAWER, NEP_CLASSSUFFIX, NEP_DRIVERPATHMAX */
 
 /* Returns FALSE if the drawer could not be read. `verbose` prints one line
    per file, as USBAddClasses does. */
 static inline BOOL psdAddClassDir(struct Library *ps, BOOL verbose)
 {
     UBYTE buf[1024];
-    UBYTE sbuf[NEP_CLASSNAMEMAX];
+    UBYTE sbuf[NEP_DRIVERPATHMAX];
     struct ExAllControl *exall;
     struct ExAllData *exdata;
     struct List *puclist;
@@ -66,7 +64,7 @@ static inline BOOL psdAddClassDir(struct Library *ps, BOOL verbose)
             {
                 continue;
             }
-            psdSafeRawDoFmt(sbuf, NEP_CLASSNAMEMAX, NEP_CLASSDRAWER "/%s", exdata->ed_Name);
+            psdSafeRawDoFmt(sbuf, sizeof(sbuf), NEP_CLASSDRAWER "/%s", exdata->ed_Name);
 
             psdGetAttrs(PGA_STACK, NULL, PA_ClassList, &puclist, TAG_END);
             Forbid();

@@ -7413,10 +7413,98 @@ LONG (psdStopRTIso)(struct PsdRTIsoHandler * prt asm("a1"), struct PsdBase * ps 
 
 /* *** Classes *** */
 
+/* /// "pNextPathPart()" */
+/**
+ * pNextPathPart - skip the first component of a path
+ * @path: an AmigaDOS path or file name
+ *
+ * Return: @path after its first ':' or '/', or its terminator if it has
+ * neither ("DEVS:USBClasses/hid.usbclass" gives "USBClasses/hid.usbclass",
+ * "hid.usbclass" gives "").
+ */
+static STRPTR pNextPathPart(STRPTR path)
+{
+    while(*path) {
+        if((*path == '/') || (*path == ':')) {
+            return(path + 1);
+        }
+        ++path;
+    }
+    return(path);
+}
+/* \\\ */
+
+/* /// "pOpenClassInDrawer()" */
+/**
+ * pOpenClassInDrawer - open a class named by its bare file name from the class drawer
+ * @ps: library base
+ * @name: the class as given to psdAddClass()
+ * @vers: minimum version
+ *
+ * A bare name ("hub.usbclass") is what a stack started from ROM records for
+ * its ROM-resident classes, and OpenLibrary() looks for a bare name only in
+ * memory and LIBS:. On a boot without those residents the class lives in
+ * NEP_CLASSDRAWER, as psdAddHardware() finds HCDs in theirs. Only once DOS
+ * is up: before that nothing can be loaded, and the ROM startup's probe for
+ * hid.usbclass is expected to fail quietly.
+ *
+ * Return: the class's library base, or NULL if @name is not a bare name,
+ * DOS is not up yet, or the drawer does not hold the class.
+ */
+static struct Library *pOpenClassInDrawer(struct PsdBase *ps, STRPTR name, ULONG vers)
+{
+    char path[NEP_DRIVERPATHMAX];
+
+    if(!*name || strchr((const char *) name, ':') || strchr((const char *) name, '/') ||
+       !pOpenDOS(ps)) {
+        return(NULL);
+    }
+    psdSafeRawDoFmt(path, sizeof(path), NEP_CLASSDRAWER "/%s", name);
+    return(OpenLibrary(path, vers));
+}
+/* \\\ */
+
+/* /// "pOpenClass()" */
+/**
+ * pOpenClass - open a class driver for psdAddClass()
+ * @ps: library base
+ * @path: the class as given: a path, or a bare file name
+ * @vers: minimum version
+ * @opened: set to the part of @path the class was found by
+ *
+ * @path is tried as given, then each tail of it ("DEVS:USBClasses/hid.usbclass",
+ * "USBClasses/hid.usbclass", "hid.usbclass"), then a bare name in the class
+ * drawer. A class that cannot be opened is logged once DOS is up.
+ *
+ * Return: the class's library base, or NULL.
+ */
+static struct Library *pOpenClass(struct PsdBase *ps, STRPTR path, ULONG vers, STRPTR *opened)
+{
+    STRPTR name;
+    struct Library *cls;
+
+    for(name = path; *name; name = pNextPathPart(name)) {
+        if((cls = OpenLibrary(name, vers))) {
+            *opened = name;
+            return(cls);
+        }
+    }
+    if((cls = pOpenClassInDrawer(ps, path, vers))) {
+        *opened = path;
+        return(cls);
+    }
+    if(*path && DOSBase) {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Cannot open class %s.", path);
+    }
+    return(NULL);
+}
+/* \\\ */
+
 /* /// "psdAddClass()" */
 struct PsdUsbClass * (psdAddClass)(STRPTR name asm("a1"), ULONG vers asm("d0"), struct PsdBase * ps asm("a6"))
 {
-    struct Library *cls = NULL;
+    struct Library *cls;
     struct PsdUsbClass *puc;
     IPTR pri = 0;
     STRPTR desc;
@@ -7424,35 +7512,7 @@ struct PsdUsbClass * (psdAddClass)(STRPTR name asm("a1"), ULONG vers asm("d0"), 
 
     KPRINTF(5, ("psdAddClass(%s, %ld)\n", name, vers));
 
-    while(*name) {
-        if((cls = OpenLibrary(name, vers))) {
-            break;
-        }
-        do {
-            if((*name == '/') || (*name == ':')) {
-                ++name;
-                break;
-            }
-        } while(*(++name));
-    }
-    /* A bare name ("hub.usbclass") is what a stack started from ROM records for
-       its ROM-resident classes, and OpenLibrary() looks for a bare name only in
-       memory and LIBS:. On a boot without those residents the class lives in the
-       class drawer, as psdAddHardware() finds HCDs in theirs. Only once DOS is
-       up: before that nothing can be loaded, and the ROM startup's probe for
-       hid.usbclass is expected to fail quietly. */
-    if(!cls && *origname && !strchr((const char *) origname, ':') &&
-       !strchr((const char *) origname, '/') && pOpenDOS(ps)) {
-        char path[128];
-        psdSafeRawDoFmt(path, sizeof(path), NEP_CLASSDRAWER "/%s", origname);
-        if((cls = OpenLibrary(path, vers))) {
-            name = origname;
-        }
-    }
-    if(!cls && *origname && DOSBase) {
-        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                       "Cannot open class %s.", origname);
-    }
+    cls = pOpenClass(ps, origname, vers, &name);
     if(cls) {
         Forbid();
         if(FindName(&ps->ps_Classes, cls->lib_Node.ln_Name)) {
@@ -10900,7 +10960,7 @@ void pDeviceTask()
            live in, since a bare name alone is only looked for in DEVS: (exec
            OpenDevice autodoc). Forbid covers the lookup only: the driver's Open
            vector may Wait. */
-        char path[108];
+        char path[NEP_DRIVERPATHMAX];
         STRPTR devname = phw->phw_DevName;
         Forbid();
         BOOL inmem = (FindName(&EXEC_BASE_NAME->DeviceList, devname) != NULL);

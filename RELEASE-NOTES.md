@@ -131,6 +131,9 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   in that mode. The window now says the device did not answer.
 * **The USB-in-ROM script refuses modules Emu68 already carries**, such as `gic400.library`:
   Emu68 starts its own copy, and a second one in the Kickstart only got in the way.
+* **Settings saved while USB ran from the Kickstart now work when it runs from disk:** the hub,
+  mass storage and boot keyboard and mouse classes listed there weren't loaded, so no USB device
+  came up. A class that can't be loaded is now named in the log. Contributed by pcotter72.
 
 # Release notes - Neptune 6.3
 
