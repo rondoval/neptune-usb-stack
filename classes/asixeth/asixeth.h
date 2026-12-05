@@ -15,7 +15,7 @@
 
 #define PF_AX88178      0x0001
 #define PF_AX88772      0x0002
-#define PF_AX88772B     0x0040 // AX88772A/B/C, detected at init (chip code)
+#define PF_AX88772ABC   0x0040 // AX88772A/B/C, detected at init (chip code)
 #define PF_DLINKGPIO    0x0010 // 0x9f9d9f
 #define PF_HAWKINGGPIO  0x0020 // 0x1f1d1f
 
@@ -103,6 +103,11 @@
 #define AX_SWRESET_IPRL                 0x20
 #define AX_SWRESET_IPPD                 0x40
 
+/* Waits around the software reset, in milliseconds */
+#define AX_SWRESET_SETTLE_MS            150 /* nSWReset() waits this long after each write */
+#define AX_PHY_POWERUP_MS               160 /* AX88772A/B/C: internal PHY powering up */
+#define AX_PHY_RESET_SETTLE_MS          200 /* AX88772A/B/C: internal PHY after its reset */
+
 #define AX88772_IPG0_DEFAULT            0x15
 #define AX88772_IPG1_DEFAULT            0x0c
 #define AX88772_IPG2_DEFAULT            0x12
@@ -165,6 +170,16 @@
 
 #define MARVELL_CTRL_TXDELAY    0x0002
 #define MARVELL_CTRL_RXDELAY    0x0080
+
+/* AX88772A embedded PHY: vendor registers that must hold these values after
+   the chip's reset */
+#define MII_AX88772A_REG20      0x0014
+#define MII_AX88772A_REG21      0x0015
+#define MII_AX88772A_REG22      0x0016
+
+#define AX88772A_REG20_DEFAULT  0x442c
+#define AX88772A_REG21_DEFAULT  0x03c8
+#define AX88772A_REG22_DEFAULT  0x4044
 
 /* PHY stuff */
 

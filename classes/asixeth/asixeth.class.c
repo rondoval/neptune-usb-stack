@@ -1136,7 +1136,7 @@ BOOL nSWReset(struct NepClassEth *ncp, ULONG mode)
         KPRINTF(10, ("Error writing SW RESET %ld\n", ioerr));
         return(FALSE);
     }
-    psdDelayMS(150);
+    psdDelayMS(AX_SWRESET_SETTLE_MS);
     return(TRUE);
 }
 /* \\\ */
@@ -1189,11 +1189,53 @@ static LONG nReadChipCode(struct NepClassEth *ncp)
 }
 /* \\\ */
 
-/* /// "nInitAX88772B()" */
+/* A PHY register and the value it must hold */
+struct PhyRegDefault
+{
+    UWORD prd_Register; /* MII register number */
+    UWORD prd_Value;    /* the value it must hold */
+};
+
+/* /// "nRestoreAX88772APhyDefaults()" */
+/**
+ * nRestoreAX88772APhyDefaults - write back the AX88772A PHY's vendor defaults
+ * @ncp: the class instance; ncp_PhyID addresses the embedded PHY
+ *
+ * Registers 20 to 22 of the AX88772A's embedded PHY must hold their default
+ * values after the chip's reset; each one that does not gets it written back.
+ *
+ * Return: FALSE when a write failed.
+ */
+static BOOL nRestoreAX88772APhyDefaults(struct NepClassEth *ncp)
+{
+    static const struct PhyRegDefault defaults[] =
+    {
+        { MII_AX88772A_REG20, AX88772A_REG20_DEFAULT },
+        { MII_AX88772A_REG21, AX88772A_REG21_DEFAULT },
+        { MII_AX88772A_REG22, AX88772A_REG22_DEFAULT },
+    };
+    BOOL result = TRUE;
+
+    for(ULONG index = 0; index < sizeof(defaults) / sizeof(defaults[0]); index++)
+    {
+        LONG value = nReadPhyWord(ncp, ncp->ncp_PhyID, defaults[index].prd_Register);
+
+        if(value != defaults[index].prd_Value)
+        {
+            KPRINTF(10, ("AX88772A PHY reg %ld is 0x%04lx, restoring 0x%04lx\n",
+                         (LONG) defaults[index].prd_Register, value, (LONG) defaults[index].prd_Value));
+            result &= nWritePhyWord(ncp, ncp->ncp_PhyID, defaults[index].prd_Register, defaults[index].prd_Value);
+        }
+    }
+    return(result);
+}
+/* \\\ */
+
+/* /// "nInitAX88772ABC()" */
 /* AX88772A/B/C: the embedded PHY needs another power-up sequence than the
    AX88772. The MAC address register is saved and written back, as the
    resets may clear it. */
-static BOOL nInitAX88772B(struct NepClassEth *ncp, LONG chipcode)
+static BOOL nInitAX88772ABC(struct NepClassEth *ncp, LONG chipcode)
 {
     LONG ioerr;
     UWORD embeddedphy;
@@ -1221,12 +1263,14 @@ static BOOL nInitAX88772B(struct NepClassEth *ncp, LONG chipcode)
     }
     psdDelayMS(10);
 
-    /* nSWReset() waits 150 ms after each step, longer than the chip needs */
+    /* Power the internal PHY down and up, then reset it. nSWReset() waits
+       AX_SWRESET_SETTLE_MS after each write; the rest of each wait follows. */
     result &= nSWReset(ncp, AX_SWRESET_IPPD|AX_SWRESET_IPRL);
     result &= nSWReset(ncp, AX_SWRESET_IPRL);
+    psdDelayMS(AX_PHY_POWERUP_MS - AX_SWRESET_SETTLE_MS);
     result &= nSWReset(ncp, AX_SWRESET_CLEAR);
     result &= nSWReset(ncp, AX_SWRESET_IPRL);
-    psdDelayMS(50);
+    psdDelayMS(AX_PHY_RESET_SETTLE_MS - AX_SWRESET_SETTLE_MS);
 
     if(chipcode == AX_AX88772B_CHIPCODE)
     {
@@ -1238,6 +1282,10 @@ static BOOL nInitAX88772B(struct NepClassEth *ncp, LONG chipcode)
             KPRINTF(10, ("Error writing bulk-in queue control %ld\n", ioerr));
             result = FALSE;
         }
+    }
+    else if(chipcode == AX_AX88772A_CHIPCODE)
+    {
+        result &= nRestoreAX88772APhyDefaults(ncp);
     }
 
     result &= nWriteRXCtrl(ncp, 0x0000);
@@ -1364,11 +1412,11 @@ BOOL nInitASIX(struct NepClassEth *ncp)
             data = nReadChipCode(ncp);
             if(data > 0)
             {
-                ncp->ncp_PatchFlags |= PF_AX88772B;
-                result = nInitAX88772B(ncp, data);
+                ncp->ncp_PatchFlags |= PF_AX88772ABC;
+                result = nInitAX88772ABC(ncp, data);
                 break;
             }
-            ncp->ncp_PatchFlags &= ~PF_AX88772B;
+            ncp->ncp_PatchFlags &= ~PF_AX88772ABC;
             psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "This adapter uses the AX88772 chipset.");
             result &= nWriteGPIOs(ncp, AX_GPIO_RSE|AX_GPIO_GPO_2|AX_GPIO_GPO2EN, 5);
 
@@ -1977,7 +2025,7 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG len)
                 ncp->ncp_DeviceStats.BadData++;
                 return FALSE;
             }
-            if(ncp->ncp_PatchFlags & PF_AX88772B)
+            if(ncp->ncp_PatchFlags & PF_AX88772ABC)
             {
                 /* 11 bit length; the AX88772B/C uses the upper bits for status */
                 if(((pktptr[0] ^ pktptr[2]) != 0xff) || (((pktptr[1] ^ pktptr[3]) & 0x07) != 0x07))

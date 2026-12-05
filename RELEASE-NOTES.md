@@ -108,6 +108,12 @@ them load at every start.
 * **Fix Capacity** (for drives that report one block more than they have) is switched on only
   when the drive cannot read its last block, no longer because its block count is odd.
 
+## ASIX network adapters
+
+* **Adapters with the ASIX AX88772A, AX88772B or AX88772C chip work,** among them the D-Link
+  DUB-E100 revisions C1 and D1 (IDs `2001:1a02`, `0b95:772a` and `0b95:772b`). Tested with a
+  DUB-E100 rev D1 (AX88772C) and Roadshow; no AX88772A was at hand. Contributed by GT76a.
+
 ## Bug fixes
 
 * **A device no class has taken is no longer put to sleep** when power saving is on. Some, such
@@ -136,6 +142,8 @@ them load at every start.
   pegasuseth, rndis) answer a TCP/IP stack's device query whatever the size of its query
   block: stacks built with the older SANA-II headers ask with a smaller one, which could be
   refused. Stacks asking with the current size now also learn the largest raw packet.
+* **ASIX network adapters** (asixeth) no longer drop the packets that follow an odd-length one
+  in the same USB transfer; they were counted as bad data. Contributed by GT76a.
 * **Unplugging a USB MIDI device could stop all of USB** until a reboot, Neptune USB included:
   when its last transfer had failed, `camdusbmidi.usbclass` kept resending it to the gone device
   and never let go of it.
