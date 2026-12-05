@@ -801,10 +801,10 @@ Among the stream's usable alternates:
   - A high-speed 1.0 function keeps the rule of §8.4.
   - **How the period reaches the controller driver.** At bind the class tells the device port
     the period of every full-speed synch endpoint (`uio_Period`, `uacBindPeriods()`), which sets
-    the endpoint's `EA_IntervalCode` in neptune.library: the `bInterval` the controller driver is
-    given when the endpoint's alternate is selected, in place of the descriptor's. xhci.device
-    serves a full-speed isochronous endpoint every 2^(`bInterval` − 1) frames. A neptune.library
-    without the attribute ignores it; the endpoint is then asked every frame, and the feedback
+    the endpoint's `EA_Interval` in neptune.library: the period the controller driver is given
+    when the endpoint's alternate is selected, in place of the descriptor's. xhci.device serves
+    a full-speed isochronous endpoint every 2^(`bInterval` − 1) frames. A neptune.library that
+    does not take the write ignores it; the endpoint is then asked every frame, and the feedback
     hook passes over the packets that carry no value.
 - **Synchronous streams, adaptive capture with a synch OUT endpoint and 1.0 explicit feedback** are
   proven on the simulated bus only: no such device is at hand. Adaptive playback and plain

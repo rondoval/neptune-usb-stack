@@ -386,6 +386,16 @@ flowchart TD
   resumes a suspended device itself, on its own task, when the device has something to offer: no
   interface binding yet, or an unbound interface in the pinned configuration. A device with
   nothing to offer stays asleep.
+- **A device that needs time to itself is offered late.** A few devices are still starting up
+  when their enumeration ends, and class requests in those first seconds can leave them in a
+  state only an unplug ends. `pSettleDevices[]` names them by ID with the time each needs. Their
+  enumeration sets `pd_SettleTicks`; the class scan passes over a device while it is non-zero;
+  the event handler task counts it down on its 500 ms tick (`pSettleSweep`) and, at zero, asks
+  the device's hub for a class scan, which then offers it. No task waits meanwhile, so the hub
+  goes on serving its other ports. The event handler task is started with the stack, before any
+  hardware is added, so a device attached at power-on is held too; only if that task could not be
+  started is nothing held. The IDs do not tell a firmware version, so every version of a named
+  device is held.
 
 **Release is direct, claim is routed** (rules 6 and 7). The release calls run the primitives
 `psdHubReleaseDevBinding` and `psdHubReleaseIfBinding` in the caller's task: under the device write

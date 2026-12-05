@@ -227,6 +227,7 @@ struct PsdBase
     BOOL                ps_ConfigRead;    /* Has a config been loaded? */
     BOOL                ps_CheckConfigReq; /* Set to true, to check if config changed */
     BOOL                ps_LinkPowerReq;  /* Set to true, to re-apply the link power policy */
+    BOOL                ps_SettleReq;     /* Set while a device is held back from the classes (pd_SettleTicks) */
     ULONG               ps_ConfigHash;    /* Last config hash value */
     ULONG               ps_SavedConfigHash; /* Hash sum of last saved config */
     struct PsdGlobalCfg *ps_GlobalCfg;    /* Global Config structure */
@@ -517,6 +518,8 @@ struct PsdDevice
     BOOL                pd_HasContainerId;
     UBYTE               pd_ContainerId[16];
     UWORD               pd_LpmArmed;               /* PDLPMF_*: live link power state on the wire */
+    UWORD               pd_SettleTicks;            /* Event handler ticks left before the classes are
+                                                      offered the device (pSettleTicksFor); 0: not held */
 };
 
 struct PsdDescriptor

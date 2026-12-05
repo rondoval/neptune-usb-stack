@@ -4322,6 +4322,54 @@ BOOL (psdSetDeviceConfig)(struct PsdPipe * pp asm("a1"), UWORD cfgnum asm("d0"),
 }
 /* \\\ */
 
+/* /// "pSettleTicksFor()" */
+/* The event handler task's timer tick (pEventHandlerTask()), which also
+   counts a held device down */
+#define EVENT_TICK_MS 500
+#define MS_PER_SECOND 1000
+
+/* A device that must be left alone for a while after it has been enumerated:
+   class requests that reach it while it is still starting up can leave it in
+   a state it does not recover from until it is unplugged. */
+struct PsdSettleDevice
+{
+    UWORD psd_VendorID;   /* idVendor */
+    UWORD psd_ProductID;  /* idProduct */
+    UWORD psd_SettleMS;   /* how long the classes are kept from it, in ms */
+};
+
+static const struct PsdSettleDevice pSettleDevices[] =
+{
+    /* Behringer UMC204HD (seen on firmware 1.12): on about half of its cold
+       starts a class that talks to it in its first seconds leaves its audio
+       side stuck; it then never completes a sampling rate change or the
+       selection of a streaming alternate setting, and stops answering once
+       that request is abandoned. The IDs do not tell the firmware, so every
+       version is held; no other was tried */
+    { 0x1397, 0x0508, 10000 },
+};
+
+/**
+ * pSettleTicksFor - how long a device is held back from the classes
+ * @vendor: idVendor
+ * @product: idProduct
+ *
+ * Return: the event handler ticks the classes are kept from the device after
+ * its enumeration, or 0 for a device that needs no such time.
+ */
+static UWORD pSettleTicksFor(UWORD vendor, UWORD product)
+{
+    ULONG i;
+
+    for(i = 0; i < (sizeof(pSettleDevices) / sizeof(pSettleDevices[0])); i++) {
+        if((pSettleDevices[i].psd_VendorID == vendor) && (pSettleDevices[i].psd_ProductID == product)) {
+            return((UWORD) ((pSettleDevices[i].psd_SettleMS + EVENT_TICK_MS - 1) / EVENT_TICK_MS));
+        }
+    }
+    return(0);
+}
+/* \\\ */
+
 /* /// "psdEnumerateDevice()" */
 struct PsdDevice * (psdEnumerateDevice)(struct PsdPipe * pp asm("a1"), struct PsdBase * ps asm("a6"))
 {
@@ -4550,6 +4598,21 @@ struct PsdDevice * (psdEnumerateDevice)(struct PsdPipe * pp asm("a1"), struct Ps
     pStripString(ps, pd->pd_MnfctrStr);
     pStripString(ps, pd->pd_ProductStr);
     pStripString(ps, pd->pd_SerNumStr);
+
+    /* a device that needs time to itself: the class scan passes over it
+       (psdHubClassScan) until the event handler has counted it down
+       (pSettleSweep). Only with that task running, or nobody would release
+       it. The task is started when the stack is (libOpen), before any
+       hardware is added, so this leaves out only a stack whose task could
+       not be started. */
+    pd->pd_SettleTicks = ps->ps_EventHandler.ph_Task ? pSettleTicksFor(pd->pd_VendorID, pd->pd_ProductID) : 0;
+    if(pd->pd_SettleTicks) {
+        ps->ps_SettleReq = TRUE;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                       "Leaving '%s' alone for %ld s while it starts up.",
+                       pd->pd_ProductStr,
+                       ((ULONG) pd->pd_SettleTicks * EVENT_TICK_MS + MS_PER_SECOND - 1) / MS_PER_SECOND);
+    }
 
     /* get custom name of device */
     pLockSemExcl(ps, &ps->ps_ConfigLock); // Exclusive lock to avoid deadlock situation when promoting read to write
@@ -8173,6 +8236,11 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
 
     KPRINTF(5, ("psdClassScan()\n"));
 
+    if(pd->pd_SettleTicks) {
+        /* still starting up: no class is offered it until pSettleSweep() has
+           counted it down and asked its hub for this scan again */
+        return;
+    }
     if(!(mp = CreateMsgPort())) {
         return;
     }
@@ -11257,6 +11325,48 @@ static BOOL pIsBound(struct PsdDevice *pd)
 }
 /* \\\ */
 
+/* /// "pSettleSweep()" */
+/**
+ * pSettleSweep - count held devices down and release the ones whose time is up
+ * @ps: library base
+ *
+ * Run by the event handler task on each of its ticks while ps_SettleReq is
+ * set. A device held back at its enumeration (pd_SettleTicks) loses one
+ * tick; at zero its hub is asked for a class scan, which now offers it to
+ * the classes. The request is dropped before the walk and raised again only
+ * for a device still held, so an enumeration that raises it meanwhile is
+ * never overwritten.
+ */
+static void pSettleSweep(struct PsdBase *ps)
+{
+    struct PsdHardware *phw;
+    struct PsdDevice *pd;
+    struct PsdDevice *hub;
+    struct PsdUsbClass *puc;
+
+    ps->ps_SettleReq = FALSE;
+    psdLockReadPBase();
+    phw = (struct PsdHardware *) ps->ps_Hardware.lh_Head;
+    while(phw->phw_Node.ln_Succ) {
+        pd = (struct PsdDevice *) phw->phw_Devices.lh_Head;
+        while(pd->pd_Node.ln_Succ) {
+            if(pd->pd_SettleTicks) {
+                pd->pd_SettleTicks--;
+                hub = pd->pd_Hub;
+                if(pd->pd_SettleTicks) {
+                    ps->ps_SettleReq = TRUE;
+                } else if(hub && hub->pd_DevBinding && (puc = hub->pd_ClsBinding)) {
+                    usbDoMethod(UCM_HubClassScan, hub->pd_DevBinding);
+                }
+            }
+            pd = (struct PsdDevice *) pd->pd_Node.ln_Succ;
+        }
+        phw = (struct PsdHardware *) phw->phw_Node.ln_Succ;
+    }
+    psdUnlockPBase();
+}
+/* \\\ */
+
 /* /// "pIdleSuspendSweep()" */
 /* One pass of the idle auto-suspend sweep, run once a second by the event
    handler task while power saving is on: suspend every configured non-hub
@@ -11492,7 +11602,7 @@ void pEventHandlerTask()
                         }
                         Permit();
 
-                        ph->ph_TimerIOReq->tr_time.tv_micro = 500*1000;
+                        ph->ph_TimerIOReq->tr_time.tv_micro = EVENT_TICK_MS * 1000;
                         SendIO(&ph->ph_TimerIOReq->tr_node);
                         sigmask = (1UL<<ph->ph_MsgPort->mp_SigBit)|(1UL<<ph->ph_TimerMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
                         counter = 0;
@@ -11524,9 +11634,12 @@ void pEventHandlerTask()
                             if(CheckIO(&ph->ph_TimerIOReq->tr_node)) {
                                 BOOL startnotify;
                                 WaitIO(&ph->ph_TimerIOReq->tr_node);
-                                ph->ph_TimerIOReq->tr_time.tv_micro = 500*1000;
+                                ph->ph_TimerIOReq->tr_time.tv_micro = EVENT_TICK_MS * 1000;
                                 SendIO(&ph->ph_TimerIOReq->tr_node);
                                 counter++;
+                                if(ps->ps_SettleReq) {
+                                    pSettleSweep(ps);
+                                }
                                 startnotify = !((counter & 3) || ps->ps_Notify.nt_Task);
                                 if((ps->ps_GlobalCfg->pgc_PopupDeviceNew == PGCP_NEVER) &&
                                         (!ps->ps_GlobalCfg->pgc_PopupDeviceDeath) &&
