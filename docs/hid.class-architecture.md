@@ -151,8 +151,9 @@ A device without an interrupt-IN endpoint binds only if it has no input items (o
 `nParseReport` keeps a running global state (usage page, ranges, report size, count and ID, with
 PUSH/POP) and accumulates local usage ranges until a Main item consumes them. INPUT/OUTPUT/FEATURE
 create one item per variable field or one array item (with value buffers for diffing); COLLECTION
-items build the tree. A new report ID switches to that report and clones the open collection chain
-into it. The post-pass in `nReadReports` builds the report-ID lookup (`nch_ReportMap`) and flat
+items build the tree. A reserved Main item (some report maps carry one as padding) is skipped with a
+warning; it creates nothing, so item IDs do not move. A new report ID switches to that report and
+clones the open collection chain into it. The post-pass in `nReadReports` builds the report-ID lookup (`nch_ReportMap`) and flat
 input, output and feature item maps and numbers the item IDs in parse order (each array value gets
 its own). `nAddExtraReport` and `nDetectWacom` then add their pseudo reports.
 

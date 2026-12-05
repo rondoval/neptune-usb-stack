@@ -17,6 +17,8 @@ Neptune in it, build the ROM again with this release.
   `bootkeyboard.usbclass`: a released modifier key is reported as released, two keys pressed at the
   same moment both arrive, holding more keys than the keyboard can report no longer releases and
   repeats them, and a keyboard with large reports no longer corrupts memory.
+* **A USB HID device whose report map carries a reserved item as padding** is no longer refused.
+  This concerns `hid.usbclass`.
 
 ## For class authors
 
