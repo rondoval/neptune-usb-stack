@@ -390,7 +390,8 @@ WORD cmdFlush(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 
 static const struct Sana2DeviceQuery DeviceQueryBlock[] = {{sizeof(struct Sana2DeviceQuery),
                                                             sizeof(struct Sana2DeviceQuery), 0, 0, ETHER_ADDR_SIZE * 8,
-                                                            ETHERPKT_SIZE, 10000000, S2WireType_Ethernet}};
+                                                            ETHERPKT_SIZE, 10000000, S2WireType_Ethernet,
+                                                            RAWPKT_SIZE}};
 
 WORD cmdDeviceQuery(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
 {
@@ -404,17 +405,20 @@ WORD cmdDeviceQuery(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
         return deverror(S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
     }
 
-    /* Enough space to store the info ? */
-    if (query->SizeAvailable < sizeof(struct Sana2DeviceQuery)) {
-        KPRINTF(1, ("S2_DEVICEQUERY: too small buffer supplied! (%lu / %lu)\n", query->SizeAvailable,
-                    sizeof(struct Sana2DeviceQuery)));
+    /* RawMTU (NDK 3.2) is optional: callers built against older headers, such
+       as Roadshow, supply the structure without it. */
+    ULONG basesize = offsetof(struct Sana2DeviceQuery, RawMTU);
+    if (query->SizeAvailable < basesize) {
+        KPRINTF(1, ("S2_DEVICEQUERY: too small buffer supplied! (%lu / %lu)\n", query->SizeAvailable, basesize));
 
         query->SizeSupplied = 0;
         return deverror(S2ERR_BAD_ARGUMENT, S2WERR_BAD_STATDATA);
     }
 
-    CopyMem(&((struct Sana2DeviceQuery *)DeviceQueryBlock)->SizeSupplied, &query->SizeSupplied,
-            sizeof(struct Sana2DeviceQuery) - sizeof(ULONG));
+    ULONG size = (query->SizeAvailable < sizeof(struct Sana2DeviceQuery)) ? basesize : sizeof(struct Sana2DeviceQuery);
+    CopyMem(&((struct Sana2DeviceQuery *)DeviceQueryBlock)->DevQueryFormat, &query->DevQueryFormat,
+            size - 2 * sizeof(ULONG));
+    query->SizeSupplied = size;
 
     /* Return success */
     return RC_OK;
