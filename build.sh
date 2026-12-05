@@ -38,7 +38,7 @@
 #     BACKEND=<pistorm|serial|off>  debug sink (default pistorm; releases ship off)
 #     DEBUG=<level>                 min KPRINTF level (default 1 = verbose; higher = quieter)
 #     CPU=<68020|68040|68060>       target CPU (default 68040)
-#     FPU=<soft|hard>               FPU code generation (default: soft for 68020, hard otherwise)
+#     FPU=<soft|hard>               FPU code generation (default soft; releases ship soft)
 #     LTO=<on|off>                  link-time optimization (default on); off is for bisecting a
 #                                   suspected miscompile, not for releases
 #     NEPTUNE_CONFIGURE_ARGS=...   extra -D flags, appended last so they win
@@ -80,10 +80,11 @@ build_stamp() {
 BUILD_STAMP="$(build_stamp)"
 
 # The released CPU variants, and the default.
-# The FPU pairing is not a free choice: 68020 machines usually have no FPU and the
-# soft-float 020 runtime is the one that matches (libm020 without libm881), while 68040
-# and 68060 pair with the hard-float one. Nothing in the stack computes in floating point
-# anyway - only the optional USBPencam/USBSonixcam gamma table does.
+# Every variant is soft-float. A hard-float program starts with libnix's FPU check, which
+# needs AFF_68881 or AFF_FPU40 in AttnFlags and otherwise exits with Alert($68881) and
+# return code 20 - on a 68LC040/68LC060 every program would (the CLI tools, NeptuneUSB,
+# USBEject). The only code that would use an FPU is the optional USBPencam/USBSonixcam
+# gamma table, built once at startup; soft-float computes it without one.
 RELEASE_CPUS=(68020 68040 68060)
 DEFAULT_CPU=68040
 CPU="${CPU:-$DEFAULT_CPU}"
@@ -123,7 +124,7 @@ cpu_setup() {                              # cpu_setup <cpu> ; sets CPU_TAG, CPU
         *) echo "unsupported CPU: $CPU (want one of: ${RELEASE_CPUS[*]})" >&2; exit 2 ;;
     esac
     CPU_TAG="${CPU#68}"
-    if [[ "$CPU" == 68020 ]]; then CPU_FPU="${FPU:-soft}"; else CPU_FPU="${FPU:-hard}"; fi
+    CPU_FPU="${FPU:-soft}"
     if [[ -n "${BUILD_DIR_EXPLICIT:-}" ]]; then
         BUILD_DIR="$BUILD_DIR_EXPLICIT"
     elif [[ "$CPU" == "$DEFAULT_CPU" ]]; then

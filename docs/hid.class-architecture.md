@@ -112,7 +112,7 @@ arm the IN pipe if running, `Wait`, process each completion, `nFlushEvents` (wak
 is tracking), and re-parse if a reload is flagged. CTRL-C ends it with the `[Extra]` quit actions.
 
 **Priority.** Class tasks start at `pgc_SubTaskPri`; the HID task raises itself to at least
-`INPUT_CLASS_TASK_PRI` (`nApplyInputTaskPriFloor`, `classes/common.h`; rule 1). The dispatcher and
+`INPUT_CLASS_TASK_PRI` (`nApplyInputTaskPriFloor`, `neptune_class/common.h`; rule 1). The dispatcher and
 the GUIs stay at `pgc_SubTaskPri`: the dispatcher runs user Shell commands and must not outrank them.
 
 **Ownership.** The HID task owns pipes, model and accumulators, and the whole action engine runs
@@ -200,7 +200,7 @@ joyport types only set state that the flush or the patch consumes.
 
 `IND_ADDEVENT` is `input.device` V47 (AmigaOS 3.2). It differs from `IND_WRITEEVENT` only in also
 updating `input.device`'s state, which makes a held key auto-repeat. `nAllocHid` asks the opened
-device once, with `nInputHasAddEvent()` (`classes/common.h`; `bootkeyboard` and `bootmouse` use the
+device once, with `nInputHasAddEvent()` (`neptune_class/common.h`; `bootkeyboard` and `bootmouse` use the
 same helper): `lib_Version >= 47` **and** `IND_ADDEVENT` listed in its `NSCMD_DEVICEQUERY` answer.
 The result goes to `nch_OS4Hack`, copied to `nh_OS4Hack` for the dispatcher, and is logged with the
 device's version (rule 2). Without it at most the repeat is lost; the class tracks qualifiers itself.
@@ -262,8 +262,9 @@ reload does not repeat the init actions or the protocol setup.
 - **Suspend** (`UCM_AttemptSuspendDevice`, caller's task) clears the running flag and aborts the IN
   pipe without waiting; the HID task reaps it. **Resume** sets the flag and signals; the loop
   re-arms.
-- **Pipe errors:** a STALL clears the endpoint halt before the retry. A long run of the same error
-  makes the HID task give up and exit.
+- **Pipe errors:** the retry comes 50 ms after the error; a STALL's endpoint halt is cleared by
+  neptune.library, before the retry goes out, not by the class. A long run of the same error makes the HID task give
+  up and exit.
 - **Release** stops the editor, the control panel and the HID task, in that order. The HID task runs
   the `[Extra]` quit actions, aborts and waits for the IN pipe, and frees everything. The last
   `libClose` stops the dispatcher; `libExpunge` removes the patches.

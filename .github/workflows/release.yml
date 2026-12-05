@@ -24,9 +24,9 @@ jobs:
           - cpu: "68020"
             fpu: soft
           - cpu: "68040"
-            fpu: hard
+            fpu: soft
           - cpu: "68060"
-            fpu: hard
+            fpu: soft
 
     steps:
       - name: Checkout (with submodules)

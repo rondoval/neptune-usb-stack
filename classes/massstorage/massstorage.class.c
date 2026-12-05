@@ -9,7 +9,9 @@
 
 #include "massstorage.class.h"
 
-#include "mounter/mounter.h"   /* MountDrive() - RDB/MBR/GPT/superfloppy/CD */
+#include "mounter/mount/mounter.h"         /* MountDrive() - RDB/MBR/GPT/superfloppy/CD */
+#include "mounter/geometry/chs_geometry.h" /* ChsFromBlocks(): the shared geometry */
+#include "mounter/scsi/scsi_target.h"      /* the shared SCSI target: Fake Inquiry, Simple SCSI */
 
 #include <stdarg.h>
 
@@ -207,7 +209,9 @@ static ULONG nCDFSCaps(const char *path)
    superfloppy FAT/NTFS/exFAT, CD/DVD media. What gets mounted and with which
    filesystem comes from the unit/device config; the medium is read through
    our own usbscsi.device (single explicit unit, array form so unit 0 is
-   unambiguous). Returns TRUE if it mounted >= 1 partition. */
+   unambiguous). The medium's virtual drives mount from their own units on
+   usbscsivd.device, an RDB disk each. Returns TRUE if it mounted >= 1
+   partition. */
 BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats)
 {
     struct ClsDevCfg *cdc = ncm->ncm_CDC;
@@ -254,6 +258,30 @@ BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats)
 
     n = MountDrive(&ms, &result);
 
+    if(ncm->ncm_VDriveUnits && cuc->cuc_AutoMountRDB)
+    {
+        ULONG vunits[VDRIVE_SLOTS];
+        struct MountResult vresult;
+
+        for(ULONG s = 0; s < ncm->ncm_VDriveUnits; s++)
+        {
+            vunits[s] = VDRIVE_UNIT(unit, s);
+        }
+        ms.deviceName = (const UBYTE *) VDNAME;
+        ms.units      = vunits;
+        ms.unitCount  = ncm->ncm_VDriveUnits;
+        /* independent disks: one's RDBFF_LAST says nothing about the next */
+        ms.flags     |= MSF_NO_LEGACY|MSF_NO_CD|MSF_IGNORE_LAST;
+        LONG vn = MountDrive(&ms, &vresult);
+        KPRINTF(10, ("MountDrive(%s, %ld units) = %ld\n", VDNAME, ncm->ncm_VDriveUnits, vn));
+        (void) vn;
+        result.mounted        += vresult.mounted;
+        result.deferred       += vresult.deferred;
+        result.alreadyMounted += vresult.alreadyMounted;
+        result.renamed        += vresult.renamed;
+        result.recognized     |= vresult.recognized;
+    }
+
     /* Remember whether anything was left for a later pass: before DOS exists the
        mounter cannot LoadSeg() a handler out of L:, so those volumes are counted
        rather than mounted. Nothing deferred means a second MountDrive() has
@@ -267,7 +295,51 @@ BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats)
         *stats = result;
     }
     KPRINTF(10, ("MountDrive(unit %ld) = %ld\n", ncm->ncm_UnitNo, n));
-    return (n > 0);
+    (void) n;
+    return (result.mounted > 0);
+}
+
+/* The medium changed: rescan its virtual drives (MBR 0x76, Emu68's GPT type),
+   or take them offline with the medium gone or ejected. Each becomes a unit of
+   usbscsivd.device, made by the first one found (mounter/vdrive/vdrive.h), and its
+   blocks turn read-only on our own unit. Rescanned whether or not RDBs are
+   automounted: the blocks are protected either way. */
+void nVDriveMediaChanged(struct NepClassMS *ncm)
+{
+    static const char vdIdString[] = NEP_NAME_VER(VDNAME) " (" NEPTUNE_DATE ")";
+    struct NepMSBase *nh = ncm->ncm_ClsBase;
+
+    if(ncm->ncm_UnitReady && (!ncm->ncm_Ejected))
+    {
+        const struct VDriveConfig cfg =
+        {
+            .SysBase    = EXEC_BASE_NAME,
+            .name       = VDNAME,
+            .idString   = vdIdString,
+            .version    = NEPTUNE_VERSION,
+            .revision   = NEPTUNE_REVISION,
+            .parentName = DEVNAME,
+        };
+        ncm->ncm_VDriveUnits = VDriveRefresh(&nh->nh_VDrive, &cfg, ncm->ncm_UnitNo,
+                                             &ncm->ncm_VDriveParent);
+    } else {
+        VDriveParentGone(ncm->ncm_VDriveParent);
+        ncm->ncm_VDriveUnits = 0;
+    }
+}
+
+/* Reply a finished request. usbscsivd.device's own go back to it
+   (mounter/vdrive/vdrive.h), which completes the request behind each on the spot;
+   they come back no other way, so every reply path calls this. Every other
+   request is ReplyMsg()ed. Task context only (the unit task, or a client's
+   BeginIO, AbortIO or CloseDevice), never an interrupt; the request is not
+   touched afterwards. */
+void nReplyIO(struct NepMSBase *nh, struct IOStdReq *ioreq)
+{
+    if(!VDriveComplete(nh->nh_VDrive, (struct IORequest *) ioreq))
+    {
+        ReplyMsg((struct Message *) ioreq);
+    }
 }
 
 static inline BOOL nIsBulkTransport(ULONG proto)
@@ -360,7 +432,7 @@ int libOpen(struct NepMSBase * nh)
 
 int libClose(struct NepMSBase * nh)
 {
-    /* 0, not 1: our own LibClose() in classes/class_main.c decrements
+    /* 0, not 1: our own LibClose() in neptune_class/class_main.c decrements
        lib_OpenCnt before calling this hook, so 0 means "that was the last
        close". */
     if(nh->nh_Library.lib_OpenCnt == 0)
@@ -390,6 +462,19 @@ int libExpunge(struct NepMSBase * nh)
     struct NepClassMS *ncm;
 
     KPRINTF(10, ("libExpunge nh: 0x%08lx\n", nh));
+
+    /* usbscsivd.device holds open every unit that had a virtual drive. When
+       nobody else does, it goes first, unless one of its own units is open. */
+    if(nh->nh_VDrive &&
+       (nh->nh_DevBase->np_Library.lib_OpenCnt == 1 + VDriveHeldOpens(nh->nh_VDrive)))
+    {
+        if(!VDriveDestroy(nh->nh_VDrive))
+        {
+            KPRINTF(5, ("libExpunge: a virtual drive is in use\n"));
+            return(FALSE);
+        }
+        nh->nh_VDrive = NULL;
+    }
 
     if((nh->nh_DevBase->np_Library.lib_OpenCnt == 1))
     {
@@ -760,6 +845,7 @@ struct NepClassMS * usbForceInterfaceBinding(struct NepMSBase *nh, struct PsdInt
                 NewList(&ncm->ncm_Unit.unit_MsgPort.mp_MsgList);
                 NewList(&ncm->ncm_XFerQueue);
                 NewList(&ncm->ncm_DCInts);
+                NewList(&ncm->ncm_KeptNodes);
                 InitSemaphore(&ncm->ncm_XFerLock);
                 /* devOpen can see the unit the moment it is in the list, but
                    nothing owns its message port until nMSTask has come up, and
@@ -1534,33 +1620,6 @@ const STRPTR DeviceTypeStrings[] =
     "Object Based"
 };
 
-const UWORD PrimeTable[] =
-{
-    5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71,
-    73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131, 137, 139, 149,
-    151, 157, 163, 167, 173, 179, 181, 191, 193, 197, 199, 211, 223, 227,
-    229, 233, 239, 241, 251, 257, 263, 269, 271, 277, 281, 283, 293, 307,
-    311, 313, 317, 331, 337, 347, 349, 353, 359, 367, 373, 379, 383, 389,
-    397, 401, 409, 419, 421, 431, 433, 439, 443, 449, 457, 461, 463, 467,
-    479, 487, 491, 499, 503, 509, 521, 523, 541, 547, 557, 563, 569, 571,
-    577, 587, 593, 599, 601, 607, 613, 617, 619, 631, 641, 643, 647, 653,
-    659, 661, 673, 677, 683, 691, 701, 709, 719, 727, 733, 739, 743, 751,
-    757, 761, 769, 773, 787, 797, 809, 811, 821, 823, 827, 829, 839, 853,
-    857, 859, 863, 877, 881, 883, 887, 907, 911, 919, 929, 937, 941, 947,
-    953, 967, 971, 977, 983, 991, 997, 1009, 1013, 1019, 1021, 1031, 1033,
-    1039, 1049, 1051, 1061, 1063, 1069, 1087, 1091, 1093, 1097, 1103, 1109,
-    1117, 1123, 1129, 1151, 1153, 1163, 1171, 1181, 1187, 1193, 1201, 1213,
-    1217, 1223, 1229, 1231, 1237, 1249, 1259, 1277, 1279, 1283, 1289, 1291,
-    1297, 1301, 1303, 1307, 1319, 1321, 1327, 1361, 1367, 1373, 1381, 1399,
-    1409, 1423, 1427, 1429, 1433, 1439, 1447, 1451, 1453, 1459, 1471, 1481,
-    1483, 1487, 1489, 1493, 1499, 1511, 1523, 1531, 1543, 1549, 1553, 1559,
-    1567, 1571, 1579, 1583, 1597, 1601, 1607, 1609, 1613, 1619, 1621, 1627,
-    1637, 1657, 1663, 1667, 1669, 1693, 1697, 1699, 1709, 1721, 1723, 1733,
-    1741, 1747, 1753, 1759, 1777, 1783, 1787, 1789, 1801, 1811, 1823, 1831,
-    1847, 1861, 1867, 1871, 1873, 1877, 1879, 1889, 1901, 1907, 1913, 1931,
-    1933, 1949, 1951, 1973, 1979, 1987, 1993, 1997, 1999, 0
-};
-
 /* /// "nHexString()" */
 void nHexString(UBYTE *src, ULONG len, UBYTE *buf)
 {
@@ -1837,7 +1896,7 @@ void nMSTask()
                 {
                     case TD_GETGEOMETRY:
                         nGetGeometry(ncm, ioreq);
-                        ReplyMsg((struct Message *) ioreq);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
 
                     case TD_EJECT:
@@ -1848,7 +1907,7 @@ void nMSTask()
                            the reordering SCSI SIMPLE tasks permit */
                         nUasDrainTags(ncm);
                         nStartStop(ncm, ioreq);
-                        ReplyMsg((struct Message *) ioreq);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
 
                     case CMD_READ:
@@ -1856,7 +1915,7 @@ void nMSTask()
                     case NSCMD_TD_READ64:
                     case TD_READ64:
                         nRead64(ncm, ioreq);
-                        ReplyMsg((struct Message *) ioreq);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
 
                     case TD_SEEK:
@@ -1864,7 +1923,7 @@ void nMSTask()
                     case NSCMD_TD_SEEK64:
                     case TD_SEEK64:
                         nSeek64(ncm, ioreq);
-                        ReplyMsg((struct Message *) ioreq);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
 
                     case TD_FORMAT:
@@ -1875,12 +1934,12 @@ void nMSTask()
                     case TD_FORMAT64:
                     case TD_WRITE64:
                         nWrite64(ncm, ioreq);
-                        ReplyMsg((struct Message *) ioreq);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
 
                     case HD_SCSICMD:
-                        ioreq->io_Error = nScsiDirect(ncm, ioreq->io_Data);
-                        ReplyMsg((struct Message *) ioreq);
+                        ioreq->io_Error = nScsiClient(ncm, ioreq->io_Data);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
 
                     case CMD_RESET:
@@ -1895,15 +1954,15 @@ void nMSTask()
                         while((ioreq2 = (struct IOStdReq *) RemHead(&ncm->ncm_XFerQueue)))
                         {
                             ioreq2->io_Error = IOERR_ABORTED;
-                            ReplyMsg((struct Message *) ioreq2);
+                            nReplyIO(ncm->ncm_ClsBase, ioreq2);
                         }
                         Permit();
-                        ReplyMsg((struct Message *) ioreq);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
 
                     default:
                         ioreq->io_Error = IOERR_NOCMD;
-                        ReplyMsg((struct Message *) ioreq);
+                        nReplyIO(ncm->ncm_ClsBase, ioreq);
                         break;
                 }
             }
@@ -1916,6 +1975,9 @@ void nMSTask()
         /* Device ejected */
         ncm->ncm_UnitReady = FALSE;
         ncm->ncm_ChangeCount++;
+        /* its virtual drives go with it */
+        VDriveParentGone(ncm->ncm_VDriveParent);
+        ncm->ncm_VDriveUnits = 0;
         /* the filesystems add and take away their requests under Forbid()
            (devBeginIO), each from its own task */
         Forbid();
@@ -2206,13 +2268,13 @@ void nFreeMS(struct NepClassMS *ncm)
     while((ioreq = (struct IOStdReq *) GetMsg(&ncm->ncm_Unit.unit_MsgPort)))
     {
         ioreq->io_Error = IOERR_ABORTED;
-        ReplyMsg((struct Message *) ioreq);
+        nReplyIO(ncm->ncm_ClsBase, ioreq);
     }
     // and everything the dispatcher queued but never started
     while((ioreq = (struct IOStdReq *) RemHead(&ncm->ncm_XFerQueue)))
     {
         ioreq->io_Error = IOERR_ABORTED;
-        ReplyMsg((struct Message *) ioreq);
+        nReplyIO(ncm->ncm_ClsBase, ioreq);
     }
     Permit();
 
@@ -2399,513 +2461,369 @@ LONG nGetBlockSize(struct NepClassMS *ncm)
             ncm->ncm_BlockShift++;
         }
         ncm->ncm_Geometry.dg_TotalSectors = AROS_BE2LONG(capacity[0])+1;
+        if(!ncm->ncm_Geometry.dg_TotalSectors)
+        {
+            /* the last block 0xFFFFFFFF: READ CAPACITY(10) saying "more" */
+            ncm->ncm_Geometry.dg_TotalSectors--;
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "Capacity exceeds the maximum supported for 32 bit sector counts (usually >2TB)!");
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "I/O operations will still work, but geometry and partitioning will be unreliable!");
+        }
     }
     return(ioerr);
 }
 /* \\\ */
 
 /* /// "nFakeGeometry()" */
-/* Invent a cylinder/head/sector geometry for a device that has none worth
-   using. The product has to be exactly dg_TotalSectors: partitioning works in
-   whole cylinders, so a smaller product loses the tail of the disk and a
-   larger one claims blocks that are not there. Hence the prime factorisation -
-   the factors are dealt out to sectors per track and heads until those look
-   conventional, and whatever is left becomes the cylinder count.
-
-   A count that will not factor is taken as the off-by-one READ CAPACITY bug
-   (total blocks reported instead of the last block): real media never has a
-   prime number of blocks. Fix Capacity is flipped and the count retried. */
+/**
+ * nFakeGeometry() - Give a medium the geometry its device does not.
+ * @ncm:  the unit; ncm_BlockSize is the medium's block size
+ * @tddg: dg_TotalSectors is the medium's size; dg_SectorSize, the geometry
+ *        fields, dg_DeviceType, dg_Flags, dg_BufMemType and dg_Reserved are
+ *        written
+ *
+ * The mounter's rule (ChsFromBlocks()), the one nvme.device and the virtual
+ * drives report too: exact wherever the size has a fitting divisor, every
+ * cylinder 4 KiB-aligned, a standard floppy size as that floppy. It depends
+ * on the size alone, so a medium gets the same geometry in any reader.
+ * Nothing is written for an empty medium.
+ */
 void nFakeGeometry(struct NepClassMS *ncm, struct DriveGeometry *tddg)
 {
-    UWORD cnt;
-    ULONG primes[32];
-    UWORD count[32];
-    UWORD curpos;
-    UWORD curprime;
-    ULONG curprimesq;
-    ULONG remblks = tddg->dg_TotalSectors;
-    const UWORD *primetblptr = PrimeTable;
-    UWORD totfactors;
-    UWORD factor;
-    ULONG remfact;
-    UWORD tries;
-    BOOL taken;
-
-    if(!ncm->ncm_Geometry.dg_TotalSectors)
+    if(!tddg->dg_TotalSectors)
     {
         return;
     }
-    KPRINTF(10, ("Faking geometry for %ld sectors\n", tddg->dg_TotalSectors));
-    //psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Prime factorisation for %ld", remblks);
+    struct ChsGeometry chs;
+    ChsFromBlocks(tddg->dg_TotalSectors, ncm->ncm_BlockSize, &chs);
+    ChsToDriveGeometry(&chs, tddg->dg_TotalSectors, ncm->ncm_BlockSize, tddg);
     tddg->dg_DeviceType = ncm->ncm_DeviceType;
     tddg->dg_Flags = ncm->ncm_Removable ? DGF_REMOVABLE : 0;
     tddg->dg_BufMemType = MEMF_PUBLIC;
     tddg->dg_Reserved = 0;
-    do
-    {
-        KPRINTF(10, ("Loop\n"));
-        // first prime is counted manually
-        *primes = 2;
-        *count = 0;
-        curpos = 0;
-        while(!(remblks & 1))
-        {
-            (*count)++;
-            remblks >>= 1;
-        }
-        if(*count)
-        {
-            curpos++;
-        }
-
-        primes[curpos] = 3;
-        count[curpos] = 0;
-        primetblptr = PrimeTable;
-        curprime = 3;
-        curprimesq = 9;
-        // abort if no primes can be found anymore
-        do
-        {
-            KPRINTF(10, ("remblks = %ld, curprime=%ld\n", remblks, curprime));
-            if(remblks % curprime)
-            {
-                /* NOTE: this test is inverted. "No divisor up to the square
-                   root, so the rest is prime" is remblks < curprimesq; as
-                   written the search gives up the first time a prime does not
-                   divide a still-large remainder. In effect only 2s and 3s
-                   are factored out, the rest is lumped into the cylinders, and
-                   PrimeTable goes unused. It also makes the "prime number"
-                   verdict below fire for any odd count that is not a multiple
-                   of 3, so that heuristic is really "odd means off by one".
-                   Left alone on purpose: correcting it changes the geometry
-                   reported for disks whose count has factors such as 5 or 7,
-                   and with it the cylinder boundaries of anything already
-                   partitioned on the old one. */
-                if(remblks >= curprimesq)
-                {
-                    // it's a prime!
-                    break;
-                }
-                if(count[curpos]) // prime at least once
-                {
-                    // next prime
-                    count[++curpos] = 0;
-                    if(curpos == 31) // end of buffer reached
-                    {
-                        break;
-                    }
-                }
-                // try next "prime"
-                if(*primetblptr)
-                {
-                    // use lookup table for the first primes to 2000
-                    curprime = *primetblptr++;
-                } else {
-                    // do it the hard way :-(
-                    curprime += 2;
-                }
-                primes[curpos] = curprime;
-                curprimesq = curprime * curprime;
-            } else {
-                // factor found
-                count[curpos]++;
-                remblks /= curprime;
-            }
-        } while((remblks > 1) && (remblks >= curprime));
-        if(count[curpos])
-        {
-            curpos++;
-        }
-        if((remblks > 1) && curpos)
-        {
-            count[curpos] = 1;
-            primes[curpos++] = remblks;
-        }
-        KPRINTF(10, ("Priming done, %ld different primes\n", curpos));
-        if(curpos)
-        {
-            break;
-        }
-        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "FakeGeometry: Total number of blocks is a prime number!");
-        if(ncm->ncm_CDC->cdc_PatchFlags & PFF_FIX_CAPACITY)
-        {
-            if(!nApplyFallback(ncm, PFF_FIX_CAPACITY, "Fix Capacity", FALSE, RETURN_ERROR))
-            {
-                return;
-            }
-            remblks = ++tddg->dg_TotalSectors;
-        } else {
-            /* assume the off-by-one either way; No Fallback only stops it
-               from being remembered */
-            nApplyFallback(ncm, PFF_FIX_CAPACITY, "Fix Capacity", TRUE, RETURN_WARN);
-            remblks = --tddg->dg_TotalSectors;
-        }
-    } while(TRUE);
-
-    totfactors = 0;
-    for(cnt = 0; cnt < curpos; cnt++)
-    {
-        totfactors += count[cnt];
-    }
-
-    // Rules:
-    // - We want at least blocks per track * heads >= 64
-    // - We want heads * heads < blocks per track
-    // - We want blocks per track < cylinders
-    // - We want heads < 8
-    // - We want blocks per track < 256
-    // - The rest goes into cylinders
-    tddg->dg_TrackSectors = 1;
-    tddg->dg_Heads = 1;
-    remfact = tddg->dg_TotalSectors;
-    tries = 0;
-    while(totfactors)
-    {
-        KPRINTF(10, ("Totfactors %ld\n", totfactors));
-        cnt = 0;
-        while(!count[cnt])
-        {
-            cnt++;
-            if(cnt >= curpos)
-            {
-                cnt = 0;
-            }
-        }
-        taken = TRUE;
-        factor = primes[cnt];
-        if((tddg->dg_TrackSectors * factor < 256) &&
-           (tddg->dg_TrackSectors * factor < remfact))
-        {
-            tddg->dg_TrackSectors *= factor;
-            remfact /= factor;
-        }
-        else if((tddg->dg_Heads * factor <= 16) &&
-                (tddg->dg_Heads * tddg->dg_Heads * factor * factor < tddg->dg_TrackSectors))
-        {
-            tddg->dg_Heads *= factor;
-            remfact /= factor;
-        }
-        else if((tddg->dg_Heads * tddg->dg_TrackSectors >= 64) ||
-                (tries > curpos))
-        {
-            // do nothing
-        } else {
-            taken = FALSE;
-        }
-        if(taken)
-        {
-            totfactors--;
-            count[cnt]--;
-            tries = 0;
-        } else {
-            tries++;
-        }
-        KPRINTF(10, ("Factor=%ld: Cylinders = %ld, Heads=%ld, TrackSectors=%ld, Blocks=%ld\n",
-                     factor, remfact, tddg->dg_Heads, tddg->dg_TrackSectors,
-                     tddg->dg_TotalSectors));
-
-    }
-    KPRINTF(10, ("Final: Cylinders = %ld, Heads=%ld, TrackSectors=%ld, Blocks=%ld\n",
-                 remfact, tddg->dg_Heads, tddg->dg_TrackSectors,
-                 tddg->dg_TotalSectors));
-
-    tddg->dg_Cylinders = remfact;
-    tddg->dg_CylSectors = tddg->dg_TrackSectors * tddg->dg_Heads;
 }
 /* \\\ */
 
-struct	CapacityData
+/* /// "nReadBlockOk()" */
+/**
+ * nReadBlockOk() - Tell whether one block of the medium reads.
+ * @ncm:    the unit; ncm_BlockSize is the medium's block size
+ * @block:  the block's address
+ * @buffer: room for one block
+ *
+ * READ(10) of the one block, with the transport's retries.
+ *
+ * Return: TRUE when it read
+ */
+static BOOL nReadBlockOk(struct NepClassMS *ncm, ULONG block, UBYTE *buffer)
 {
-	ULONG	SectorCount;
-	ULONG	SectorSize;
-};
-
-#define SERVICEACTION_CAPACITY16 0x10
-
-/* /// "nGetGeometry()" */
-LONG nGetGeometry(struct NepClassMS *ncm, struct IOStdReq *ioreq)
-{
-    struct DriveGeometry *tddg;
-    ULONG length;
-    UBYTE cmd10[10];
+    struct SCSICdb10 cdb;
+    memset(&cdb, 0, sizeof(cdb));
+    cdb.opcode = SCSI_READ_10;
+    cdb.lba = block;
+    cdb.length = 1;
+    UBYTE sensedata[sizeof(struct SCSISense)];
     struct SCSICmd scsicmd;
-    struct CapacityData capacitydata;
-    UBYTE sensedata[18];
-    LONG ioerr;
-    ULONG tmpval;
-    UBYTE *mpdata;
-    BOOL gotblks = FALSE;
-    BOOL gotcyl = FALSE;
-    BOOL gotheads = FALSE;
-    BOOL gotsect = FALSE;
-    BOOL gotcylsect = FALSE;
-    KPRINTF(10, ("\n"));
-
-    ioreq->io_Error = 0;
-    ioreq->io_Actual = 0;
-    tddg = (struct DriveGeometry *) ioreq->io_Data;
-    if(!tddg)
-    {
-        ioreq->io_Error = TDERR_NotSpecified;
-        return(ioreq->io_Error);
-    }
-    length = min(ioreq->io_Length,sizeof(struct DriveGeometry));
-    if((ncm->ncm_GeoChangeCount == ncm->ncm_ChangeCount) && ncm->ncm_Geometry.dg_TotalSectors)
-    {
-        // cached
-        memcpy(tddg,&ncm->ncm_Geometry, (size_t) length);
-        ioreq->io_Actual = length;
-        return(0);
-    }
-
-    ncm->ncm_Geometry.dg_DeviceType = ncm->ncm_DeviceType;
-    ncm->ncm_Geometry.dg_Flags = ncm->ncm_Removable ? DGF_REMOVABLE : 0;
-
-    /*
-     * Capacity10, 32bit Sectorcount
-     */
-    scsicmd.scsi_Data = (UWORD *) &capacitydata;
-    scsicmd.scsi_Length = sizeof(capacitydata);
-    scsicmd.scsi_Command = cmd10;
-    scsicmd.scsi_CmdLength = 10;
+    memset(&scsicmd, 0, sizeof(scsicmd));
+    scsicmd.scsi_Data = (UWORD *) buffer;
+    scsicmd.scsi_Length = ncm->ncm_BlockSize;
+    scsicmd.scsi_Command = (UBYTE *) &cdb;
+    scsicmd.scsi_CmdLength = sizeof(cdb);
     scsicmd.scsi_Flags = SCSIF_READ|SCSIF_AUTOSENSE|0x80; /* autoretry, as in nGetBlockSize() */
     scsicmd.scsi_SenseData = sensedata;
-    scsicmd.scsi_SenseLength = 18;
-    cmd10[0] = SCSI_DA_READ_CAPACITY;
-    cmd10[1] = 0;
-    cmd10[2] = 0;
-    cmd10[3] = 0;
-    cmd10[4] = 0;
-    cmd10[5] = 0;
-    cmd10[6] = 0;
-    cmd10[7] = 0;
-    cmd10[8] = 0;
-    cmd10[9] = 0;
+    scsicmd.scsi_SenseLength = sizeof(sensedata);
+    return nScsiDirect(ncm, &scsicmd) == 0;
+}
+/* \\\ */
 
-    if((ioerr = nScsiDirect(ncm, &scsicmd)))
+/* /// "nCheckLastBlock()" */
+/**
+ * nLastBlockCheckable() - Tell whether a medium's block count is to be checked.
+ * @ncm: the unit, after READ CAPACITY
+ *
+ * Return: TRUE for a direct-access unit with two blocks or more of a known
+ * size, while Fix Capacity is off
+ */
+static BOOL nLastBlockCheckable(struct NepClassMS *ncm)
+{
+    return !(ncm->ncm_CDC->cdc_PatchFlags & PFF_FIX_CAPACITY) && (ncm->ncm_DeviceType == PDT_DIRECT_ACCESS) &&
+           (ncm->ncm_Geometry.dg_TotalSectors >= 2) && ncm->ncm_BlockSize;
+}
+
+
+/**
+ * nCheckLastBlock() - Find out whether READ CAPACITY counted one block too many.
+ * @ncm: the unit; ncm_Geometry.dg_TotalSectors is READ CAPACITY's count, one
+ *       less afterwards when it was one too many
+ *
+ * Some devices answer READ CAPACITY with the block count where the last
+ * block's address belongs. The last block is read: when that fails and the
+ * one before it reads, the count is one too many, and Fix Capacity goes on,
+ * remembered with the device's settings (nApplyFallback()). A medium where
+ * both fail says nothing about the count. Direct-access units only: a CD's
+ * last blocks may be run-out blocks that never read. Not done while Fix
+ * Capacity is on; nUpdateGeometry() runs it once per medium.
+ */
+static void nCheckLastBlock(struct NepClassMS *ncm)
+{
+    if(!nLastBlockCheckable(ncm))
     {
-        KPRINTF(10, ("ioerr %ld\n",ioerr));
-        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                       "SCSI_READ_CAPACITY failed: %ld",
-                       ioerr);
-        /*
-         * memset(tddg,0,Length);
-         * The error should be enough
-         */
-        return(ioreq->io_Error = ioerr);
-    } else {
-        /*
-         * 32Bit Totalsectors
-         * R.S.
-         */
-        ncm->ncm_BlockSize = ncm->ncm_Geometry.dg_SectorSize = AROS_BE2LONG(capacitydata.SectorSize);
-        ncm->ncm_Geometry.dg_TotalSectors = AROS_BE2LONG(capacitydata.SectorCount) + 1;
-        if(capacitydata.SectorCount == 0xffffffff)
+        return;
+    }
+    const ULONG total = ncm->ncm_Geometry.dg_TotalSectors;
+    UBYTE *buffer = psdAllocVec(ncm->ncm_BlockSize);
+    if(!buffer)
+    {
+        return;
+    }
+    const BOOL lastReads = nReadBlockOk(ncm, total - 1, buffer);
+    const BOOL beforeReads = lastReads || nReadBlockOk(ncm, total - 2, buffer);
+    psdFreeVec(buffer);
+    if(lastReads || (!beforeReads))
+    {
+        return;
+    }
+    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                   "Block %ld does not read and block %ld does: READ CAPACITY counts one block too many.",
+                   total - 1, total - 2);
+    if(nApplyFallback(ncm, PFF_FIX_CAPACITY, "Fix Capacity", TRUE, RETURN_WARN))
+    {
+        ncm->ncm_Geometry.dg_TotalSectors--;
+    }
+}
+/* \\\ */
+
+/* /// "nDeviceGeometry()" */
+/**
+ * nModePagesUsable() - Tell whether the device's geometry pages are worth asking for.
+ * @ncm: the unit
+ *
+ * Not under Simple SCSI, which a failed MODE SENSE may switch on between two
+ * pages, nor for a CD or WORM drive, whose pages carry no geometry.
+ *
+ * Return: TRUE when they are
+ */
+static BOOL nModePagesUsable(struct NepClassMS *ncm)
+{
+    return !((ncm->ncm_CDC->cdc_PatchFlags & PFF_SIMPLE_SCSI) ||
+             (ncm->ncm_DeviceType == PDT_WORM) ||
+             (ncm->ncm_DeviceType == PDT_CDROM));
+}
+
+/**
+ * nGeometryUsable() - Complete a device's geometry and tell whether it can be taken.
+ * @total:     the medium's size in blocks
+ * @cylinders: the device's cylinders, 0 when it gave none
+ * @heads:     its heads, likewise
+ * @sectors:   its sectors per track, likewise
+ *
+ * One missing field is derived from the other two.
+ *
+ * Return: TRUE when all three are set, or two and the third derived, multiply
+ * to exactly @total, which is nonzero, and fit where the shared rule's do
+ * (heads and sectors in a byte, cylinders in 24 bits: the mode pages)
+ */
+static BOOL nGeometryUsable(ULONG total, ULONG *cylinders, ULONG *heads, ULONG *sectors)
+{
+    ULONG *fields[] = { cylinders, heads, sectors };
+    ULONG *missing = NULL;
+    uint64_t known = 1;
+    for(ULONG i = 0; i < sizeof(fields) / sizeof(fields[0]); i++)
+    {
+        if(*fields[i])
         {
-            ncm->ncm_Geometry.dg_TotalSectors--; // set to maximum
-            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                           "Capacity exceeds the maximum supported for 32 bit sector counts (usually >2TB)!");
-            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                           "I/O operations will still work, but geometry and partitioning will be unreliable!");
+            known *= *fields[i];
         }
-        KPRINTF(10, ("blocksize %ld totalsectors %ld\n", ncm->ncm_BlockSize, ncm->ncm_Geometry.dg_TotalSectors));
-        gotblks = TRUE;
+        else if(missing)
+        {
+            return FALSE;
+        }
+        else
+        {
+            missing = fields[i];
+        }
+    }
+    if(missing)
+    {
+        *missing = (ULONG) (total / known);
+        known *= *missing;
+    }
+    return (known == total) && (*heads <= CHS_MAX_HEADS) && (*sectors <= CHS_MAX_SECTORS) &&
+           (*cylinders <= CHS_MAX_CYLINDERS);
+}
+
+/**
+ * nDeviceGeometry() - Take the device's own geometry when it covers the medium.
+ * @ncm: the unit; ncm_Geometry.dg_TotalSectors is the medium's size, and the
+ *       geometry fields are written on TRUE
+ *
+ * Mode pages 3 (sectors per track), 4 (cylinders and heads) and 5 (all three,
+ * a flexible disk's), completed by nGeometryUsable(). The geometry is taken
+ * only when it is exactly the medium and fits the mode pages: any other would
+ * lose blocks or claim some that are not there, and the shared rule does
+ * better (nFakeGeometry()).
+ *
+ * Return: TRUE when the device's geometry is taken
+ */
+static BOOL nDeviceGeometry(struct NepClassMS *ncm)
+{
+    ULONG cylinders = 0;
+    ULONG heads = 0;
+    ULONG sectors = 0;
+    UBYTE *mpdata;
+    if(nModePagesUsable(ncm) && (mpdata = nGetModePage(ncm, SCSI_PAGE_FORMAT)))
+    {
+        sectors = ((const struct SCSIFormatPage *) mpdata)->sectorsPerTrack;
+    }
+    if(nModePagesUsable(ncm) && (mpdata = nGetModePage(ncm, SCSI_PAGE_GEOMETRY)))
+    {
+        const struct SCSIGeometryPage *rigid = (const struct SCSIGeometryPage *) mpdata;
+        cylinders = ((ULONG) rigid->cylindersHigh << 16) | rigid->cylinders;
+        heads = rigid->heads;
+    }
+    if(nModePagesUsable(ncm) && (mpdata = nGetModePage(ncm, SCSI_PAGE_FLEXIBLE)) &&
+       ((const struct SCSIFlexiblePage *) mpdata)->cylinders)
+    {
+        const struct SCSIFlexiblePage *flexible = (const struct SCSIFlexiblePage *) mpdata;
+        cylinders = flexible->cylinders;
+        heads = flexible->heads;
+        sectors = flexible->sectorsPerTrack;
+        if(flexible->bytesPerSector != ncm->ncm_BlockSize)
+        {
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "Inconsistent block size information %ld != %ld!",
+                           ncm->ncm_BlockSize, (ULONG) flexible->bytesPerSector);
+        }
+    }
+    struct DriveGeometry *geometry = &ncm->ncm_Geometry;
+    if(!nGeometryUsable(geometry->dg_TotalSectors, &cylinders, &heads, &sectors))
+    {
         if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
         {
             psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                           "Capacity: %ld blocks of %ld bytes", ncm->ncm_Geometry.dg_TotalSectors, ncm->ncm_Geometry.dg_SectorSize);
+                           "Device geometry %ld x %ld x %ld is not the %ld blocks: using the shared one.",
+                           cylinders, heads, sectors, geometry->dg_TotalSectors);
         }
-        ncm->ncm_BlockShift = 0;
-        while((1<<ncm->ncm_BlockShift) < ncm->ncm_BlockSize)
-        {
-            ncm->ncm_BlockShift++;
-        }
+        return FALSE;
     }
-    KPRINTF(10, ("PatchFlags 0x%lx DeviceType %ld\n",ncm->ncm_CDC->cdc_PatchFlags,ncm->ncm_DeviceType));
+    geometry->dg_Cylinders = cylinders;
+    geometry->dg_Heads = heads;
+    geometry->dg_TrackSectors = sectors;
+    geometry->dg_CylSectors = heads * sectors;
+    return TRUE;
+}
+/* \\\ */
 
-    if(!((ncm->ncm_CDC->cdc_PatchFlags & PFF_SIMPLE_SCSI) ||
-         (ncm->ncm_DeviceType == PDT_WORM) ||
-         (ncm->ncm_DeviceType == PDT_CDROM)))
-    {
-        KPRINTF(10, ("reading mode page 3 (not SIMPLE_SCSI, not WORM/CDROM)\n"));
-        // cd roms don't have valid or sensible capacity mode pages
-        if((mpdata = nGetModePage(ncm, 0x03)))
-        {
-            if((tmpval = (mpdata[10]<<8)+mpdata[11]))
-            {
-                ncm->ncm_Geometry.dg_TrackSectors = tmpval;
-                gotsect = TRUE;
-                if(!ncm->ncm_Geometry.dg_Cylinders)
-                {
-                    ncm->ncm_Geometry.dg_Cylinders = ncm->ncm_Geometry.dg_TotalSectors;
-                }
-            }
-            if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
-            {
-                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                               "Capacity: TrackSectors=%ld",
-                               ncm->ncm_Geometry.dg_TrackSectors);
-            }
-        }
-    }
-    /*
-     * Cylinder and co are only defined for old 32Bit Totalsectors.
-     * >2TB they have no meaning anyway, so they are calculated based
-     * on 32Bit INT_MAX.
-     */
-    // recheck, could have simple scsi enabled in the meanwhile
-    if(!((ncm->ncm_CDC->cdc_PatchFlags & PFF_SIMPLE_SCSI) ||
-         (ncm->ncm_DeviceType == PDT_WORM) ||
-         (ncm->ncm_DeviceType == PDT_CDROM)))
-    {
-        KPRINTF(10, ("recheck1 SIMPLE_SCSI or PDT_WORM/CDROM\n"));
-        if((mpdata = nGetModePage(ncm, 0x04)))
-        {
-            if((tmpval = (mpdata[2]<<16)+(mpdata[3]<<8)+mpdata[4]))
-            {
-                ncm->ncm_Geometry.dg_Cylinders = tmpval;
-                ncm->ncm_Geometry.dg_Heads = mpdata[5];
-                gotcyl = gotheads = TRUE;
-            }
-            if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
-            {
-                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                               "Capacity: Cylinders=%ld, Heads=%ld",
-                               ncm->ncm_Geometry.dg_Cylinders, ncm->ncm_Geometry.dg_Heads);
-            }
-        }
-    }
-    // recheck, could have simple scsi enabled in the meanwhile
-    if(!((ncm->ncm_CDC->cdc_PatchFlags & PFF_SIMPLE_SCSI) ||
-         (ncm->ncm_DeviceType == PDT_WORM) ||
-         (ncm->ncm_DeviceType == PDT_CDROM)))
-    {
-        KPRINTF(10, ("recheck2 SIMPLE_SCSI or PDT_WORM/CDROM\n"));
-        if((mpdata = nGetModePage(ncm, 0x05)))
-        {
-            if((tmpval = (mpdata[8]<<8)+mpdata[9]))
-            {
-                ncm->ncm_Geometry.dg_Cylinders = tmpval;
-                ncm->ncm_Geometry.dg_Heads = mpdata[4];
-                ncm->ncm_Geometry.dg_TrackSectors = mpdata[5];
-
-                gotcyl = gotheads = gotsect = TRUE;
-
-                if(!gotblks)
-                {
-                    ncm->ncm_BlockSize = ncm->ncm_Geometry.dg_SectorSize = (mpdata[6]<<8)+mpdata[7];
-                    ncm->ncm_BlockShift = 0;
-                    while((1<<ncm->ncm_BlockShift) < ncm->ncm_BlockSize)
-                    {
-                        ncm->ncm_BlockShift++;
-                    }
-                    if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
-                    {
-                        psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                       "Capacity: %ld blocks of %ld bytes", ncm->ncm_Geometry.dg_TotalSectors, ncm->ncm_BlockSize);
-                    }
-                }
-                else if(ncm->ncm_BlockSize != (mpdata[6]<<8)+mpdata[7])
-                {
-                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                   "Inconsistent block size information %ld != %ld!",
-                                   ncm->ncm_BlockSize, (mpdata[6]<<8)+mpdata[7]);
-                }
-                if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
-                {
-                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                   "Capacity: Cylinders=%ld, Heads=%ld, TrackSectors=%ld",
-                                   ncm->ncm_Geometry.dg_Cylinders, ncm->ncm_Geometry.dg_Heads, ncm->ncm_Geometry.dg_TrackSectors);
-                }
-            }
-        }
-    }
-    // missing total blocks?
-    if((!gotblks) && gotcyl && gotheads && gotsect)
-    {
-        ncm->ncm_Geometry.dg_TotalSectors = ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_Heads * ncm->ncm_Geometry.dg_TrackSectors;
-        gotblks = TRUE;
-    }
-    // missing cylinders?
-    if(gotblks && (!gotcyl) && gotheads && gotsect)
-    {
-        ncm->ncm_Geometry.dg_Cylinders = ncm->ncm_Geometry.dg_TotalSectors / (ncm->ncm_Geometry.dg_Heads * ncm->ncm_Geometry.dg_TrackSectors);
-        gotcyl = TRUE;
-    }
-    // missing heads?
-    if(gotblks && gotcyl && (!gotheads) && gotsect)
-    {
-        ncm->ncm_Geometry.dg_Heads = ncm->ncm_Geometry.dg_TotalSectors / (ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_TrackSectors);
-        gotheads = TRUE;
-    }
-    // missing tracks per sector
-    if(gotblks && gotcyl && gotheads && (!gotsect))
-    {
-        ncm->ncm_Geometry.dg_TrackSectors = ncm->ncm_Geometry.dg_TotalSectors / (ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_Heads);
-        gotsect = TRUE;
-    }
-
-    if(gotblks && gotcyl && gotheads && gotsect &&
-       (ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_TrackSectors * ncm->ncm_Geometry.dg_Heads == ncm->ncm_Geometry.dg_TotalSectors - 1) &&
-       (!(ncm->ncm_CDC->cdc_PatchFlags & PFF_FIX_CAPACITY)))
-    {
-        if(nApplyFallback(ncm, PFF_FIX_CAPACITY, "Fix Capacity", TRUE, RETURN_WARN))
-        {
-            ncm->ncm_Geometry.dg_TotalSectors--;
-        }
-    }
-    else if(gotblks && gotcyl && gotheads && gotsect &&
-            (ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_TrackSectors * ncm->ncm_Geometry.dg_Heads == ncm->ncm_Geometry.dg_TotalSectors + 1) &&
-            ncm->ncm_CDC->cdc_PatchFlags & PFF_FIX_CAPACITY)
-    {
-        if(nApplyFallback(ncm, PFF_FIX_CAPACITY, "Fix Capacity", FALSE, RETURN_ERROR))
-        {
-            ncm->ncm_Geometry.dg_TotalSectors++;
-        }
-    }
-
-    // some devices report these bogus values regardless of actual device capacity, though the total number of blocks is correct.
-    if(((ncm->ncm_Geometry.dg_Cylinders == 500) && (ncm->ncm_Geometry.dg_TrackSectors == 32) && (ncm->ncm_Geometry.dg_Heads == 8)) ||
-       ((ncm->ncm_Geometry.dg_Cylinders == 16383) && (ncm->ncm_Geometry.dg_TrackSectors == 63) && (ncm->ncm_Geometry.dg_Heads == 16)))
-    {
-        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Firmware returns known bogus geometry, will fall back to faked geometry!");
-        gotheads = gotcyl = gotsect = FALSE;
-        nApplyFallback(ncm, PFF_SIMPLE_SCSI, "Simple SCSI", TRUE, RETURN_WARN);
-    }
-
-    // missing more than one?
-    if(gotblks && (!(gotheads && gotcyl && gotsect)))
-    {
-        nFakeGeometry(ncm, &ncm->ncm_Geometry);
-    }
-    if(!gotcylsect)
-    {
-        ncm->ncm_Geometry.dg_CylSectors = ncm->ncm_Geometry.dg_TrackSectors * ncm->ncm_Geometry.dg_Heads;
-    }
-
-    if(ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_CylSectors != ncm->ncm_Geometry.dg_TotalSectors)
+/* /// "nGeometryReport()" */
+/**
+ * nGeometryReport() - Log the geometry a medium got.
+ * @ncm: the unit, its geometry built
+ *
+ * A warning when blocks are left past the last cylinder; the whole geometry
+ * with Debug.
+ */
+static void nGeometryReport(struct NepClassMS *ncm)
+{
+    const struct DriveGeometry *geometry = &ncm->ncm_Geometry;
+    const ULONG covered = geometry->dg_Cylinders * geometry->dg_CylSectors;
+    if(covered != geometry->dg_TotalSectors)
     {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                       "Estimated Geometry yields %ld less total blocks %ld: Cylinders=%ld, CylSectors=%ld, Heads=%ld, TrackSectors=%ld, Blocks=%ld",
-                       ncm->ncm_Geometry.dg_TotalSectors - ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_CylSectors,
-                       ncm->ncm_Geometry.dg_Cylinders * ncm->ncm_Geometry.dg_CylSectors,
-                       ncm->ncm_Geometry.dg_Cylinders, ncm->ncm_Geometry.dg_CylSectors, ncm->ncm_Geometry.dg_Heads, ncm->ncm_Geometry.dg_TrackSectors,
-                       ncm->ncm_Geometry.dg_TotalSectors);
+                       "Geometry leaves %ld blocks past its last cylinder: Cylinders=%ld, CylSectors=%ld, Heads=%ld, TrackSectors=%ld, Blocks=%ld",
+                       geometry->dg_TotalSectors - covered,
+                       geometry->dg_Cylinders, geometry->dg_CylSectors, geometry->dg_Heads, geometry->dg_TrackSectors,
+                       geometry->dg_TotalSectors);
     }
     else if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
     {
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                        "Capacity: Cylinders=%ld, CylSectors=%ld, Heads=%ld, TrackSectors=%ld, Blocks=%ld, SectorSize=%ld",
-                       ncm->ncm_Geometry.dg_Cylinders, ncm->ncm_Geometry.dg_CylSectors, ncm->ncm_Geometry.dg_Heads, ncm->ncm_Geometry.dg_TrackSectors,
-                       ncm->ncm_Geometry.dg_TotalSectors, ncm->ncm_Geometry.dg_SectorSize);
+                       geometry->dg_Cylinders, geometry->dg_CylSectors, geometry->dg_Heads, geometry->dg_TrackSectors,
+                       geometry->dg_TotalSectors, geometry->dg_SectorSize);
     }
+}
+/* \\\ */
+
+/* /// "nUpdateGeometry()" */
+/**
+ * nUpdateGeometry() - Bring the unit's geometry up to date with its medium.
+ * @ncm: the unit; ncm_Geometry is filled in
+ *
+ * READ CAPACITY (nGetBlockSize()) gives the medium's size and block size,
+ * checked by nCheckLastBlock(); the geometry is the device's own when it is
+ * exactly the medium (nDeviceGeometry()), else the shared rule's
+ * (nFakeGeometry()). Kept until the medium changes (ncm_GeoChangeCount).
+ *
+ * Return: 0, or READ CAPACITY's error
+ */
+static LONG nUpdateGeometry(struct NepClassMS *ncm)
+{
+    if((ncm->ncm_GeoChangeCount == ncm->ncm_ChangeCount) && ncm->ncm_Geometry.dg_TotalSectors)
+    {
+        return 0;
+    }
+    ncm->ncm_Geometry.dg_DeviceType = ncm->ncm_DeviceType;
+    ncm->ncm_Geometry.dg_Flags = ncm->ncm_Removable ? DGF_REMOVABLE : 0;
+    LONG ioerr = nGetBlockSize(ncm);
+    if(ioerr)
+    {
+        KPRINTF(10, ("ioerr %ld\n",ioerr));
+        return ioerr;
+    }
+    KPRINTF(10, ("blocksize %ld totalsectors %ld\n", ncm->ncm_BlockSize, ncm->ncm_Geometry.dg_TotalSectors));
+    if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
+    {
+        psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                       "Capacity: %ld blocks of %ld bytes", ncm->ncm_Geometry.dg_TotalSectors, ncm->ncm_Geometry.dg_SectorSize);
+    }
+
+    nCheckLastBlock(ncm);
+    if(!nDeviceGeometry(ncm))
+    {
+        nFakeGeometry(ncm, &ncm->ncm_Geometry);
+    }
+    nGeometryReport(ncm);
 
     ncm->ncm_Geometry.dg_BufMemType = MEMF_PUBLIC;
     ncm->ncm_Geometry.dg_Reserved = 0;
+    ncm->ncm_GeoChangeCount = ncm->ncm_ChangeCount;
+    return 0;
+}
+/* \\\ */
+
+/* /// "nGetGeometry()" */
+/**
+ * nGetGeometry() - Answer TD_GETGEOMETRY.
+ * @ncm:   the unit
+ * @ioreq: the request: io_Data the caller's DriveGeometry, io_Length its size
+ *
+ * The geometry of nUpdateGeometry(), as much as io_Length takes.
+ *
+ * Return: io_Error: 0, TDERR_NotSpecified without a buffer, or READ
+ * CAPACITY's error
+ */
+LONG nGetGeometry(struct NepClassMS *ncm, struct IOStdReq *ioreq)
+{
+    KPRINTF(10, ("\n"));
+
+    ioreq->io_Error = 0;
+    ioreq->io_Actual = 0;
+    struct DriveGeometry *tddg = (struct DriveGeometry *) ioreq->io_Data;
+    if(!tddg)
+    {
+        ioreq->io_Error = TDERR_NotSpecified;
+        return ioreq->io_Error;
+    }
+    LONG ioerr = nUpdateGeometry(ncm);
+    if(ioerr)
+    {
+        return ioreq->io_Error = ioerr;
+    }
+    ULONG length = min(ioreq->io_Length,sizeof(struct DriveGeometry));
     memcpy(tddg, &ncm->ncm_Geometry, (size_t) length);
     ioreq->io_Actual = length;
-    ncm->ncm_GeoChangeCount = ncm->ncm_ChangeCount;
-    return(ioreq->io_Error);
+    return 0;
 }
 /* \\\ */
 
@@ -3534,11 +3452,159 @@ LONG nWrite64(struct NepClassMS *ncm, struct IOStdReq *ioreq)
 }
 /* \\\ */
 
+/* /// "nScsiEmulate()" */
+/**
+ * nScsiEmulate() - Answer an HD_SCSICMD from the shared SCSI target, not the device.
+ * @ncm:     the unit
+ * @scsicmd: the command: an INQUIRY under Fake Inquiry, a MODE SENSE under
+ *           Simple SCSI
+ *
+ * The target is the unit as the class knows it (mounter/scsi/scsi_target.h):
+ * the medium's size, block size and geometry, as TD_GETGEOMETRY gives them
+ * (nUpdateGeometry(), run first for anything but INQUIRY); present when the
+ * unit is ready; removable and write protection as found; the USB device's
+ * manufacturer and product strings for INQUIRY. Its sense data is not kept:
+ * REQUEST SENSE still goes to the device, and a failure carries its sense as
+ * autosense data.
+ *
+ * Return: the command's io_Error: 0, or HFERR_BadStatus with CHECK CONDITION
+ */
+static LONG nScsiEmulate(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
+{
+    if(scsicmd->scsi_Command[0] != SCSI_INQUIRY)
+    {
+        nUpdateGeometry(ncm);   /* a failure leaves no medium: NOT READY */
+    }
+    STRPTR prodname = NULL;
+    STRPTR vendname = NULL;
+    psdGetAttrs(PGA_DEVICE, ncm->ncm_Device,
+                DA_ProductName, &prodname,
+                DA_Manufacturer, &vendname,
+                TAG_END);
+    struct ScsiIdentity identity;
+    ScsiIdentitySet(&identity, (const char *) vendname, (const char *) prodname, NULL, NULL);
+    struct ScsiTarget target;
+    memset(&target, 0, sizeof(target));
+    const struct ChsGeometry chs = {
+        .cylinders = ncm->ncm_Geometry.dg_Cylinders,
+        .heads = (UBYTE) ncm->ncm_Geometry.dg_Heads,
+        .sectors = (UBYTE) ncm->ncm_Geometry.dg_TrackSectors,
+    };
+    target.blocks = ncm->ncm_Geometry.dg_TotalSectors;
+    target.identity = &identity;
+    target.geometry = chs.sectors ? &chs : NULL;
+    target.blockShift = (UBYTE) ncm->ncm_BlockShift;
+    target.flags = (UBYTE) ((ncm->ncm_UnitReady ? TARGET_ONLINE : 0) |
+                            (ncm->ncm_Removable ? TARGET_REMOVABLE : 0) |
+                            (ncm->ncm_WriteProtect ? TARGET_WRITE_PROTECTED : 0));
+    struct IOStdReq io;
+    memset(&io, 0, sizeof(io));
+    io.io_Command = HD_SCSICMD;
+    io.io_Data = scsicmd;
+    io.io_Length = sizeof(*scsicmd);
+    enum ScsiSense sense = SENSE_NONE;
+    struct ScsiTransfer transfer;
+    ScsiTargetCommand(&target, &sense, &io, &transfer);    /* INQUIRY and MODE SENSE never hand one back */
+    return io.io_Error;
+}
+/* \\\ */
+
+/* /// "nScsiClient()" */
+/**
+ * nPmiAsked() - Tell whether a command is READ CAPACITY (10) or (16) with PMI.
+ * @scsicmd: the command, its CDB at least 6 bytes
+ *
+ * Return: TRUE for one of those, the track size HDToolBox reads
+ */
+static BOOL nPmiAsked(const struct SCSICmd *scsicmd)
+{
+    const UBYTE *cdb = scsicmd->scsi_Command;
+    if(cdb[0] == SCSI_READ_CAPACITY_10)
+    {
+        const struct SCSICdbReadCapacity10 *rc10 = (const struct SCSICdbReadCapacity10 *) cdb;
+        return (scsicmd->scsi_CmdLength >= sizeof(*rc10)) && (rc10->pmi & SCSI_READ_CAPACITY_PMI);
+    }
+    if(cdb[0] == SCSI_SERVICE_ACTION_IN_16)
+    {
+        const struct SCSICdbServiceAction16 *rc16 = (const struct SCSICdbServiceAction16 *) cdb;
+        return (scsicmd->scsi_CmdLength >= sizeof(*rc16)) &&
+               ((rc16->serviceAction & SCSI_SERVICE_ACTION) == SCSI_READ_CAPACITY_16) &&
+               (rc16->flags & SCSI_READ_CAPACITY_PMI);
+    }
+    return FALSE;
+}
+
+/**
+ * nGeometryPageAsked() - Tell whether a command is MODE SENSE for a geometry page.
+ * @scsicmd: the command, its CDB at least 6 bytes
+ *
+ * Return: TRUE for MODE SENSE (6) or (10) of the format device page, the rigid
+ * disk geometry page or every page (3Fh, what HDToolBox asks)
+ */
+static BOOL nGeometryPageAsked(const struct SCSICmd *scsicmd)
+{
+    const UBYTE *cdb = scsicmd->scsi_Command;
+    UBYTE page;
+    if(cdb[0] == SCSI_MODE_SENSE_6)
+    {
+        page = ((const struct SCSICdbModeSense6 *) cdb)->page & SCSI_MODE_PAGE_CODE;
+    }
+    else if((cdb[0] == SCSI_MODE_SENSE_10) && (scsicmd->scsi_CmdLength >= sizeof(struct SCSICdbModeSense10)))
+    {
+        page = ((const struct SCSICdbModeSense10 *) cdb)->page & SCSI_MODE_PAGE_CODE;
+    }
+    else
+    {
+        return FALSE;
+    }
+    return (page == SCSI_PAGE_FORMAT) || (page == SCSI_PAGE_GEOMETRY) || (page == SCSI_PAGE_ALL);
+}
+
+/**
+ * nGeometryQuestion() - Tell whether a client's command asks a disk's geometry.
+ * @ncm:     the unit
+ * @scsicmd: the command
+ *
+ * Return: TRUE on a direct-access unit for READ CAPACITY with PMI
+ * (nPmiAsked()) and MODE SENSE for a geometry page (nGeometryPageAsked())
+ */
+static BOOL nGeometryQuestion(struct NepClassMS *ncm, const struct SCSICmd *scsicmd)
+{
+    if((ncm->ncm_DeviceType != PDT_DIRECT_ACCESS) || (!scsicmd->scsi_Command) ||
+       (scsicmd->scsi_CmdLength < sizeof(struct SCSICdb6)))
+    {
+        return FALSE;
+    }
+    return nPmiAsked(scsicmd) || nGeometryPageAsked(scsicmd);
+}
+
+/**
+ * nScsiClient() - Run a client's HD_SCSICMD.
+ * @ncm:     the unit
+ * @scsicmd: the command
+ *
+ * A disk's geometry questions (nGeometryQuestion()) are the shared target's
+ * (nScsiEmulate()), so a client sees the geometry TD_GETGEOMETRY gives: many
+ * devices have no geometry pages and ignore PMI, and HDToolBox then guesses
+ * one that leaves blocks unused. MODE SENSE for every page then holds only the
+ * format device and rigid disk geometry pages. Everything else goes to the
+ * device (nScsiDirect()). The class's own commands never come this way.
+ *
+ * Return: the command's io_Error
+ */
+LONG nScsiClient(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
+{
+    if(scsicmd && nGeometryQuestion(ncm, scsicmd))
+    {
+        return nScsiEmulate(ncm, scsicmd);
+    }
+    return nScsiDirect(ncm, scsicmd);
+}
+/* \\\ */
+
 /* /// "nScsiDirect()" */
 static LONG nScsiDirectInner(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
 {
-    STRPTR prodname;
-    STRPTR vendname;
     UBYTE cmd12[12];
     struct SCSICmd scsicmd10;
     BOOL usecmd10 = FALSE;
@@ -3591,117 +3657,10 @@ static LONG nScsiDirectInner(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                 break;
 
             case SCSI_MODE_SENSE_6:
-            {
-                UWORD modepage = scsicmd->scsi_Command[2] & 0x3f;
-                UBYTE *data = (UBYTE *) scsicmd->scsi_Data;
-                if((modepage == 0x3f) ||
-                   (modepage == 0x03) ||
-                   (modepage == 0x04) ||
-                   (modepage == 0x05))
-                {
-                    if(!(ncm->ncm_BlockSize && ncm->ncm_Geometry.dg_TotalSectors))
-                    {
-                        nGetBlockSize(ncm);
-                    }
-                    if(ncm->ncm_Geometry.dg_TotalSectors)
-                    {
-                        nFakeGeometry(ncm, &ncm->ncm_Geometry);
-                        ncm->ncm_GeoChangeCount = ncm->ncm_ChangeCount;
-                    }
-                    memset(data, 0, (size_t) scsicmd->scsi_Length);
-                    scsicmd->scsi_Status = SCSI_GOOD;
-                }
-                if(modepage == 0x3f) // all available mode pages
-                {
-                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Simple SCSI: Faking All Mode Pages 0x03-0x05");
-                    data[0] = 3+2+22+2+22+2+30;
-                    data += 4;
-                    scsicmd->scsi_Actual = 4;
-                    if(scsicmd->scsi_Length >= 4+2+22)
-                    {
-                        data[0] = 0x03; // mode page
-                        data[1] = 22; // page length
-                        data[10] = ncm->ncm_Geometry.dg_TrackSectors>>8;
-                        data[11] = ncm->ncm_Geometry.dg_TrackSectors;
-                        data[12] = ncm->ncm_Geometry.dg_SectorSize>>8;
-                        data[13] = ncm->ncm_Geometry.dg_SectorSize;
-                        data += 2+22;
-                        scsicmd->scsi_Actual += 2+22;
-                    }
-                    if(scsicmd->scsi_Length >= 4+2+22+2+22)
-                    {
-                        data[0] = 0x04; // mode page
-                        data[1] = 22; // page length
-                        data[2] = ncm->ncm_Geometry.dg_Cylinders>>16;
-                        data[3] = ncm->ncm_Geometry.dg_Cylinders>>8;
-                        data[4] = ncm->ncm_Geometry.dg_Cylinders;
-                        data[5] = ncm->ncm_Geometry.dg_Heads;
-                        data += 2+22;
-                        scsicmd->scsi_Actual += 2+22;
-                    }
-                    if(scsicmd->scsi_Length >= 4+2+22+2+22+2+30)
-                    {
-                        data[0] = 0x05; // mode page
-                        data[1] = 30; // page length
-                        data[4] = ncm->ncm_Geometry.dg_Heads;
-                        data[5] = ncm->ncm_Geometry.dg_TrackSectors;
-                        data[6] = ncm->ncm_Geometry.dg_SectorSize>>8;
-                        data[7] = ncm->ncm_Geometry.dg_SectorSize;
-                        data[8] = ncm->ncm_Geometry.dg_Cylinders>>8;
-                        data[9] = ncm->ncm_Geometry.dg_Cylinders;
-                        //data += 2+30;
-                        scsicmd->scsi_Actual += 2+30;
-                    }
-                    return(0);
-                }
-                else if((modepage == 0x03) && (scsicmd->scsi_Length >= 6+22)) // Format Device mode page
-                {
-                    // fake geometry request
-                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Simple SCSI: Faking Mode Page 0x03 (Format Device)");
+            case SCSI_MODE_SENSE_10:
+                /* the shared target's pages, from the medium's size */
+                return nScsiEmulate(ncm, scsicmd);
 
-                    data[0] = 5+22; // length
-                    data += 4;
-                    data[0] = 0x03; // mode page
-                    data[1] = 22; // page length
-                    data[10] = ncm->ncm_Geometry.dg_TrackSectors>>8;
-                    data[11] = ncm->ncm_Geometry.dg_TrackSectors;
-                    data[12] = ncm->ncm_Geometry.dg_SectorSize>>8;
-                    data[13] = ncm->ncm_Geometry.dg_SectorSize;
-                    scsicmd->scsi_Actual = 6+22;
-                    return(0);
-                }
-                else if((modepage == 0x04) && (scsicmd->scsi_Length >= 6+22)) //  Rigid Disk Geometry mode page
-                {
-                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Simple SCSI: Faking Mode Page 0x04 (Rigid Disk Geometry)");
-                    data[0] = 5+22; // length
-                    data += 4;
-                    data[0] = 0x04; // mode page
-                    data[1] = 22; // page length
-                    data[2] = ncm->ncm_Geometry.dg_Cylinders>>16;
-                    data[3] = ncm->ncm_Geometry.dg_Cylinders>>8;
-                    data[4] = ncm->ncm_Geometry.dg_Cylinders;
-                    data[5] = ncm->ncm_Geometry.dg_Heads;
-                    scsicmd->scsi_Actual = 6+22;
-                    return(0);
-                }
-                else if((modepage == 0x05) && (scsicmd->scsi_Length >= 6+30)) // Flexible Disk mode page
-                {
-                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Simple SCSI: Faking Mode Page 0x05 (Flexible Disk)");
-                    data[0] = 5+30; // length
-                    data += 4;
-                    data[0] = 0x05; // mode page
-                    data[1] = 30; // page length
-                    data[4] = ncm->ncm_Geometry.dg_Heads;
-                    data[5] = ncm->ncm_Geometry.dg_TrackSectors;
-                    data[6] = ncm->ncm_Geometry.dg_SectorSize>>8;
-                    data[7] = ncm->ncm_Geometry.dg_SectorSize;
-                    data[8] = ncm->ncm_Geometry.dg_Cylinders>>8;
-                    data[9] = ncm->ncm_Geometry.dg_Cylinders;
-                    scsicmd->scsi_Actual = 6+30;
-                    return(0);
-                }
-                // fall through
-            }
 
             case 0x51: // drive ready
             case SCSI_CD_READ_TOC:
@@ -3724,8 +3683,7 @@ static LONG nScsiDirectInner(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
             case SCSI_CD_PREVENT_ALLOW_MEDIUM_REMOVAL:
             case SCSI_CD_READ_HEADER:
             case SCSI_CD_READ_SUB_CHANNEL:
-                if((scsicmd->scsi_Command[0] != SCSI_MODE_SENSE_6) &&
-                   ((ncm->ncm_DeviceType == PDT_WORM) || (ncm->ncm_DeviceType == PDT_CDROM)))
+                if((ncm->ncm_DeviceType == PDT_WORM) || (ncm->ncm_DeviceType == PDT_CDROM))
                 {
                     // allows these CD rom commands even with SimpleSCSI enabled.
                     break;
@@ -3738,20 +3696,8 @@ static LONG nScsiDirectInner(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                 nHexString(scsicmd->scsi_Command, (ULONG) (scsicmd->scsi_CmdLength < 16 ? scsicmd->scsi_CmdLength : 16), cmdstrbuf);
                 psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Simple SCSI: Filtering SCSI command %s", cmdstrbuf);
 
-                scsicmd->scsi_Status = SCSI_CHECK_CONDITION;
-                scsicmd->scsi_SenseActual = 0;
-                if(scsicmd->scsi_Flags & SCSIF_AUTOSENSE)
-                {
-                    if(scsicmd->scsi_SenseLength >= 18)
-                    {
-                        memset(scsicmd->scsi_SenseData, 0x00, 18);
-                        scsicmd->scsi_SenseData[0] = 0x80|0x70;
-                        scsicmd->scsi_SenseData[2] = SK_ILLEGAL_REQUEST;
-                        scsicmd->scsi_SenseData[12] = 0x20; // unsupported command
-                        scsicmd->scsi_SenseActual = 18;
-                    }
-                }
-                return(-1);
+                ScsiCheckCondition(scsicmd, SENSE_BAD_OPCODE);
+                return HFERR_BadStatus;
             }
         }
     }
@@ -3762,36 +3708,14 @@ static LONG nScsiDirectInner(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
         scsicmd->scsi_Length = 0;
     }
 
-    if(pf & PFF_FAKE_INQUIRY)
+    if((pf & PFF_FAKE_INQUIRY) && (scsicmd->scsi_Command[0] == SCSI_INQUIRY))
     {
-        if(scsicmd->scsi_Command[0] == SCSI_INQUIRY)
+        if(pf & PFF_DEBUG)
         {
-            if(scsicmd->scsi_Length >= 36)
-            {
-                UBYTE *data = (UBYTE *) scsicmd->scsi_Data;
-                if(pf & PFF_DEBUG)
-                {
-                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Faking Inquiry.");
-                }
-                KPRINTF(10, ("Faking INQUIRY!\n"));
-                psdGetAttrs(PGA_DEVICE, ncm->ncm_Device,
-                            DA_ProductName, &prodname,
-                            DA_Manufacturer, &vendname,
-                            TAG_END);
-                memset(data, 0x00, (size_t) scsicmd->scsi_Length);
-                data[1] = 0x80; // removable media
-                data[2] = 0x02; // 0x03 would be ANSI X3.301:1997 (SPC).
-                data[3] = 0x02; // Response data format = 2
-                data[4] = 32; // additional length n-4
-                CopyMem(vendname, &data[8], (ULONG) ((strlen(vendname) < 8) ? strlen(vendname) : 8));
-                CopyMem(prodname, &data[16], (ULONG) ((strlen(prodname) < 16) ? strlen(prodname) : 16));
-                scsicmd->scsi_CmdActual = scsicmd->scsi_CmdLength;
-                scsicmd->scsi_Status = SCSI_GOOD;
-                scsicmd->scsi_SenseActual = 0;
-                return(0);
-            }
-            return(-1);
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Faking Inquiry.");
         }
+        KPRINTF(10, ("Faking INQUIRY!\n"));
+        return nScsiEmulate(ncm, scsicmd);
     }
 
     if(pf & PFF_FIX_INQ36)
@@ -4202,129 +4126,8 @@ BOOL nApplyFallback(struct NepClassMS *ncm, ULONG flag, CONST_STRPTR name,
 
 /* ********************************************************************* */
 
-/* /// "BSTR Macros" */
-/* BSTR = classic AmigaOS BCPL string (length byte + chars). */
-
-#define b2cstr(bstr, cstr) { ULONG i; for (i = 0; i < bstr[0]; i++) cstr[i] = bstr[i + 1]; cstr[i] = 0x00; }
-/* \\\ */
-
 #undef  ps
 #define ps nh->nh_PsdBase
-/* Expands against each function's own nh local (see nRemoveDosNode); the
-   library itself is opened and owned by the removable task (nAllocRT). */
-#undef  ExpansionBase
-#define ExpansionBase nh->nh_ExpansionBase
-
-/* /// "nOpenDOSLib()" */
-/* Bare dos.library open/cache. Callers must ensure their own task may talk
-   DOS (the safe-eject path verifies the calling task is a Process itself). */
-BOOL nOpenDOSLib(struct NepMSBase *nh)
-{
-    if(nh->nh_DOSBase)
-    {
-        return(TRUE);
-    }
-    if((nh->nh_DOSBase = OpenLibrary("dos.library", 39)))
-    {
-        KPRINTF(10, ("Opened dos.library!\n"));
-        return(TRUE);
-    }
-    return(FALSE);
-}
-/* \\\ */
-
-/* /// "nOpenDOS()" */
-/* Removable-task flavour: proxies "is DOS usable" through the removable
-   task's node type, because that is the task doing the DoPkt()s here. */
-BOOL nOpenDOS(struct NepMSBase *nh)
-{
-    if(nh->nh_DOSBase)
-    {
-        return(TRUE);
-    }
-    if(nh->nh_RemovableTask->tc_Node.ln_Type != NT_PROCESS)
-    {
-        return(FALSE);
-    }
-    return(nOpenDOSLib(nh));
-}
-/* \\\ */
-
-#undef DOSBase
-#define	DOSBase	nh->nh_DOSBase
-
-/* /// "nRemoveDosNode()" */
-/* Rip one DeviceNode out of the DOS list (log, RemDosEntry, stale-BootNode
-   unlink). The handler packets are the caller's business: the legacy path
-   fires INHIBIT+DIE blind, the safe-eject path has already negotiated them. */
-void nRemoveDosNode(struct NepClassMS *ncm, struct DeviceNode *node)
-{
-    struct NepMSBase *nh = ncm->ncm_ClsBase;
-
-    /* A BSTR length byte reaches 255; nDosEntryMatches() also matches
-       user-authored DOSDrivers whose names are longer than the mounter's own
-       (<= 30), so size for the worst case (matches device[256] there). */
-    char partname[256];
-    UBYTE *bstr = (UBYTE *) BADDR(node->dn_Name);
-    b2cstr(bstr, partname);
-    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                   "Unmounting partition %s...",
-                   partname);
-    if(LockDosList(LDF_DEVICES | LDF_WRITE))
-    {
-        RemDosEntry((struct DosList *) node);
-        UnLockDosList(LDF_DEVICES | LDF_WRITE);
-    }
-    /* drop a stale BootNode (pre-DOS boot mounts) so the name stays reusable;
-       the node itself is expansion-owned, so just unlink it. ExpansionBase is
-       the removable task's - guard for the (theoretical) window after nFreeRT. */
-    if(nh->nh_ExpansionBase)
-    {
-        Forbid();
-        struct BootNode *bn = (struct BootNode *) ExpansionBase->MountList.lh_Head;
-        while(bn->bn_Node.ln_Succ)
-        {
-            struct BootNode *succ = (struct BootNode *) bn->bn_Node.ln_Succ;
-            if(bn->bn_DeviceNode == node)
-            {
-                Remove(&bn->bn_Node);
-            }
-            bn = succ;
-        }
-        Permit();
-    }
-}
-/* \\\ */
-
-/* /// "nUnmountPartition()" */
-/* Legacy reactive teardown (device already gone): packets fired blind,
-   results deliberately ignored - there is nobody left to veto for. */
-void nUnmountPartition(struct NepClassMS *ncm)
-{
-    struct NepMSBase *nh = ncm->ncm_ClsBase;
-    struct DeviceNode *node;
-    struct DeviceNode *oldnode = NULL;
-
-    if(!nOpenDOS(nh))
-    {
-        return;
-    }
-    while((node = FindMatchingDevice(ncm)))
-    {
-        if(oldnode == node)
-        {
-            break;
-        }
-        if(node->dn_Task)   /* a never-accessed handler has no process yet */
-        {
-            DoPkt(node->dn_Task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0);
-            DoPkt(node->dn_Task, ACTION_DIE, 0, 0, 0, 0, 0);
-        }
-        nRemoveDosNode(ncm, node);
-        oldnode = node;
-    }
-}
-/* \\\ */
 
 /* /// "nIOCmdTunnel()" */
 LONG nIOCmdTunnel(struct NepClassMS *ncm, struct IOStdReq *ioreq)
@@ -4448,398 +4251,6 @@ LONG nGetWriteProtect(struct NepClassMS *ncm)
         }
     }
     return(ncm->ncm_WriteProtect);
-}
-/* \\\ */
-
-/* /// "nDosEntryMatches()" */
-/* TRUE if this DOS device entry's startup points at our usbscsi.device unit
-   (i.e. anything the mounter - or a user-authored DOSDriver - created for
-   this medium). Caller holds a DOS device list lock. */
-BOOL nDosEntryMatches(struct NepClassMS *ncm, struct DosList *list)
-{
-    struct FileSysStartupMsg *fssm = BADDR(list->dol_misc.dol_handler.dol_Startup);
-
-    if(fssm > (struct FileSysStartupMsg *) 0x1000)
-    {
-        struct DosEnvec *de = BADDR(fssm->fssm_Environ);
-        UBYTE *devname = BADDR(fssm->fssm_Device);
-
-        if(TypeOfMem(de) && TypeOfMem(devname) && (de->de_TableSize > 0) && (de->de_TableSize < 32))
-        {
-            char device[256];
-            b2cstr(devname, device);
-            if((ncm->ncm_UnitNo == fssm->fssm_Unit) && (strcmp(DEVNAME, device) == 0))
-            {
-                return(TRUE);
-            }
-        }
-    }
-    return(FALSE);
-}
-/* \\\ */
-
-/* /// "FindMatchingDevice()" */
-struct DeviceNode * FindMatchingDevice(struct NepClassMS *ncm)
-{
-    struct NepMSBase *nh = ncm->ncm_ClsBase;
-    struct DeviceNode *node = NULL;
-    struct DosList *list;
-
-    if(!nOpenDOS(nh))
-    {
-        return(NULL);
-    }
-
-    if((list = LockDosList(LDF_DEVICES | LDF_READ)))
-    {
-        while((list = NextDosEntry(list, LDF_DEVICES | LDF_READ)))
-        {
-            if(nDosEntryMatches(ncm, list))
-            {
-                node = (struct DeviceNode *) list;
-                break;
-            }
-        }
-        UnLockDosList(LDF_DEVICES | LDF_READ);
-    }
-    return(node);
-}
-/* \\\ */
-
-/* /// "nBusyName()" */
-/* Human-readable name of the thing vetoing an eject: the mounted volume if
-   the handler has one ("PenDrive (UMSD0:)"), else the bare DOS device name.
-   Locks only - never sends packets (the handler just vetoed one). */
-void nBusyName(struct NepClassMS *ncm, struct DeviceNode *node, STRPTR buf, ULONG len)
-{
-    struct NepMSBase *nh = ncm->ncm_ClsBase;
-    char devname[256];
-    char volname[256];
-    UBYTE *bstr = (UBYTE *) BADDR(node->dn_Name);
-    b2cstr(bstr, devname);
-    volname[0] = 0;
-    struct DosList *list;
-    if((list = LockDosList(LDF_VOLUMES | LDF_READ)))
-    {
-        while((list = NextDosEntry(list, LDF_VOLUMES | LDF_READ)))
-        {
-            if(list->dol_Task == node->dn_Task)
-            {
-                UBYTE *vstr = (UBYTE *) BADDR(list->dol_Name);
-                b2cstr(vstr, volname);
-                break;
-            }
-        }
-        UnLockDosList(LDF_VOLUMES | LDF_READ);
-    }
-    if(volname[0])
-    {
-        psdSafeRawDoFmt(buf, len, "%s (%s:)", volname, devname);
-    } else {
-        psdSafeRawDoFmt(buf, len, "%s:", devname);
-    }
-}
-/* \\\ */
-
-/* Safe eject (UCM_SafeEject). The unit the caller happened to name is only a
-   handle on its device: everything below works on all of that device's units,
-   because one USB device is what the user unplugs. */
-
-#define NEJECT_MAXNODES 32
-
-struct SafeEjectNode
-{
-    struct DeviceNode *sen_Node;
-    struct NepClassMS *sen_LUN;
-    BOOL               sen_Inhibited;
-};
-
-/* /// "nNextLUN()" */
-/* Iterator over the units belonging to one device: pass NULL to start, the
-   previous unit to continue, NULL comes back at the end. */
-static struct NepClassMS * nNextLUN(struct NepMSBase *nh, struct PsdDevice *pd,
-                                   struct NepClassMS *lun)
-{
-    lun = lun ? (struct NepClassMS *) lun->ncm_Unit.unit_MsgPort.mp_Node.ln_Succ
-              : (struct NepClassMS *) nh->nh_Units.lh_Head;
-    while(lun->ncm_Unit.unit_MsgPort.mp_Node.ln_Succ)
-    {
-        if(lun->ncm_Device == pd)
-        {
-            return(lun);
-        }
-        lun = (struct NepClassMS *) lun->ncm_Unit.unit_MsgPort.mp_Node.ln_Succ;
-    }
-    return(NULL);
-}
-/* \\\ */
-
-/* /// "nSetEjectLatch()" */
-/* Arm/disarm the re-mount block on every unit of the device at once, so the
-   removable task's 3s tick cannot mount behind an eject in progress. */
-static void nSetEjectLatch(struct NepMSBase *nh, struct PsdDevice *pd, BOOL on)
-{
-    struct NepClassMS *lun;
-
-    Forbid();
-    for(lun = nNextLUN(nh, pd, NULL); lun; lun = nNextLUN(nh, pd, lun))
-    {
-        lun->ncm_Ejected = on;
-    }
-    Permit();
-}
-/* \\\ */
-
-/* /// "nLUNForDosEntry()" */
-/* Which of the device's units, if any, does this DOS device entry ride on?
-   Caller holds a DOS device list lock. */
-static struct NepClassMS * nLUNForDosEntry(struct NepMSBase *nh, struct PsdDevice *pd,
-                                          struct DosList *list)
-{
-    struct NepClassMS *lun;
-
-    for(lun = nNextLUN(nh, pd, NULL); lun; lun = nNextLUN(nh, pd, lun))
-    {
-        if(nDosEntryMatches(lun, list))
-        {
-            return(lun);
-        }
-    }
-    return(NULL);
-}
-/* \\\ */
-
-/* /// "nCollectEjectNodes()" */
-/* Gather every DOS device node riding one of the device's units under ONE read
-   lock - and never send a packet while holding it (an inhibit may need the very
-   list we would be locking). Returns the number collected, or -1 if there were
-   more than max: all-or-nothing cannot be promised beyond the array. */
-static LONG nCollectEjectNodes(struct NepMSBase *nh, struct PsdDevice *pd,
-                               struct SafeEjectNode *nodes, LONG max)
-{
-    LONG count = 0;
-    struct DosList *list;
-
-    if((list = LockDosList(LDF_DEVICES | LDF_READ)))
-    {
-        while((list = NextDosEntry(list, LDF_DEVICES | LDF_READ)))
-        {
-            struct NepClassMS *lun = nLUNForDosEntry(nh, pd, list);
-            if(!lun)
-            {
-                continue;
-            }
-            if(count == max)
-            {
-                count = -1;
-                break;
-            }
-            nodes[count].sen_Node = (struct DeviceNode *) list;
-            nodes[count].sen_LUN = lun;
-            nodes[count].sen_Inhibited = FALSE;
-            count++;
-        }
-        UnLockDosList(LDF_DEVICES | LDF_READ);
-    }
-    if(count < 0)
-    {
-        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                       "Eject: more than %ld partitions on one device?!",
-                       (ULONG) max);
-    }
-    return(count);
-}
-/* \\\ */
-
-/* /// "nInhibitAll()" */
-/* Flush and inhibit every collected handler, all-or-nothing: on a veto the
-   ones already inhibited are released again and busybuf names the offender.
-   The caller must be a Process - these are DoPkt()s. */
-static IPTR nInhibitAll(struct NepMSBase *nh, struct SafeEjectNode *nodes, LONG count,
-                        STRPTR busybuf, ULONG busybuflen)
-{
-    LONG idx;
-
-    for(idx = 0; idx < count; idx++)
-    {
-        struct DeviceNode *node = nodes[idx].sen_Node;
-        if(!node->dn_Task)   /* never-accessed handler: no process, nothing to flush */
-        {
-            continue;
-        }
-        DoPkt(node->dn_Task, ACTION_FLUSH, 0, 0, 0, 0, 0);
-        if(DoPkt(node->dn_Task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0) != DOSFALSE)
-        {
-            nodes[idx].sen_Inhibited = TRUE;
-            continue;
-        }
-        LONG err = IoErr();
-        if(err == ERROR_DEVICE_NOT_MOUNTED)   /* handler never mounted a volume */
-        {
-            continue;
-        }
-        if(err == ERROR_ACTION_NOT_KNOWN)
-        {
-            /* handler cannot inhibit (some CDFS-class ones); the flush above
-               already ran, treating this as a veto would make such volumes
-               permanently un-ejectable */
-            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                           "Eject: a filesystem does not support Inhibit(), proceeding after flush.");
-            continue;
-        }
-        /* the normal veto (ERROR_OBJECT_IN_USE): report, then release the
-           handlers before this one (this one never got inhibited) */
-        char busyname[64];
-        nBusyName(nodes[idx].sen_LUN, node, busyname, sizeof(busyname));
-        if(busybuf && busybuflen)
-        {
-            strncpy(busybuf, busyname, busybuflen - 1);
-            busybuf[busybuflen - 1] = 0;
-        }
-        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                       "Eject vetoed: %s is still in use (error %ld).",
-                       busyname, err);
-        while(idx--)
-        {
-            if(nodes[idx].sen_Inhibited)
-            {
-                DoPkt(nodes[idx].sen_Node->dn_Task, ACTION_INHIBIT, DOSFALSE, 0, 0, 0, 0);
-            }
-        }
-        return(SAFEEJECT_BUSY);
-    }
-    return(SAFEEJECT_OK);
-}
-/* \\\ */
-
-/* /// "nQuiesceLUN()" */
-/* Post-unmount drive hygiene on one unit: cache sync, allow removal, spindown.
-   Best effort throughout - the data-safety part is already done. */
-static void nQuiesceLUN(struct NepClassMS *lun, struct IOStdReq *ioreq)
-{
-    if(OpenDevice(DEVNAME, lun->ncm_UnitNo, (struct IORequest *) ioreq, 0))
-    {
-        return;
-    }
-    if(!(lun->ncm_CDC->cdc_PatchFlags & PFF_SIMPLE_SCSI))
-    {
-        struct SCSICmd scsicmd;
-        UBYTE cmd10[10] = { SCSI_DA_SYNCHRONIZE_CACHE, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-        UBYTE sensedata[18];
-        scsicmd.scsi_Data = NULL;
-        scsicmd.scsi_Length = 0;
-        scsicmd.scsi_Command = cmd10;
-        scsicmd.scsi_CmdLength = 10;
-        scsicmd.scsi_Flags = SCSIF_AUTOSENSE|0x80;
-        scsicmd.scsi_SenseData = sensedata;
-        scsicmd.scsi_SenseLength = 18;
-        ioreq->io_Command = HD_SCSICMD;
-        ioreq->io_Data = &scsicmd;
-        ioreq->io_Length = sizeof(scsicmd);
-        DoIO((struct IORequest *) ioreq);   /* many sticks reject 0x35 - ignore */
-
-        UBYTE cmd6[6] = { SCSI_DA_PREVENT_ALLOW_MEDIUM_REMOVAL, 0, 0, 0, 0, 0 };
-        scsicmd.scsi_Command = cmd6;        /* byte 4 = 0 -> allow removal */
-        scsicmd.scsi_CmdLength = 6;
-        ioreq->io_Command = HD_SCSICMD;
-        DoIO((struct IORequest *) ioreq);
-    }
-    /* spindown rides the unit task's START/STOP arm: gets the UAS drain
-       barrier and nStartStop's own SIMPLE_SCSI gate */
-    ioreq->io_Command = CMD_STOP;
-    ioreq->io_Data = NULL;
-    ioreq->io_Length = 0;
-    DoIO((struct IORequest *) ioreq);
-    CloseDevice((struct IORequest *) ioreq);
-}
-/* \\\ */
-
-/* /// "nQuiesceDevice()" */
-/* Quiesce all units of the device over an IO channel of our own: nh_IOReq and
-   nIOCmdTunnel belong to the removable task's tick and must not be raced
-   (precedent for foreign-context IO: AutoDetectMaxTransfer). */
-static void nQuiesceDevice(struct NepMSBase *nh, struct PsdDevice *pd)
-{
-    struct MsgPort *mp;
-
-    if((mp = CreateMsgPort()))
-    {
-        struct IOStdReq *ioreq;
-        if((ioreq = (struct IOStdReq *) CreateIORequest(mp, sizeof(struct IOStdReq))))
-        {
-            struct NepClassMS *lun;
-            for(lun = nNextLUN(nh, pd, NULL); lun; lun = nNextLUN(nh, pd, lun))
-            {
-                nQuiesceLUN(lun, ioreq);
-            }
-            DeleteIORequest((struct IORequest *) ioreq);
-        }
-        DeleteMsgPort(mp);
-    }
-}
-/* \\\ */
-
-/* /// "nSafeEjectDevice()" */
-/* UCM_SafeEject: flush + VERIFIED unmount of every volume on all of this
-   device's LUNs (all-or-nothing - one busy volume rolls everything back),
-   then drive cache sync and spindown. Runs on the caller's task by design;
-   the caller must be a Process (DoPkt). Taking the device off the bus
-   afterwards is psdSafeEjectDevice()'s half of the job. */
-
-IPTR nSafeEjectDevice(struct NepMSBase *nh, struct NepClassMS *ncm, STRPTR busybuf, ULONG busybuflen)
-{
-    struct PsdDevice *pd = ncm->ncm_Device;
-
-    if(FindTask(NULL)->tc_Node.ln_Type != NT_PROCESS)
-    {
-        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                       "Safe eject needs a Process context.");
-        return(SAFEEJECT_FAIL);
-    }
-    if(ncm->ncm_Ejected)
-    {
-        return(SAFEEJECT_OK);   /* idempotent: all of a device's units latch together */
-    }
-    if(!nOpenDOSLib(nh))
-    {
-        return(SAFEEJECT_FAIL);
-    }
-
-    /* Latch first: the removable task's 3s tick must not (re)mount anything
-       between the collection below and the port disable at the end. Rolled
-       back on any failure. */
-    nSetEjectLatch(nh, pd, TRUE);
-
-    struct SafeEjectNode nodes[NEJECT_MAXNODES];
-    LONG count = nCollectEjectNodes(nh, pd, nodes, NEJECT_MAXNODES);
-    IPTR res = (count < 0) ? SAFEEJECT_FAIL
-                           : nInhibitAll(nh, nodes, count, busybuf, busybuflen);
-    if(res != SAFEEJECT_OK)
-    {
-        nSetEjectLatch(nh, pd, FALSE);
-        return(res);
-    }
-
-    /* Point of no return: the data is safe, so shut the handlers down and drop
-       the DOS nodes, results ignored from here on. */
-    LONG idx;
-    for(idx = 0; idx < count; idx++)
-    {
-        struct DeviceNode *node = nodes[idx].sen_Node;
-        if(node->dn_Task)
-        {
-            DoPkt(node->dn_Task, ACTION_DIE, 0, 0, 0, 0, 0);
-        }
-        nRemoveDosNode(nodes[idx].sen_LUN, node);
-        nodes[idx].sen_LUN->ncm_HasMounted = FALSE;
-    }
-
-    nQuiesceDevice(nh, pd);
-
-    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                   "'%s' safely ejected.", ncm->ncm_LUNIDStr);
-    /* taking the device off the bus is psdSafeEjectDevice()'s job */
-    return(SAFEEJECT_OK);
 }
 /* \\\ */
 

@@ -9,7 +9,7 @@
 
 #include "massstorage.class.h"
 
-#include "mounter/mounter.h"   /* MountDrive() result for the stats message */
+#include "mounter/mount/mounter.h" /* MountDrive() result for the stats message */
 
 extern const STRPTR libname;
 
@@ -226,13 +226,16 @@ static inline BOOL nRTIsPreDOS(struct NepMSBase *nh)
 }
 
 /* /// "nRTAutoUnmount()" */
-/* A gone unit takes its partitions with it, if so configured. */
+/* A gone unit takes its partitions with it, if so configured: over as many
+   passes as its volumes keep files open (nUnmountPartition()). */
 static void nRTAutoUnmount(struct NepClassMS *ncm)
 {
     if(ncm->ncm_DenyRequests && ncm->ncm_CUC->cuc_AutoUnmount && ncm->ncm_HasMounted)
     {
-        nUnmountPartition(ncm);
-        ncm->ncm_HasMounted = FALSE;
+        if(nUnmountPartition(ncm))
+        {
+            ncm->ncm_HasMounted = FALSE;
+        }
     }
 }
 /* \\\ */
@@ -446,6 +449,9 @@ static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
     if(mediaChanged)
     {
         nRTAnnounceChange(nh, ncm);
+        /* a new medium may bring virtual drives, a gone one takes them away;
+           the DOS-arrival pass finds them as the last change left them */
+        nVDriveMediaChanged(ncm);
     }
     BOOL retryMount = FALSE;
 
@@ -467,13 +473,19 @@ static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
         // the mounter dispatches on the device type
         struct MountResult mstats;
 
+        /* volumes kept in use while the device was gone: their devices back
+           into the DOS list before the mounter looks, their handlers let go
+           after it, once the virtual drives are online again */
+        nRelistKeptNodes(ncm);
         ncm->ncm_HasMounted = nMountDrive(ncm, &mstats);
+        nRemountKeptNodes(ncm);
 
+        /* mstats.mounted counts the already mounted volumes too */
         psdAddErrorMsg(mstats.renamed ? RETURN_WARN : RETURN_OK,
                        (STRPTR) libname,
                        "Unit %ld: %ld mounted, %ld already, %ld deferred, %ld renamed.",
-                       ncm->ncm_UnitNo, mstats.mounted, mstats.alreadyMounted,
-                       mstats.deferred, mstats.renamed);
+                       ncm->ncm_UnitNo, mstats.mounted - mstats.alreadyMounted,
+                       mstats.alreadyMounted, mstats.deferred, mstats.renamed);
 
         /* A mount can fail on a drive that has only just become
            ready: the mounter retries READ TOC and the PVD read

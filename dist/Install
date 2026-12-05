@@ -91,7 +91,8 @@
               "  USBAddHardware  - attach a host-controller device by hand\n"
               "  USBAddClasses   - load the classes from DEVS:USBClasses/ by hand\n"
               "  USBList         - list the connected USB devices\n"
-              "  USBErrorlog     - show the stack error log\n\n" @copylib-help)
+              "  USBErrorlog     - show the stack error log\n\n"
+              @copylib-help)
         (source (tackon "C" @each-name))
         (dest "C:")
         (confirm "expert")
@@ -363,6 +364,11 @@
 ; (left by a 6.3 development install) go. The drawer scan would skip them anyway.
 (foreach "DEVS/USBClasses" "#?.usbclass"
     (P_delv6 (tackon "DEVS:USBClasses" (P_oldclass @each-name))))
+
+; bluetooth.usbclass is gone: bthci.usbclass serves the same dongles, as the transport of the
+; Harald stack, and the two must not both claim one.
+(P_delv6 "DEVS:USBClasses/bluetooth.usbclass")
+(P_delv6 "DEVS:USBClasses/bluetooth.class")
 
 ;==========================================================================
 ; Auto-start

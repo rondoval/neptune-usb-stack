@@ -1,0 +1,44 @@
+function
+  product adc10-microphone ids 1234:5678 bcd 1.00 speed full
+  adc 1.00 protocol 00 category 00 interfaces 0 1 control 0 status 00 0
+  fault none, open alternate first
+  request pause 0 ms
+  interface pause 0 ms
+  rate limits 0
+  rate rules 0
+  control fixes 0
+  status remaps 0
+  model 744 bytes
+dropped
+  none
+entities
+  1 input terminal type 0201 channels 1 (M) names 0 string 0
+  2 output terminal type 0101 sources 1 string 0
+clocks
+  source endpoint path fixed current 0 validity not read
+    rates 8000
+  terminal 2 domain 1
+  table 124 bytes
+streams
+  interface 1 capture terminal 2 zero 0 active 0 valid 0
+    alternate 1: usable formats 00000001 bits 16 subslot 2 channels 1 (M) names 0
+      data 81 sync none usage data payload 16 every 1 x 1000 us
+      lists 8000
+      lock 0 none flags 02 pitch 0 rates 0 to 0
+controls
+port map
+  pair 0 playback -1 record 1 domain 1
+    mode 0adc0000 record bits 16 rates 8000
+    input Microphone
+    level output on none mute none
+    level input on none mute none
+    level monitor on none mute none
+states
+  binding ready
+  requests 0 failed 0 retries 0 timeouts 0
+  set interface 0 retries 0
+  controls reads 0 writes 0 failed 0
+  stored values applied 0 skipped 0 failed 0
+  status none
+  lost 0 strings and replies
+open pairs

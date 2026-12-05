@@ -2930,7 +2930,7 @@ IPTR Action_HW_Del(struct IClass *cl, Object *obj, Msg msg)
    Action_HW_Update() strips the path again. */
 static void SetHWDevGadget(struct ActionData *data, struct HWListEntry *hlnode)
 {
-    char path[108];
+    char path[NEP_DRIVERPATHMAX];
 
     psdSafeRawDoFmt(path, sizeof(path), NEP_HWDRAWER "/%s",
                     hlnode->devname ? hlnode->devname : (STRPTR) "");
@@ -3317,7 +3317,7 @@ IPTR Action_SaveErrors(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             if((fh = Open(path, MODE_NEWFILE)))
             {
                 WriteErrorLogFile(fh);
@@ -3368,7 +3368,7 @@ IPTR Action_SaveDeviceList(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             if((fh = Open(path, MODE_NEWFILE)))
             {
                 if(SystemTags("USBList", SYS_Output, fh, TAG_END))
@@ -3405,7 +3405,7 @@ IPTR Action_LoadPrefs(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             if(psdLoadCfgFromDisk(path))
             {
                 psdAddErrorMsg(RETURN_OK, _(MSG_APP_TITLE), _(MSG_ACTION_PREFS_LOADED), path);
@@ -3436,7 +3436,7 @@ IPTR Action_SavePrefsAs(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             InternalCreateConfigGUI(data);
             if(psdSaveCfgToDisk(path))
             {
@@ -4539,7 +4539,7 @@ IPTR Action_Cfg_Export(struct IClass *cl, Object *obj, Msg msg)
             {
                 strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
                 path[sizeof(path) - 1] = '\0';
-                AddPart(path, aslreq->fr_File, 256);
+                AddPart(path, aslreq->fr_File, sizeof(path));
                 fh = Open(path, MODE_NEWFILE);
                 if(fh)
                 {
@@ -4586,7 +4586,7 @@ IPTR Action_Cfg_Import(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             fh = Open(path, MODE_OLDFILE);
             if(fh)
             {

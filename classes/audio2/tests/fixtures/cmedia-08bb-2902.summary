@@ -1,0 +1,19 @@
+USB PnP Sound Device           by C-Media Electronics Inc.      
+USB Audio 1.0, full speed, USB ID 08bb:2902, release 1.00
+
+Playback
+  2 channels: Front left, Front right
+  16 bits, 44.1 to 48 kHz
+  Adaptive
+  Plays to: Speakers
+
+Recording
+  1 channel: Front left
+  16 bits, 44.1 to 48 kHz
+  Adaptive
+  Records from: Microphone
+
+AHI modes
+  0x0adc0000  USB PnP Sound Device    : 16 bit stereo
+  Outputs: Speakers
+  Inputs: Microphone

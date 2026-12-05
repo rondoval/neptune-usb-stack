@@ -221,6 +221,13 @@ struct NepClassMS
     UWORD               ncm_MaxLUN;       /* Number of LUNs */
     BOOL                ncm_DenyRequests; /* Device is gone! */
     BOOL                ncm_HasMounted;   /* Has mounted some partitions */
+    struct List         ncm_KeptNodes;    /* DOS devices kept for volumes in use
+                                              (massstorage_unmount.c) */
+    ULONG               ncm_VDriveUnits;  /* units online on usbscsivd.device for this medium:
+                                              its virtual drives (nVDriveMediaChanged) */
+    struct VDriveParent *ncm_VDriveParent; /* the unit's record on usbscsivd.device, the
+                                              handle the write fence and VDriveParentGone()
+                                              take; NULL until it has had a virtual drive */
     BOOL                ncm_UnitReady;    /* Unit is ready */
     ULONG               ncm_ChangeCount;  /* Number of disk changes */
     ULONG               ncm_LastChange;   /* Change number last interrupt created */
@@ -385,6 +392,8 @@ struct NepClassMS
         ((struct Node *) (ncm))->ln_Succ;                                 \
         (ncm) = (struct NepClassMS *) ((struct Node *) (ncm))->ln_Succ)
 
+struct VDrive; /* mounter/vdrive/vdrive.h */
+
 struct NepMSBase
 {
     struct Library      nh_Library;       /* standard */
@@ -409,6 +418,8 @@ struct NepMSBase
     struct MsgPort     *nh_TimerMsgPort;  /* Port for timer.device */
     struct timerequest *nh_TimerIOReq;    /* Timer IO Request */
     BOOL                nh_RestartIt;     /* Restart removable task? */
+    struct VDrive      *nh_VDrive;        /* usbscsivd.device, made by the first virtual drive
+                                              found; NULL until then */
 };
 
 struct NepMSDevBase
@@ -422,7 +433,7 @@ struct NepMSDevBase
 };
 
 /* ROM-safe MUI base: the config-GUI subtask (nGUITask) carries the instance `ncm` in
-   tc_UserData; the shared accessor reaches ncm_MUIBase through it. See classes/mui_base.h. */
+   tc_UserData; the shared accessor reaches ncm_MUIBase through it. See neptune_class/mui_base.h. */
 #define MUI_BASE_USERDATA struct NepClassMS
 #define MUI_BASE_FIELD    ncm_MUIBase
 #include "mui_base.h"

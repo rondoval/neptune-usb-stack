@@ -34,7 +34,7 @@
 #include <libraries/gadtools.h>
 
 /* ROM-safe MUI base: this task carries the binding in tc_UserData; the
-   shared accessor reaches ncv_MUIBase through it. See classes/mui_base.h. */
+   shared accessor reaches ncv_MUIBase through it. See neptune_class/mui_base.h. */
 #define MUI_BASE_USERDATA struct NepClassVideo
 #define MUI_BASE_FIELD    ncv_MUIBase
 #include "mui_base.h"

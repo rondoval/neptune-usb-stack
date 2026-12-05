@@ -76,7 +76,7 @@ int libOpen(struct NepHidBase * nh)
 
 int libClose(struct NepHidBase * nh)
 {
-    /* 0, not 1: our own LibClose() in classes/class_main.c decrements
+    /* 0, not 1: our own LibClose() in neptune_class/class_main.c decrements
        lib_OpenCnt before calling this hook, so 0 means "that was the last
        close" */
     if(nh->nh_Library.lib_OpenCnt == 0)
@@ -1000,17 +1000,8 @@ void nHidTask()
                                     }
                                 }
                                 lastioerr = ioerr;
-                                if(ioerr == UHIOERR_STALL)
-                                {
-                                    /* only a STALL means a halted endpoint; the old
-                                       unconditional clear reset the device's data
-                                       toggle on errors that halted nothing */
-                                    IPTR epnum;
-                                    psdGetAttrs(PGA_ENDPOINT, nch->nch_EPIn,
-                                                EA_EndpointNum, &epnum,
-                                                TAG_END);
-                                    psdClearEndpointHalt(nch->nch_EP0Pipe, (ULONG) epnum|URTF_IN);
-                                }
+                                /* a STALL is cleared by neptune.library,
+                                   before the resubmit goes out */
                                 psdDelayMS(50);
                             }
                         }

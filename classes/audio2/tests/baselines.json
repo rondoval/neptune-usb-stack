@@ -1,0 +1,10 @@
+{
+  "amiga-cm4": {
+    "play.0adc0000.176400.cpu_percent": 7.4,
+    "play.0adc0000.192000.cpu_percent": 7.6,
+    "play.0adc0000.48000.cpu_percent": 4.88,
+    "play.0adc0001.176400.cpu_percent": 8.65,
+    "play.0adc0001.192000.cpu_percent": 8.29,
+    "play.0adc0001.48000.cpu_percent": 5.56
+  }
+}

@@ -47,10 +47,8 @@ LONG nCBIRequestSense(struct NepClassMS *ncm, UBYTE *senseptr, ULONG datalen)
         KPRINTF(2, ("sense data phase %ld bytes...\n", datalen));
         ioerr = psdDoPipe(ncm->ncm_EPInPipe, senseptr, datalen);
         actual = psdGetPipeActual(ncm->ncm_EPInPipe);
-        if(ioerr == UHIOERR_STALL)
-        {
-            psdClearEndpointHalt(ncm->ncm_EP0Pipe, (ULONG) ncm->ncm_EPInNum|URTF_IN);
-        }
+        /* a STALL here is the library's to clear (neptune.library §5.8):
+           a clear of our own would be a second one */
         if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
         {
             KPRINTF(2, ("sense command status phase...\n"));
@@ -242,11 +240,9 @@ LONG nScsiDirectCBI(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                     KPRINTF(10, ("Extra Data received, but ignored!\n"));
                     ioerr = 0;
                 }
-                if(ioerr == UHIOERR_STALL) /* Accept on stall */
+                if(ioerr == UHIOERR_STALL) /* Accept on stall: the library clears it */
                 {
                     KPRINTF(2, ("stall...\n"));
-                    psdClearEndpointHalt(ncm->ncm_EP0Pipe,
-                                 (ULONG) ((scsicmd->scsi_Flags & SCSIF_READ) ? ncm->ncm_EPInNum|URTF_IN : ncm->ncm_EPOutNum));
                     ioerr = 0;
                 }
             } else {
@@ -337,10 +333,7 @@ LONG nScsiDirectCBI(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                 } else {
                     if(ioerr == UHIOERR_STALL)
                     {
-                        /* the status came from the INTERRUPT pipe, so that is the
-                           halted endpoint (the old code cleared bulk IN instead and
-                           left the interrupt endpoint halted for good) */
-                        psdClearEndpointHalt(ncm->ncm_EP0Pipe, (ULONG) ncm->ncm_EPIntNum|URTF_IN);
+                        /* the interrupt pipe stalled: the library clears it */
                         ioerr = 0;
                     }
                     if(ioerr)
