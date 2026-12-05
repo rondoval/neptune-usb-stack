@@ -65,7 +65,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y clang
-          pip install amitools
+          pip install "amitools[vamos]==0.10.1"
           docker pull ghcr.io/rondoval/amiga-build-container:gcc-v16.2
 
       - name: Host tiers with coverage
@@ -97,7 +97,7 @@ jobs:
 
       - name: Tools (amitools for vamos, the toolchain image for the m68k leg)
         run: |
-          pip install amitools
+          pip install "amitools[vamos]==0.10.1"
           docker pull ghcr.io/rondoval/amiga-build-container:gcc-v16.2
 
       - name: Host tiers with coverage
