@@ -1,0 +1,67 @@
+function
+  product USB PnP Sound Device           ids 08bb:2902 bcd 1.00 speed full
+  adc 1.00 protocol 00 category 00 interfaces 0 1 2 control 0 status 00 0
+  fault none, open alternate first
+  request pause 0 ms
+  interface pause 0 ms
+  rate limits 0
+  rate rules 0
+  control fixes 0
+  status remaps 0
+  model 1152 bytes
+dropped
+  none
+entities
+  1 input terminal type 0101 channels 2 (FL FR) names 0 string 0
+  2 input terminal type 0201 channels 1 (FL) names 0 string 0
+  6 output terminal type 0301 sources 9 string 0
+  7 output terminal type 0101 sources 8 string 0
+  8 selector sources 10 string 0
+  9 feature unit sources 15 string 0
+  10 feature unit sources 2 string 0
+  13 feature unit sources 2 string 0
+  15 mixer sources 1 13 channels 2 (FL FR) names 0 string 0
+clocks
+  source endpoint path programmable current 0 validity not read
+    rates 44100 48000
+  terminal 1 domain 1
+  terminal 7 domain 1
+  table 120 bytes
+streams
+  interface 1 playback terminal 1 zero 0 active 0 valid 0
+    alternate 1: usable formats 00000001 bits 16 subslot 2 channels 2 (FL FR) names 0
+      data 01 sync adaptive usage data payload 200 every 1 x 1000 us
+      lists 48000 44100
+      lock 1 ms flags 0a pitch 0 rates 0 to 0
+  interface 2 capture terminal 7 zero 0 active 0 valid 0
+    alternate 1: usable formats 00000001 bits 16 subslot 2 channels 1 (FL) names 0
+      data 82 sync adaptive usage data payload 100 every 1 x 1000 us
+      lists 48000 44100
+      lock 0 none flags 0a pitch 0 rates 0 to 0
+controls
+  entity 9 mute channel 0 rw owner ahi value 0
+  entity 9 volume channel 1 rw owner ahi value -64 range -7264 to -16 by 48
+  entity 9 volume channel 2 rw owner ahi value -64 range -7264 to -16 by 48
+  entity 10 mute channel 0 rw owner ahi value 0
+  entity 10 volume channel 0 rw owner ahi value 0 range 0 to 6096 by 48
+  entity 10 automatic gain channel 0 rw owner user not read
+  entity 13 mute channel 0 rw owner ahi value 1
+  entity 13 volume channel 0 rw owner ahi value 0 range 0 to 6096 by 48
+port map
+  pair 0 playback 1 record 2 domain 1
+    mode 0adc0000 stereo bits 16 rates 44100 48000
+    single output Speakers
+    output Speakers
+    input Microphone
+    level output each channel from entity 9 volume channel 1 mute entity 9 mute channel 0
+    level input on entity 10 volume channel 0 mute entity 10 mute channel 0
+    level monitor on entity 13 volume channel 0 mute entity 13 mute channel 0
+states
+  binding ready
+  requests 23 failed 4 retries 0 timeouts 0
+  set interface 0 retries 0
+  controls reads 11 writes 0 failed 0
+  stored values applied 0 skipped 0 failed 0
+  status none
+  lost 0 strings and replies
+open pairs

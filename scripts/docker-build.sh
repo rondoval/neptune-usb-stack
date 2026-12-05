@@ -14,9 +14,9 @@
 #   scripts/docker-build.sh --target package   # ...stage + create the .lha (build first!)
 #   scripts/docker-build.sh --target install   # ...stage the install() tree into the prefix
 #   NEPTUNE_CONFIGURE_ARGS="-DNEPTUNE_DEBUG_BACKEND=serial" scripts/docker-build.sh
-#   # a CPU variant (the release builds 68020/soft, 68040/hard and 68060/hard):
+#   # a CPU variant (the release builds 68020, 68040 and 68060, all soft-float):
 #   NEPTUNE_BUILD_DIR=build-060 \
-#   NEPTUNE_CONFIGURE_ARGS="-DM68K_CPU=68060 -DM68K_FPU=hard" scripts/docker-build.sh
+#   NEPTUNE_CONFIGURE_ARGS="-DM68K_CPU=68060" scripts/docker-build.sh
 #
 # Any arguments are forwarded to `cmake --build <build dir>`.  The `package` target has
 # no build dependency (it stages whatever is built), so package after a plain build:

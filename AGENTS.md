@@ -14,6 +14,10 @@ It is a **matched pair** with `xhci.device` in the `emu68-driver-stack` checkout
 `emu68-xhci-driver-legacy/` (`xhci-legacy.device`), is not part of that pair; don't touch it for
 stack work.
 
+`include/devices/hcitransport.h` is the Harald Bluetooth stack's transport interface (MPL-2.0, see
+`LEGAL`), vendored for `bthci`: Harald (`../harald`, `include/devices/hcitransport.h`) owns it, and
+the copy here stays byte-identical to it. Change it there, then copy it.
+
 AROS baseline: `AROS-BASELINE`, extraction tagged `aros-extract-base`.
 
 ## Build
@@ -27,8 +31,20 @@ AROS baseline: `AROS-BASELINE`, extraction tagged `aros-extract-base`.
 `BACKEND=pistorm|serial|off`, `DEBUG=<level>`, `CPU=68020|68040|68060` (non-default CPUs build in
 `build-020/`, `build-060/`). `scripts/docker-build.sh` owns the image tag; CI uses it too.
 
-After editing C, build and confirm **zero errors and zero warnings**. There is no test suite;
-correctness is verified on the real Amiga.
+After editing C, build and confirm **zero errors and zero warnings**. Correctness is verified on the
+real Amiga; the exceptions are the classes with a host suite in `classes/<class>/tests/`, built on the
+class suites' shared harness `neptune_class/clstest/` (host build, NDK headers, code gates, coverage,
+the m68k leg): `bthci` (`classes/bthci/tests/run.sh host`: its frame and ring against a simulated
+endpoint, on the host and under vamos; CI job `bthci-host-tests`), and `usbaudio2` (`classes/audio2/`), whose host suite runs with
+`classes/audio2/tests/run.sh host` (add `--coverage` for the coverage gates). It builds the class's
+pure and ports files for the host with ASan and UBSan, checks the code gates (cyclomatic complexity
+at most 10, no duplicated code, kernel-doc on every function, includes only down the subsystem
+layers of its design §2, written from the class's root), runs the golden dumps on the host and,
+through the toolchain image and vamos, on m68k, and binds every fixture through the class's ports on
+a simulated device. Its documents are in `docs/usbaudio2/`: "design §n" in its comments is
+`design.md` there, "arch §n" `architecture.md`, "tests §n" `test-strategy.md`. CI runs it as `audio2-host-tests`.
+A change to `neptune_class/` (the skeleton, the blocks, `clstest`) runs both suites. `run.sh hw --tier smoke` runs on the Amiga
+(the CM4 with the UMC204HD) from `RAM:uac2`, after the user agreed to the round.
 
 Build traps:
 - Common flags come from `cmake/toolchain.cmake` and the root `CMakeLists.txt`; per-target files
@@ -45,7 +61,8 @@ Build traps:
 | Path | Contents |
 |---|---|
 | `neptune.library/` | The stack core |
-| `classes/` | The `*.class` drivers (shared skeleton `class_main.c`, `common.h`) |
+| `neptune_class/` | The class framework: the class ABI (`neptune_class.sfd`), the skeleton `class_main.c` with `common.h`, the class blocks `common/cls_*` (a class names them with `BLOCKS` in `add_neptune_class()`), and `clstest/`, the class test suites' shared harness |
+| `classes/` | The `*.class` drivers, one folder each, and the family headers `sana2_query.h` (Ethernet) and `usbmidi.h` (MIDI) |
 | `neptuneusb/` | Neptune USB, the MUI prefs editor |
 | `c/`, `tools/`, `usbeject/`, `vhi/` | CLI commands, gadget tools, USBEject, `neptune.vhi` |
 | `romstartup/` | Kickstart-ROM startup resident; `scripts/build-kickstart.py` builds the image |
@@ -59,7 +76,7 @@ Open work lives in `docs/implementation-plan.md` only.
 
 - **Runtime floor is Kickstart/Workbench 3.1 (V40)** although the build uses NDK 3.2 headers: no
   OS call or `OpenLibrary` version above 40 without a deliberate runtime gate (the one existing
-  case: `IND_ADDEVENT`, V47, gated by `nInputHasAddEvent()` in `classes/common.h` on the device's
+  case: `IND_ADDEVENT`, V47, gated by `nInputHasAddEvent()` in `neptune_class/common.h` on the device's
   version and its `NSCMD_DEVICEQUERY` answer). See `docs/porting-playbook.md` §5.
 - **The legacy HCD ABI is frozen.** `IOUsbHWReq` V1+V2 layout and all `UHCMD_*`/`UHIOERR_*`/
   `UHFB_*`/`UHCF_*` values are binary contract with classic HCDs. Neptune does not implement

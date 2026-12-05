@@ -644,6 +644,376 @@ static APTR FindHWCfgForm(APTR pic, CONST_STRPTR name, ULONG unit)
 }
 /* \\\ */
 
+/* /// "FindOrAddStackCfgForm()" */
+/**
+ * FindOrAddStackCfgForm - the stack's own form in the library's config
+ *
+ * The hardware and class lists live in this form (IFFFORM_STACKCFG); a stack
+ * that has never had its prefs saved has none yet, so it is added empty.
+ *
+ * Return: the form, or NULL when it could not be added.
+ */
+static APTR FindOrAddStackCfgForm(void)
+{
+    APTR pic = psdFindCfgForm(NULL, IFFFORM_STACKCFG);
+
+    if(!pic)
+    {
+        ULONG form[3] = { AROS_LONG2BE(ID_FORM), AROS_LONG2BE(sizeof(ULONG)), AROS_LONG2BE(IFFFORM_STACKCFG) };
+
+        psdAddCfgEntry(NULL, form);
+        pic = psdFindCfgForm(NULL, IFFFORM_STACKCFG);
+    }
+    return(pic);
+}
+/* \\\ */
+
+/* /// "MarkHWCfgOffline()" */
+/**
+ * MarkHWCfgOffline - flag a hardware unit's form as offline
+ * @subpic: the unit's form (IFFFORM_UHWDEVICE)
+ *
+ * The library does not start an offline unit when it applies the config.
+ */
+static void MarkHWCfgOffline(APTR subpic)
+{
+    ULONG offline[3] = { AROS_LONG2BE(IFFCHNK_OFFLINE), AROS_LONG2BE(sizeof(ULONG)), TRUE };
+
+    psdAddCfgEntry(subpic, offline);
+}
+/* \\\ */
+
+/* /// "AddHWCfgForm()" */
+/**
+ * AddHWCfgForm - add a hardware unit's form to the stack's config form
+ * @pic: the stack's config form (FindOrAddStackCfgForm())
+ * @devname: the unit's device name
+ * @unit: the unit number
+ *
+ * Return: the new form (IFFFORM_UHWDEVICE), or NULL when out of memory.
+ */
+static APTR AddHWCfgForm(APTR pic, STRPTR devname, ULONG unit)
+{
+    ULONG form[3] = { AROS_LONG2BE(ID_FORM), AROS_LONG2BE(sizeof(ULONG)), AROS_LONG2BE(IFFFORM_UHWDEVICE) };
+    APTR subpic = psdAddCfgEntry(pic, form);
+
+    if(subpic)
+    {
+        ULONG unitchunk[3] = { AROS_LONG2BE(IFFCHNK_UNIT), AROS_LONG2BE(sizeof(ULONG)), unit };
+
+        psdAddStringChunk(subpic, IFFCHNK_NAME, devname);
+        psdAddCfgEntry(subpic, unitchunk);
+    }
+    return(subpic);
+}
+/* \\\ */
+
+/* /// "CountNodes()" */
+/* The number of nodes in an Exec list. */
+static ULONG CountNodes(struct List *lst)
+{
+    ULONG count = 0;
+
+    for(struct Node *node = lst->lh_Head; node->ln_Succ; node = node->ln_Succ)
+    {
+        count++;
+    }
+    return(count);
+}
+/* \\\ */
+
+/*
+ * The config is written from copies of the library's hardware and class
+ * lists, taken under the base lock and used without it. Writing the config
+ * takes the config lock exclusively, and psdParseCfg() holds the config lock
+ * while it waits for the base lock, so writing with the base lock held can
+ * deadlock. The copies also stay valid when the library frees a class or a
+ * unit, which the window's own lists learn of only later.
+ */
+
+/* A hardware unit the stack runs, copied out of the library's list */
+struct HWUnitCopy
+{
+    STRPTR devname; /* device name, a copy for psdFreeVec(); NULL ends an array */
+    ULONG  unit;    /* unit number */
+};
+
+/* /// "FreeHWUnitCopies()" */
+/* Free an array from CopyOnlineHardware(); NULL is ignored. */
+static void FreeHWUnitCopies(struct HWUnitCopy *units)
+{
+    if(units)
+    {
+        for(struct HWUnitCopy *unitcopy = units; unitcopy->devname; unitcopy++)
+        {
+            psdFreeVec(unitcopy->devname);
+        }
+        psdFreeVec(units);
+    }
+}
+/* \\\ */
+
+/* /// "CopyOnlineHardware()" */
+/**
+ * CopyOnlineHardware - copies of the hardware units the stack runs
+ *
+ * Return: an array ended by a NULL devname, for FreeHWUnitCopies(), or NULL
+ * when out of memory.
+ */
+static struct HWUnitCopy *CopyOnlineHardware(void)
+{
+    BOOL complete = TRUE;
+    struct List *lst = NULL;
+
+    psdLockReadPBase();
+    psdGetAttrs(PGA_STACK, NULL, PA_HardwareList, &lst, TAG_END);
+    struct HWUnitCopy *units = psdAllocVec((CountNodes(lst) + 1) * sizeof(struct HWUnitCopy));
+    struct HWUnitCopy *unitcopy = units;
+    for(struct Node *phw = lst->lh_Head; unitcopy && complete && phw->ln_Succ; phw = phw->ln_Succ)
+    {
+        STRPTR devname = NULL;
+        IPTR unit = 0;
+
+        psdGetAttrs(PGA_HARDWARE, phw,
+                    HA_DeviceName, &devname,
+                    HA_DeviceUnit, &unit,
+                    TAG_END);
+        unitcopy->devname = psdCopyStr(devname);
+        unitcopy->unit = unit;
+        complete = (unitcopy->devname != NULL);
+        unitcopy++;
+    }
+    psdUnlockPBase();
+    if(!complete)
+    {
+        FreeHWUnitCopies(units);
+        units = NULL;
+    }
+    return(units);
+}
+/* \\\ */
+
+/* /// "MarkHardwareOnline()" */
+/**
+ * MarkHardwareOnline - clear the offline flag of the units the stack runs
+ * @pic: the stack's config form (FindOrAddStackCfgForm())
+ * @online: the running units (CopyOnlineHardware())
+ * @addmissing: TRUE to add a form for a running unit the config lacks
+ */
+static void MarkHardwareOnline(APTR pic, const struct HWUnitCopy *online, BOOL addmissing)
+{
+    for(; online->devname; online++)
+    {
+        APTR subpic = FindHWCfgForm(pic, online->devname, online->unit);
+
+        if(!subpic && addmissing)
+        {
+            subpic = AddHWCfgForm(pic, online->devname, online->unit);
+        }
+        if(subpic)
+        {
+            psdRemCfgChunk(subpic, IFFCHNK_OFFLINE);
+        }
+    }
+}
+/* \\\ */
+
+/* /// "ClassCfgName()" */
+/**
+ * ClassCfgName - the name a loaded class is saved under in the prefs
+ * @puc: the library's class node; call with the base lock held
+ *
+ * The path the class was loaded from, or its bare name when it has none; the
+ * library finds a bare name in LIBS: or in its class drawer.
+ *
+ * Return: a copy for psdFreeVec(), or NULL when out of memory.
+ */
+static STRPTR ClassCfgName(struct Node *puc)
+{
+    STRPTR name = NULL;
+
+    psdGetAttrs(PGA_USBCLASS, puc,
+                UCA_FullPath, &name,
+                TAG_END);
+    if(!name)
+    {
+        psdGetAttrs(PGA_USBCLASS, puc,
+                    UCA_ClassName, &name,
+                    TAG_END);
+    }
+    return(psdCopyStr(name));
+}
+/* \\\ */
+
+/* /// "FreeNameCopies()" */
+/* Free an array from CopyLoadedClassNames(); NULL is ignored. */
+static void FreeNameCopies(STRPTR *names)
+{
+    if(names)
+    {
+        for(STRPTR *name = names; *name; name++)
+        {
+            psdFreeVec(*name);
+        }
+        psdFreeVec(names);
+    }
+}
+/* \\\ */
+
+/* /// "CopyLoadedClassNames()" */
+/**
+ * CopyLoadedClassNames - the names the loaded classes are saved under
+ *
+ * Return: a NULL-terminated array of ClassCfgName() copies, for
+ * FreeNameCopies(), or NULL when out of memory.
+ */
+static STRPTR *CopyLoadedClassNames(void)
+{
+    BOOL complete = TRUE;
+    struct List *lst = NULL;
+
+    psdLockReadPBase();
+    psdGetAttrs(PGA_STACK, NULL, PA_ClassList, &lst, TAG_END);
+    STRPTR *names = psdAllocVec((CountNodes(lst) + 1) * sizeof(STRPTR));
+    STRPTR *name = names;
+    for(struct Node *puc = lst->lh_Head; name && complete && puc->ln_Succ; puc = puc->ln_Succ)
+    {
+        *name = ClassCfgName(puc);
+        complete = (*name != NULL);
+        name++;
+    }
+    psdUnlockPBase();
+    if(!complete)
+    {
+        FreeNameCopies(names);
+        names = NULL;
+    }
+    return(names);
+}
+/* \\\ */
+
+/* /// "CfgListsClass()" */
+/**
+ * CfgListsClass - whether the stack's form has an entry for a class
+ * @pic: the stack's config form
+ * @name: the class's name as ClassCfgName() gives it
+ *
+ * Names are compared by their last path part, as hardware names are
+ * (psdHwNameMatch()): the library finds a listed class by that part too, so
+ * "SYS:Classes/USB/hub.usbclass" names the Kickstart's "hub.usbclass".
+ */
+static BOOL CfgListsClass(APTR pic, CONST_STRPTR name)
+{
+    BOOL listed = FALSE;
+
+    for(APTR subpic = psdFindCfgForm(pic, IFFFORM_USBCLASS); subpic && !listed; subpic = psdNextCfgForm(subpic))
+    {
+        STRPTR cfgname = psdGetStringChunk(subpic, IFFCHNK_NAME);
+
+        listed = psdHwNameMatch(cfgname, name);
+        psdFreeVec(cfgname);
+    }
+    return(listed);
+}
+/* \\\ */
+
+/* /// "ClassesMatchCfg()" */
+/**
+ * ClassesMatchCfg - whether the config lists exactly the loaded classes
+ * @pic: the stack's config form, or NULL when there is none
+ * @names: the loaded classes' names (CopyLoadedClassNames())
+ *
+ * Return: TRUE when every loaded class has an entry and there are no other
+ * entries, duplicates included.
+ */
+static BOOL ClassesMatchCfg(APTR pic, STRPTR *names)
+{
+    ULONG cfgcount = 0;
+
+    for(APTR subpic = pic ? psdFindCfgForm(pic, IFFFORM_USBCLASS) : NULL; subpic; subpic = psdNextCfgForm(subpic))
+    {
+        cfgcount++;
+    }
+    ULONG count = 0;
+    for(; names[count]; count++)
+    {
+        if(!pic || !CfgListsClass(pic, names[count]))
+        {
+            return(FALSE);
+        }
+    }
+    return((BOOL) (count == cfgcount));
+}
+/* \\\ */
+
+/* /// "WriteClassesToCfg()" */
+/**
+ * WriteClassesToCfg - replace the config's class list
+ * @pic: the stack's config form (FindOrAddStackCfgForm())
+ * @names: the loaded classes' names (CopyLoadedClassNames())
+ */
+static void WriteClassesToCfg(APTR pic, STRPTR *names)
+{
+    for(APTR subpic = psdFindCfgForm(pic, IFFFORM_USBCLASS); subpic; subpic = psdFindCfgForm(pic, IFFFORM_USBCLASS))
+    {
+        psdRemCfgForm(subpic);
+    }
+    for(STRPTR *name = names; *name; name++)
+    {
+        ULONG form[3] = { AROS_LONG2BE(ID_FORM), AROS_LONG2BE(sizeof(ULONG)), AROS_LONG2BE(IFFFORM_USBCLASS) };
+        APTR subpic = psdAddCfgEntry(pic, form);
+
+        if(subpic)
+        {
+            psdAddStringChunk(subpic, IFFCHNK_NAME, *name);
+        }
+    }
+}
+/* \\\ */
+
+/* /// "ConfigUnsaved()" */
+/**
+ * ConfigUnsaved - whether Save would store something new
+ *
+ * True when the config differs from the saved prefs, or when the classes
+ * loaded differ from its class list: classes loaded or dropped outside a
+ * save (Dir Scan, Add, Remove, USBAddClasses from a shell) reach the config
+ * only when Save or Use writes it.
+ *
+ * Return: TRUE when there is something to save.
+ */
+static BOOL ConfigUnsaved(void)
+{
+    IPTR currhash = 0;
+    IPTR savedhash = 0;
+
+    psdGetAttrs(PGA_STACK, NULL,
+                PA_CurrConfigHash, &currhash,
+                PA_SavedConfigHash, &savedhash,
+                TAG_END);
+    if(currhash != savedhash)
+    {
+        return(TRUE);
+    }
+    STRPTR *classes = CopyLoadedClassNames();
+    if(!classes)
+    {
+        return(FALSE); /* out of memory: the hashes alone decide */
+    }
+    BOOL unsaved = !ClassesMatchCfg(psdFindCfgForm(NULL, IFFFORM_STACKCFG), classes);
+    FreeNameCopies(classes);
+    return(unsaved);
+}
+/* \\\ */
+
+/* /// "UpdateSaveState()" */
+/* Enable Save exactly when there is something to save (ConfigUnsaved()). */
+static void UpdateSaveState(struct ActionData *data)
+{
+    set(data->saveobj, MUIA_Disabled, !ConfigUnsaved());
+}
+/* \\\ */
+
 /* /// "FreeHWEntry()" */
 void FreeHWEntry(struct ActionData *data, struct HWListEntry *hlnode)
 {
@@ -1065,8 +1435,6 @@ void CreatePrefsList(struct ActionData *data)
 {
     struct PrefsListEntry *plnode;
     IPTR oldpos = 0;
-    IPTR oldhash = 0;
-    IPTR currhash = 0;
 
     set(data->prefslistobj, MUIA_List_Quiet, TRUE);
     get(data->prefslistobj, MUIA_List_Active, &oldpos);
@@ -1087,11 +1455,7 @@ void CreatePrefsList(struct ActionData *data)
     }
     set(data->prefslistobj, MUIA_List_Active, oldpos);
     set(data->prefslistobj, MUIA_List_Quiet, FALSE);
-    psdGetAttrs(PGA_STACK, NULL,
-                PA_CurrConfigHash, &currhash,
-                PA_SavedConfigHash, &oldhash,
-                TAG_END);
-    set(data->saveobj, MUIA_Disabled, (oldhash == currhash));
+    UpdateSaveState(data);
 }
 /* \\\ */
 
@@ -1171,233 +1535,81 @@ Object * CreateClassPopup(void)
 /* \\\ */
 
 /* /// "InternalCreateConfig()" */
+/**
+ * InternalCreateConfig - write what the stack runs into the config
+ *
+ * Used without the window (NOGUI SAVE): every hardware unit in the config is
+ * marked offline except the ones running, which are added when missing, and
+ * the class list is replaced by the loaded classes.
+ *
+ * Return: FALSE when out of memory; the config is then left as it was.
+ */
 BOOL InternalCreateConfig(void)
 {
-    ULONG tmpform[3];
-    APTR pic;
-    APTR subpic;
-    STRPTR name;
-    IPTR unit;
-    struct Node *phw;
-    struct Node *puc;
-    struct List *lst;
+    APTR pic = FindOrAddStackCfgForm();
+    struct HWUnitCopy *online = CopyOnlineHardware();
+    STRPTR *classes = CopyLoadedClassNames();
+    BOOL written = (pic && online && classes);
 
-    pic = psdFindCfgForm(NULL, IFFFORM_STACKCFG);
-    if(!pic)
+    if(written)
     {
-        tmpform[0] = AROS_LONG2BE(ID_FORM);
-        tmpform[1] = AROS_LONG2BE(4);
-        tmpform[2] = AROS_LONG2BE(IFFFORM_STACKCFG);
-        psdAddCfgEntry(NULL, tmpform);
-        pic = psdFindCfgForm(NULL, IFFFORM_STACKCFG);
-    }
-    if(!pic)
-    {
-        return(FALSE);
-    }
-
-    /* First mark all old hardware entries as offline */
-    subpic = psdFindCfgForm(pic, IFFFORM_UHWDEVICE);
-    while(subpic)
-    {
-        tmpform[0] = AROS_LONG2BE(IFFCHNK_OFFLINE);
-        tmpform[1] = AROS_LONG2BE(4);
-        tmpform[2] = TRUE;
-        psdAddCfgEntry(subpic, tmpform);
-        subpic = psdNextCfgForm(subpic);
-    }
-
-    /* Add existing hardware entries */
-    psdLockReadPBase();
-    psdGetAttrs(PGA_STACK, NULL, PA_HardwareList, &lst, TAG_END);
-    phw = lst->lh_Head;
-    while(phw->ln_Succ)
-    {
-        psdGetAttrs(PGA_HARDWARE, phw,
-                    HA_DeviceName, &name,
-                    HA_DeviceUnit, &unit,
-                    TAG_END);
-
-        // find corresponding form in config
-        subpic = FindHWCfgForm(pic, name, unit);
-
-        if(!subpic)
+        for(APTR subpic = psdFindCfgForm(pic, IFFFORM_UHWDEVICE); subpic; subpic = psdNextCfgForm(subpic))
         {
-            // not found, add it
-            tmpform[0] = AROS_LONG2BE(ID_FORM);
-            tmpform[1] = AROS_LONG2BE(4);
-            tmpform[2] = AROS_LONG2BE(IFFFORM_UHWDEVICE);
-            subpic = psdAddCfgEntry(pic, tmpform);
+            MarkHWCfgOffline(subpic);
         }
-
-        if(subpic)
-        {
-            psdAddStringChunk(subpic, IFFCHNK_NAME, name);
-            tmpform[0] = AROS_LONG2BE(IFFCHNK_UNIT);
-            tmpform[1] = AROS_LONG2BE(4);
-            tmpform[2] = unit;
-            psdAddCfgEntry(subpic, tmpform);
-            // remove offline chunk to make sure the thing is going online next time
-            psdRemCfgChunk(subpic, IFFCHNK_OFFLINE);
-        }
-        phw = phw->ln_Succ;
+        MarkHardwareOnline(pic, online, TRUE);
+        WriteClassesToCfg(pic, classes);
     }
-    psdUnlockPBase();
-
-    /* Add existing class entries */
-    psdLockReadPBase();
-    psdGetAttrs(PGA_STACK, NULL, PA_ClassList, &lst, TAG_END);
-    puc = lst->lh_Head;
-    while(puc->ln_Succ)
-    {
-        tmpform[0] = AROS_LONG2BE(ID_FORM);
-        tmpform[1] = AROS_LONG2BE(4);
-        tmpform[2] = AROS_LONG2BE(IFFFORM_USBCLASS);
-        subpic = psdAddCfgEntry(pic, tmpform);
-        if(subpic)
-        {
-            name = NULL;
-            psdGetAttrs(PGA_USBCLASS, puc,
-                        UCA_FullPath, &name,
-                        TAG_END);
-            if(!name)
-            {
-                psdGetAttrs(PGA_USBCLASS, puc,
-                            UCA_ClassName, &name,
-                            TAG_END);
-                name = psdCopyStrFmt("USB/%s", name);
-                if(name)
-                {
-                    psdAddStringChunk(subpic, IFFCHNK_NAME, name);
-                    psdFreeVec(name);
-                }
-            } else {
-                psdAddStringChunk(subpic, IFFCHNK_NAME, name);
-            }
-        }
-        puc = puc->ln_Succ;
-    }
-    psdUnlockPBase();
-    return(TRUE);
+    FreeHWUnitCopies(online);
+    FreeNameCopies(classes);
+    return(written);
 }
 /* \\\ */
 
 /* /// "InternalCreateConfigGUI()" */
+/**
+ * InternalCreateConfigGUI - write the window's hardware list and the loaded
+ * classes into the config
+ * @data: the window's data
+ *
+ * The hardware list is replaced by the window's, every unit offline except
+ * the ones running; the class list is replaced by the loaded classes. The
+ * "config changed" message this causes is swallowed: the window already
+ * shows what it wrote.
+ *
+ * Return: FALSE when out of memory; the config is then left as it was.
+ */
 BOOL InternalCreateConfigGUI(struct ActionData *data)
 {
-    ULONG tmpform[3];
-    APTR pic;
-    APTR subpic;
-    STRPTR name;
-    IPTR unit;
-    struct Node *phw;
-    struct HWListEntry  *hlnode;
-    struct ClsListEntry *clnode;
-    struct List *lst;
+    APTR pic = FindOrAddStackCfgForm();
+    struct HWUnitCopy *online = CopyOnlineHardware();
+    STRPTR *classes = CopyLoadedClassNames();
+    BOOL written = (pic && online && classes);
 
-    pic = psdFindCfgForm(NULL, IFFFORM_STACKCFG);
-    if(!pic)
+    if(written)
     {
-        tmpform[0] = AROS_LONG2BE(ID_FORM);
-        tmpform[1] = AROS_LONG2BE(4);
-        tmpform[2] = AROS_LONG2BE(IFFFORM_STACKCFG);
-        psdAddCfgEntry(NULL, tmpform);
-        pic = psdFindCfgForm(NULL, IFFFORM_STACKCFG);
-    }
-    if(!pic)
-    {
-        return(FALSE);
-    }
-
-    psdLockReadPBase();
-
-
-    /* First remove all old hardware entries */
-    while((subpic = psdFindCfgForm(pic, IFFFORM_UHWDEVICE)))
-    {
-        psdRemCfgForm(subpic);
-    }
-
-    /* Add hardware entries from GUI, but mark them as offline */
-    hlnode = (struct HWListEntry *) data->hwlist.lh_Head;
-    while(hlnode->node.ln_Succ)
-    {
-        tmpform[0] = AROS_LONG2BE(ID_FORM);
-        tmpform[1] = AROS_LONG2BE(4);
-        tmpform[2] = AROS_LONG2BE(IFFFORM_UHWDEVICE);
-        subpic = psdAddCfgEntry(pic, tmpform);
-        if(subpic)
+        for(APTR subpic = psdFindCfgForm(pic, IFFFORM_UHWDEVICE); subpic; subpic = psdFindCfgForm(pic, IFFFORM_UHWDEVICE))
         {
-            psdAddStringChunk(subpic, IFFCHNK_NAME, hlnode->devname);
-            tmpform[0] = AROS_LONG2BE(IFFCHNK_UNIT);
-            tmpform[1] = AROS_LONG2BE(4);
-            tmpform[2] = hlnode->unit;
-            psdAddCfgEntry(subpic, tmpform);
-            tmpform[0] = AROS_LONG2BE(IFFCHNK_OFFLINE);
-            tmpform[1] = AROS_LONG2BE(4);
-            tmpform[2] = TRUE;
-            psdAddCfgEntry(subpic, tmpform);
+            psdRemCfgForm(subpic);
         }
-        hlnode = (struct HWListEntry *) hlnode->node.ln_Succ;
-    }
-
-    /* Now find all hardware entries that are online and mark them as such */
-    psdGetAttrs(PGA_STACK, NULL, PA_HardwareList, &lst, TAG_END);
-    phw = lst->lh_Head;
-    while(phw->ln_Succ)
-    {
-        psdGetAttrs(PGA_HARDWARE, phw,
-                    HA_DeviceName, &name,
-                    HA_DeviceUnit, &unit,
-                    TAG_END);
-
-        // find corresponding form in config
-        if((subpic = FindHWCfgForm(pic, name, unit)))
+        for(struct HWListEntry *hlnode = (struct HWListEntry *) data->hwlist.lh_Head;
+            hlnode->node.ln_Succ;
+            hlnode = (struct HWListEntry *) hlnode->node.ln_Succ)
         {
-            psdRemCfgChunk(subpic, IFFCHNK_OFFLINE);
-        }
-        phw = phw->ln_Succ;
-    }
+            APTR subpic = AddHWCfgForm(pic, hlnode->devname, hlnode->unit);
 
-    /* Delete all old class entries */
-    while((subpic = psdFindCfgForm(pic, IFFFORM_USBCLASS)))
-    {
-        psdRemCfgForm(subpic);
-    }
-    /* Add existing class entries */
-    clnode = (struct ClsListEntry *) data->clslist.lh_Head;
-    while(clnode->node.ln_Succ)
-    {
-        tmpform[0] = AROS_LONG2BE(ID_FORM);
-        tmpform[1] = AROS_LONG2BE(4);
-        tmpform[2] = AROS_LONG2BE(IFFFORM_USBCLASS);
-        subpic = psdAddCfgEntry(pic, tmpform);
-        if(subpic)
-        {
-            name = NULL;
-            psdGetAttrs(PGA_USBCLASS, clnode->puc,
-                        UCA_FullPath, &name,
-                        TAG_END);
-            if(!name)
+            if(subpic)
             {
-                psdGetAttrs(PGA_USBCLASS, clnode->puc,
-                            UCA_ClassName, &name,
-                            TAG_END);
-                name = psdCopyStrFmt("USB/%s", name);
-                if(name)
-                {
-                    psdAddStringChunk(subpic, IFFCHNK_NAME, name);
-                    psdFreeVec(name);
-                }
-            } else {
-                psdAddStringChunk(subpic, IFFCHNK_NAME, name);
+                MarkHWCfgOffline(subpic);
             }
         }
-        clnode = (struct ClsListEntry *) clnode->node.ln_Succ;
+        MarkHardwareOnline(pic, online, FALSE);
+        WriteClassesToCfg(pic, classes);
+        data->swallowconfigevent = TRUE;
     }
-    psdUnlockPBase();
-    data->swallowconfigevent = TRUE;
-    return(TRUE);
+    FreeHWUnitCopies(online);
+    FreeNameCopies(classes);
+    return(written);
 }
 /* \\\ */
 
@@ -1746,15 +1958,14 @@ void EventHandler(struct ActionData *data)
         {
             UpdateConfigToGUI(data);
         } else {
-            IPTR oldhash = 0;
-            IPTR currhash = 0;
-            psdGetAttrs(PGA_STACK, NULL,
-                        PA_CurrConfigHash, &currhash,
-                        PA_SavedConfigHash, &oldhash,
-                        TAG_END);
-            set(data->saveobj, MUIA_Disabled, (oldhash == currhash));
+            UpdateSaveState(data);
         }
         data->swallowconfigevent = FALSE;
+    }
+    else if(eventmask & (EHMF_ADDCLASS|EHMF_REMCLASS))
+    {
+        /* the loaded classes now differ from the config's list */
+        UpdateSaveState(data);
     }
 }
 /* \\\ */
@@ -2930,7 +3141,7 @@ IPTR Action_HW_Del(struct IClass *cl, Object *obj, Msg msg)
    Action_HW_Update() strips the path again. */
 static void SetHWDevGadget(struct ActionData *data, struct HWListEntry *hlnode)
 {
-    char path[108];
+    char path[NEP_DRIVERPATHMAX];
 
     psdSafeRawDoFmt(path, sizeof(path), NEP_HWDRAWER "/%s",
                     hlnode->devname ? hlnode->devname : (STRPTR) "");
@@ -3317,7 +3528,7 @@ IPTR Action_SaveErrors(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             if((fh = Open(path, MODE_NEWFILE)))
             {
                 WriteErrorLogFile(fh);
@@ -3368,7 +3579,7 @@ IPTR Action_SaveDeviceList(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             if((fh = Open(path, MODE_NEWFILE)))
             {
                 if(SystemTags("USBList", SYS_Output, fh, TAG_END))
@@ -3405,7 +3616,7 @@ IPTR Action_LoadPrefs(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             if(psdLoadCfgFromDisk(path))
             {
                 psdAddErrorMsg(RETURN_OK, _(MSG_APP_TITLE), _(MSG_ACTION_PREFS_LOADED), path);
@@ -3436,7 +3647,7 @@ IPTR Action_SavePrefsAs(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             InternalCreateConfigGUI(data);
             if(psdSaveCfgToDisk(path))
             {
@@ -3478,14 +3689,8 @@ IPTR Action_SavePrefs(struct IClass *cl, Object *obj, Msg msg)
 /* /// "Action_Prefs_Changed()" */
 IPTR Action_Prefs_Changed(struct IClass *cl, Object *obj, Msg msg)
 {
-    IPTR oldhash = 0;
-    IPTR currhash = 0;
     DoMethod(obj, MUIM_Action_Cfg_Snd_Changed);
-    psdGetAttrs(PGA_STACK, NULL,
-                PA_CurrConfigHash, &currhash,
-                PA_SavedConfigHash, &oldhash,
-                TAG_END);
-    return((IPTR) (currhash != oldhash));
+    return((IPTR) ConfigUnsaved());
 }
 /* \\\ */
 
@@ -4160,8 +4365,8 @@ IPTR Action_Cls_Add(struct IClass *cl, Object *obj, Msg msg)
     struct ActionData *data = INST_DATA(cl, obj);
     STRPTR clsname = "";
     get(data->clsnameobj, MUIA_String_Contents, &clsname);
+    /* the config gets it on Save or Use; its "class added" message lights Save */
     psdAddClass(clsname, 0);
-    InternalCreateConfigGUI(data);
     return(TRUE);
 }
 /* \\\ */
@@ -4198,7 +4403,7 @@ IPTR Action_Cls_Remove(struct IClass *cl, Object *obj, Msg msg)
             psdUnlockPBase();
         }
     }
-    InternalCreateConfigGUI(data);
+    /* the config drops it on Save or Use; its "class removed" message lights Save */
     return(TRUE);
 }
 /* \\\ */
@@ -4206,11 +4411,9 @@ IPTR Action_Cls_Remove(struct IClass *cl, Object *obj, Msg msg)
 /* /// "Action_Cls_Scan()" */
 IPTR Action_Cls_Scan(struct IClass *cl, Object *obj, Msg msg)
 {
-    struct ActionData *data = INST_DATA(cl, obj);
-
+    /* the config gets them on Save or Use; their "class added" messages light Save */
     if(psdAddClassDir(ps, FALSE))
     {
-        InternalCreateConfigGUI(data);
         psdClassScan();
     }
     return(TRUE);
@@ -4539,7 +4742,7 @@ IPTR Action_Cfg_Export(struct IClass *cl, Object *obj, Msg msg)
             {
                 strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
                 path[sizeof(path) - 1] = '\0';
-                AddPart(path, aslreq->fr_File, 256);
+                AddPart(path, aslreq->fr_File, sizeof(path));
                 fh = Open(path, MODE_NEWFILE);
                 if(fh)
                 {
@@ -4586,7 +4789,7 @@ IPTR Action_Cfg_Import(struct IClass *cl, Object *obj, Msg msg)
         {
             strncpy(path, aslreq->fr_Drawer, sizeof(path) - 1);
             path[sizeof(path) - 1] = '\0';
-            AddPart(path, aslreq->fr_File, 256);
+            AddPart(path, aslreq->fr_File, sizeof(path));
             fh = Open(path, MODE_OLDFILE);
             if(fh)
             {

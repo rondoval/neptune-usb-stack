@@ -20,9 +20,9 @@ jobs:
           - cpu: "68020"
             fpu: soft
           - cpu: "68040"
-            fpu: hard
+            fpu: soft
           - cpu: "68060"
-            fpu: hard
+            fpu: soft
 
     steps:
       - name: Checkout (with submodules)
@@ -50,3 +50,65 @@ jobs:
           name: neptune-${{ matrix.cpu }}-${{ matrix.backend }}
           path: dist
           if-no-files-found: error
+
+  # usbaudio2's host suite (classes/audio2/tests, docs/usbaudio2/test-strategy.md section 12): unit,
+  # property, golden (host and m68k under vamos), fuzz, the code gates and the coverage gates; then
+  # libFuzzer for 60 s per target. The hardware suite never runs in CI.
+  audio2-host-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Tools (clang for libFuzzer, amitools for vamos, the toolchain image for the m68k leg)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang
+          pip install "amitools[vamos]==0.10.1"
+          docker pull ghcr.io/rondoval/amiga-build-container:gcc-v16.2
+
+      - name: Host tiers with coverage
+        env:
+          CI: "1"
+        run: classes/audio2/tests/run.sh host --coverage --junitxml="$PWD/audio2-host-tests.xml"
+
+      - name: libFuzzer, 60 s per target
+        run: classes/audio2/tests/.venv/bin/python classes/audio2/tests/harness/libfuzzer.py 60
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: audio2-host-tests
+          path: |
+            audio2-host-tests.xml
+            classes/audio2/tests/.build/fuzz-*/crash-*
+          if-no-files-found: warn
+
+  # bthci's host suite (classes/bthci/tests/README.md): unit, property, the m68k leg under vamos, the code
+  # gates and the coverage gates. The hardware side is Harald's rig.
+  bthci-host-tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Tools (amitools for vamos, the toolchain image for the m68k leg)
+        run: |
+          pip install "amitools[vamos]==0.10.1"
+          docker pull ghcr.io/rondoval/amiga-build-container:gcc-v16.2
+
+      - name: Host tiers with coverage
+        env:
+          CI: "1"
+        run: classes/bthci/tests/run.sh host --coverage --junitxml="$PWD/bthci-host-tests.xml"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: bthci-host-tests
+          path: bthci-host-tests.xml
+          if-no-files-found: warn

@@ -728,7 +728,13 @@ psdClearEndpointHalt
           neptune.library-architecture.md, not here.
         - When a bulk or interrupt transfer ends with UHIOERR_STALL (or
           BABBLE, XACTERROR or SPLITERROR), the library clears the endpoint
-          halt itself. The transfer still returns its error.
+          halt itself, before the next transfer on that endpoint goes out:
+          psdDoPipe() and psdSendPipe() send the clear first and wait for
+          it, on the calling task. The transfer that halted still returns
+          its error. Do not clear that halt again: a second clear makes
+          some devices drop data they had queued. A clear a protocol asks
+          for on its own (a reset recovery) goes through
+          psdClearEndpointHalt(), and the library then sends none.
         - The tags Neptune adds are listed under psdGetAttrs().
 
 
@@ -787,6 +793,15 @@ psdClearEndpointHalt
         If the library cannot be opened by the name given, the leading parts
         of the path are dropped one at a time, ending with the bare file
         name.
+
+        A bare name (no ':' or '/') that is neither in memory nor in LIBS:
+        is then looked for in DEVS:USBClasses, once dos.library is up. That
+        is the form a stack started from ROM saves for its ROM-resident
+        classes, so its settings still work on a boot without them.
+
+        A class that cannot be opened is reported in the error log once
+        dos.library is up; before that only ROM residents can be opened and a
+        failure is silent.
 
         Usually class libraries will be stored in DEVS:USBClasses.
 
@@ -1719,9 +1734,21 @@ psdClearEndpointHalt
         DA_CanSuspend (BOOL) - TRUE, if psdSuspendDevice() would not refuse
             the device outright. Read-only.
 
-        PGA_ENDPOINT: (read-only)
+        PGA_ENDPOINT:
         EA_StreamsAlloc (UWORD) - number of bulk streams the driver holds
-            rings for, or 0.
+            rings for, or 0. Read-only.
+        EA_Interval (UWORD) - can be written on an isochronous endpoint,
+            with psdSetAttrs(), by a class that knows the period better
+            than the descriptor says: a USB Audio 1.0 synch endpoint has
+            a value every 2^bRefresh frames, whatever its bInterval.
+            - The value is the period, in the units the tag is read in.
+              It has to be a power of two, up to 32768.
+            - Write it before the endpoint's alternate setting is
+              selected: the driver takes the period then.
+            - A new parse of the configuration brings the descriptor's
+              value back.
+            - Any other value, and an endpoint of any other type, is
+              ignored.
 
         PGA_PIPE:
         PPA_StreamID (UWORD) - USB 3 bulk stream the pipe uses, or 0 for

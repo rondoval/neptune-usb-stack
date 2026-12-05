@@ -220,9 +220,6 @@ struct PsdBase
     BOOL                ps_CfgChangeMute; /* Don't generate config changed events */
     struct SignalSemaphore ps_ReentrantLock; /* Lock for non-reentrant stuff */
     struct SignalSemaphore ps_NotifyLock;   /* Lock for non-reentrant stuff */
-    struct SignalSemaphore ps_StallRecoverySem; /* Guards pd_EpHaltMask (every device).  Leaf-level:
-                                             held only for the mask reads/writes themselves, never
-                                             across a wire transfer or while taking another lock. */
     struct SignalSemaphore ps_MemPoolSem; /* Guards ps_MemPool and ps_MemAllocated: every task of
                                              the stack allocates there, and exec does not arbitrate
                                              a pool. Leaf-level. */
@@ -230,9 +227,7 @@ struct PsdBase
     BOOL                ps_ConfigRead;    /* Has a config been loaded? */
     BOOL                ps_CheckConfigReq; /* Set to true, to check if config changed */
     BOOL                ps_LinkPowerReq;  /* Set to true, to re-apply the link power policy */
-    BOOL                ps_StallRecoveryReq; /* Set to true, to run the endpoint-stall recovery sweep.
-                                             Plain flag, correct on one CPU; SMP needs a full fence
-                                             between the sweep's clear and its mask reads. */
+    BOOL                ps_SettleReq;     /* Set while a device is held back from the classes (pd_SettleTicks) */
     ULONG               ps_ConfigHash;    /* Last config hash value */
     ULONG               ps_SavedConfigHash; /* Hash sum of last saved config */
     struct PsdGlobalCfg *ps_GlobalCfg;    /* Global Config structure */
@@ -427,7 +422,7 @@ struct PsdHardware
                                         hold controller side state: MEL, root port PORTPMSC
                                         timeouts, USB2 hardware LPM PORTPMSC.HLE */
 
-/* pd_EpHaltMask bit encoding, in one place because five sites read or write it:
+/* pd_EpHaltMask bit encoding, in one place because several sites read or write it:
    bit n = OUT endpoint n, bit 16+n = IN endpoint n.  Bits 0 and 16 are EP0 and
    are never set - a protocol stall on EP0 self-clears.  MASKADDR takes a USB
    endpoint address (bEndpointAddress layout, URTF_IN = IN), ADDR is its inverse. */
@@ -478,13 +473,23 @@ struct PsdDevice
     UBYTE               pd_WakeWanted;    /* a transfer started while pd_Suspending: wake the device once it is parked */
     ULONG               pd_EpHaltMask;    /* Endpoints owed a CLEAR_FEATURE(ENDPOINT_HALT): bit 1-15 =
                                              OUT EPn, bit 17-31 = IN EPn (PDEPHALT_* above).  Set at completion delivery
-                                             (pCompletePipe), consumed by the event task's stall
-                                             recovery sweep, cancelled when someone else clears the
-                                             halt (pSubmitPipe snoop / psdClearEndpointHalt).
-                                             Writes under ps_StallRecoverySem; reads may peek
+                                             (pCompletePipe); dropped once the endpoint's clear has
+                                             completed: the one the library sends before the next
+                                             transfer to it (pClearHaltBeforeTransfer), or a class's
+                                             (psdClearEndpointHalt; a raw request drops it as it is
+                                             submitted, the pSubmitPipe snoop).
+                                             Writes under Forbid() (pMarkStalledPipe,
+                                             pUnmarkEpHalt): completion delivery marks it and may
+                                             not wait for pd_ClearLock.  Reads may peek
                                              unlocked.  Portability: that peek assumes one CPU
                                              (an aligned ULONG load cannot tear) - SMP wants an
                                              atomic load. */
+    struct SignalSemaphore pd_ClearLock;  /* Held while a CLEAR_FEATURE(ENDPOINT_HALT) of the library
+                                             or of psdClearEndpointHalt() is on the wire, until it has
+                                             completed: a task submitting to a marked endpoint
+                                             meanwhile waits here, then finds the mark gone.  Taken
+                                             on the submitting task, never in completion delivery,
+                                             and held only for the clear's own control transfer. */
     struct timeval      pd_LastActivity;  /* Timestamp of last IO access (start or end) */
     STRPTR              pd_MnfctrStr;     /* Manufacturer string */
     STRPTR              pd_ProductStr;    /* Product string (custom?) */
@@ -513,6 +518,8 @@ struct PsdDevice
     BOOL                pd_HasContainerId;
     UBYTE               pd_ContainerId[16];
     UWORD               pd_LpmArmed;               /* PDLPMF_*: live link power state on the wire */
+    UWORD               pd_SettleTicks;            /* Event handler ticks left before the classes are
+                                                      offered the device (pSettleTicksFor); 0: not held */
 };
 
 struct PsdDescriptor
@@ -570,7 +577,8 @@ struct PsdEndpoint
     UWORD               pep_MaxPktSize;   /* Maximum packet size for EP */
     UWORD               pep_NumTransMuFr; /* Number of transactions per microframe */
     UWORD               pep_Interval;     /* Interval for polling in ms */
-    UWORD               pep_IntervalRaw;  /* bInterval exactly as in the descriptor (context HCDs re-encode per xHCI rules) */
+    UWORD               pep_IntervalRaw;  /* bInterval as in the descriptor, or that of the period a class set
+                                             (EA_Interval); context HCDs re-encode per xHCI rules */
     UWORD               pep_SyncType;     /* Iso Synchronization Type */
     UWORD               pep_UsageType;    /* Iso Usage Type */
     UWORD               pep_MaxBurst;     /* Superspeed companion: bursts per service interval */
@@ -586,6 +594,9 @@ struct PsdEndpoint
 #define PFF_INPLACE     0x0001            /* streams: buffer is in place, needs no copying */
 #define PFF_ACTIVITY    0x0002            /* pActivityBegin() counted this transfer; consumed by the
                                              pActivityEnd() at completion delivery (pCompletePipe) */
+#define PFF_HALTCLEAR   0x0004            /* a CLEAR_FEATURE(ENDPOINT_HALT) sent under pd_ClearLock,
+                                             which drops the endpoint's mark once it has completed:
+                                             the pSubmitPipe snoop leaves it alone */
 
 struct PsdPipe
 {

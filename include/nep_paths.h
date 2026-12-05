@@ -12,6 +12,11 @@
 #define NEP_PREFS_ENV     "ENV:Sys/neptune.prefs"
 #define NEP_PREFS_ENVARC  "ENVARC:Sys/neptune.prefs"
 
+/* Buffer size for a driver's path in its drawer: NEP_HWDRAWER or NEP_CLASSDRAWER,
+   "/" and a file name of up to 107 characters (what fib_FileName holds), plus the
+   terminator. */
+#define NEP_DRIVERPATHMAX 128
+
 /* Owner key of the prefs editor's own per-device data (custom name, popup
    inhibit, forced binding) in the prefs file. */
 #define NEP_PREFS_OWNER   "NeptuneUSB"

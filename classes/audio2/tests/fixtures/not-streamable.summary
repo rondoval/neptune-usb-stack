@@ -1,0 +1,14 @@
+not-streamable by Neptune
+USB Audio 2.0, high speed, USB ID 1234:5678, release 1.00
+
+Playback
+  Can't be used: not PCM
+
+Recording
+  Can't be used: not protocol 20
+
+Clock
+  Internal clock 9, now 192 kHz
+
+AHI modes
+  None

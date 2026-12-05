@@ -976,17 +976,11 @@ static void nApplyControls(struct NepClassVideo *ncv, const struct UvcCfgChunk *
 /* One chunk of what is stored for this camera: a copy, to be freed, or NULL */
 static struct UvcCfgChunk * nStoredChunk(struct NepClassVideo *ncv, ULONG id)
 {
-    struct UvcCfgChunk *chunk = NULL;
     struct PsdIFFContext *pic;
 
-    /* the stored form is the library's own, and stays where it is only this long */
-    Forbid();
-    if((pic = psdGetUsbDevCfg((STRPTR) libname, ncv->ncv_DevIDString, ncv->ncv_IfIDString)))
-    {
-        chunk = psdGetCfgChunk(pic, id);
-    }
-    Permit();
-    return chunk;
+    /* no Forbid(): each call locks the library's config itself, and a wait on that lock would break one */
+    pic = psdGetUsbDevCfg((STRPTR) libname, ncv->ncv_DevIDString, ncv->ncv_IfIDString);
+    return pic ? psdGetCfgChunk(pic, id) : NULL;
 }
 /* \\\ */
 
@@ -1099,6 +1093,10 @@ void nVideoTask()
 
                     case NSCMD_UV_REQUEST:
                         ioreq->io_Error = uvcPassRequest(ncv, ioreq);
+                        break;
+
+                    case NSCMD_UV_KEYFRAME:
+                        ioreq->io_Error = uvcKeyFrame(ncv, (struct NepVideoStream *) ioreq->io_Unit);
                         break;
 
                     case NSCMD_UV_GETCONTROL:

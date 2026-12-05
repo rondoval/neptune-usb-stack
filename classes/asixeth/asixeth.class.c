@@ -156,6 +156,9 @@ static const struct AutoBindData ClassBinds[] =
     { 0x13b1, 0x0018, PF_AX88772     }, // Linksys USB200M Rev 2
     { 0x1557, 0x7720, PF_AX88772     }, // 0Q0 cable ethernet
     { 0x05ac, 0x1402, PF_AX88772     }, // Apple Adapter
+    { 0x2001, 0x1a02, PF_AX88772     }, // DLink DUB-E100 H/W Ver C1/D1 (AX88772B/C)
+    { 0x0b95, 0x772a, PF_AX88772     }, // ASIX AX88772A 10/100
+    { 0x0b95, 0x772b, PF_AX88772     }, // ASIX AX88772B/C 10/100
     { 0, 0, 0 }
 };
 
@@ -1133,7 +1136,7 @@ BOOL nSWReset(struct NepClassEth *ncp, ULONG mode)
         KPRINTF(10, ("Error writing SW RESET %ld\n", ioerr));
         return(FALSE);
     }
-    psdDelayMS(150);
+    psdDelayMS(AX_SWRESET_SETTLE_MS);
     return(TRUE);
 }
 /* \\\ */
@@ -1167,6 +1170,157 @@ UWORD nGetPhyAddr(struct NepClassEth *ncp)
         return(0);
     }
     return(phyid[1]);
+}
+/* \\\ */
+
+/* /// "nReadChipCode()" */
+static LONG nReadChipCode(struct NepClassEth *ncp)
+{
+    UBYTE code[2];
+    LONG ioerr;
+    psdPipeSetup(ncp->ncp_EP0Pipe, URTF_IN|URTF_DEVICE|URTF_VENDOR, UAXR_STATMNGSTS_REG, 0, 0);
+    ioerr = psdDoPipe(ncp->ncp_EP0Pipe, code, 1);
+    if(ioerr)
+    {
+        KPRINTF(10, ("Error reading chip code %ld\n", ioerr));
+        return(-1);
+    }
+    return(code[0] & AX_CHIPCODE_MASK);
+}
+/* \\\ */
+
+/* A PHY register and the value it must hold */
+struct PhyRegDefault
+{
+    UWORD prd_Register; /* MII register number */
+    UWORD prd_Value;    /* the value it must hold */
+};
+
+/* /// "nRestoreAX88772APhyDefaults()" */
+/**
+ * nRestoreAX88772APhyDefaults - write back the AX88772A PHY's vendor defaults
+ * @ncp: the class instance; ncp_PhyID addresses the embedded PHY
+ *
+ * Registers 20 to 22 of the AX88772A's embedded PHY must hold their default
+ * values after the chip's reset; each one that does not gets it written back.
+ *
+ * Return: FALSE when a write failed.
+ */
+static BOOL nRestoreAX88772APhyDefaults(struct NepClassEth *ncp)
+{
+    static const struct PhyRegDefault defaults[] =
+    {
+        { MII_AX88772A_REG20, AX88772A_REG20_DEFAULT },
+        { MII_AX88772A_REG21, AX88772A_REG21_DEFAULT },
+        { MII_AX88772A_REG22, AX88772A_REG22_DEFAULT },
+    };
+    BOOL result = TRUE;
+
+    for(ULONG index = 0; index < sizeof(defaults) / sizeof(defaults[0]); index++)
+    {
+        LONG value = nReadPhyWord(ncp, ncp->ncp_PhyID, defaults[index].prd_Register);
+
+        if(value != defaults[index].prd_Value)
+        {
+            KPRINTF(10, ("AX88772A PHY reg %ld is 0x%04lx, restoring 0x%04lx\n",
+                         (LONG) defaults[index].prd_Register, value, (LONG) defaults[index].prd_Value));
+            result &= nWritePhyWord(ncp, ncp->ncp_PhyID, defaults[index].prd_Register, defaults[index].prd_Value);
+        }
+    }
+    return(result);
+}
+/* \\\ */
+
+/* /// "nInitAX88772ABC()" */
+/* AX88772A/B/C: the embedded PHY needs another power-up sequence than the
+   AX88772. The MAC address register is saved and written back, as the
+   resets may clear it. */
+static BOOL nInitAX88772ABC(struct NepClassEth *ncp, LONG chipcode)
+{
+    LONG ioerr;
+    UWORD embeddedphy;
+    BOOL result = TRUE;
+    BOOL nodeidok;
+    UBYTE nodeid[ETHER_ADDR_SIZE];
+
+    psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "This adapter uses the %s chipset.",
+                   (STRPTR) ((chipcode == AX_AX88772A_CHIPCODE) ? "AX88772A" : "AX88772B/C"));
+
+    psdPipeSetup(ncp->ncp_EP0Pipe, URTF_IN|URTF_DEVICE|URTF_VENDOR, UAXR_READ_NODE_ID, 0, 0);
+    nodeidok = !psdDoPipe(ncp->ncp_EP0Pipe, nodeid, ETHER_ADDR_SIZE);
+
+    result &= nWriteGPIOs(ncp, AX_GPIO_RSE, 5);
+
+    ncp->ncp_PhyID = nGetPhyAddr(ncp);
+    embeddedphy = ((ncp->ncp_PhyID & 0x1f) == AX_EMBD_PHY_ADDR) ? 1 : 0;
+
+    psdPipeSetup(ncp->ncp_EP0Pipe, URTF_OUT|URTF_DEVICE|URTF_VENDOR, UAXR_SW_PHY_SELECT, (ULONG) (embeddedphy|AX_PHYSEL_SSEN), 0);
+    ioerr = psdDoPipe(ncp->ncp_EP0Pipe, NULL, 0);
+    if(ioerr)
+    {
+        KPRINTF(10, ("Error selecting PHY %ld\n", ioerr));
+        return(FALSE);
+    }
+    psdDelayMS(10);
+
+    /* Power the internal PHY down and up, then reset it. nSWReset() waits
+       AX_SWRESET_SETTLE_MS after each write; the rest of each wait follows. */
+    result &= nSWReset(ncp, AX_SWRESET_IPPD|AX_SWRESET_IPRL);
+    result &= nSWReset(ncp, AX_SWRESET_IPRL);
+    psdDelayMS(AX_PHY_POWERUP_MS - AX_SWRESET_SETTLE_MS);
+    result &= nSWReset(ncp, AX_SWRESET_CLEAR);
+    result &= nSWReset(ncp, AX_SWRESET_IPRL);
+    psdDelayMS(AX_PHY_RESET_SETTLE_MS - AX_SWRESET_SETTLE_MS);
+
+    if(chipcode == AX_AX88772B_CHIPCODE)
+    {
+        /* bulk-in queue: 2 KB transfers, as the RX buffers here */
+        psdPipeSetup(ncp->ncp_EP0Pipe, URTF_OUT|URTF_DEVICE|URTF_VENDOR, UAXR_QCTCTRL, 0x8000, 0x8001);
+        ioerr = psdDoPipe(ncp->ncp_EP0Pipe, NULL, 0);
+        if(ioerr)
+        {
+            KPRINTF(10, ("Error writing bulk-in queue control %ld\n", ioerr));
+            result = FALSE;
+        }
+    }
+    else if(chipcode == AX_AX88772A_CHIPCODE)
+    {
+        result &= nRestoreAX88772APhyDefaults(ncp);
+    }
+
+    result &= nWriteRXCtrl(ncp, 0x0000);
+
+    ncp->ncp_PhyID = nGetPhyAddr(ncp);
+
+    result &= nWritePhyWord(ncp, ncp->ncp_PhyID, MII_BMCR, BMCR_RESET);
+    psdDelayMS(10);
+    result &= nWritePhyWord(ncp, ncp->ncp_PhyID, MII_ADVERTISE, ADVERTISE_ALL|ADVERTISE_CSMA|ADVERTISE_PAUSE_CAP);
+
+    result &= nWriteMediumMode(ncp, AX88772_MEDIUM_DEFAULT);
+
+    psdPipeSetup(ncp->ncp_EP0Pipe, URTF_OUT|URTF_DEVICE|URTF_VENDOR, UAXR_WRITE_IPG0, AX88772_IPG0_DEFAULT|(AX88772_IPG1_DEFAULT<<8), AX88772_IPG2_DEFAULT);
+    ioerr = psdDoPipe(ncp->ncp_EP0Pipe, NULL, 0);
+    if(ioerr)
+    {
+        KPRINTF(10, ("Error writing IPG0-2 %ld\n", ioerr));
+        return(FALSE);
+    }
+
+    if(nodeidok)
+    {
+        psdPipeSetup(ncp->ncp_EP0Pipe, URTF_OUT|URTF_DEVICE|URTF_VENDOR, UAXR_WRITE_NODE_ID, 0, 0);
+        ioerr = psdDoPipe(ncp->ncp_EP0Pipe, nodeid, ETHER_ADDR_SIZE);
+        if(ioerr)
+        {
+            KPRINTF(10, ("Error writing node id %ld\n", ioerr));
+            result = FALSE;
+        }
+    }
+
+    /* legacy RX header (length, ~length), as on the AX88772 */
+    result &= nWriteRXCtrl(ncp, AX_DEFAULT_RX_CTL);
+
+    return(result);
 }
 /* \\\ */
 
@@ -1255,6 +1409,14 @@ BOOL nInitASIX(struct NepClassEth *ncp)
             break;
 
         case PF_AX88772:
+            data = nReadChipCode(ncp);
+            if(data > 0)
+            {
+                ncp->ncp_PatchFlags |= PF_AX88772ABC;
+                result = nInitAX88772ABC(ncp, data);
+                break;
+            }
+            ncp->ncp_PatchFlags &= ~PF_AX88772ABC;
             psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "This adapter uses the AX88772 chipset.");
             result &= nWriteGPIOs(ncp, AX_GPIO_RSE|AX_GPIO_GPO_2|AX_GPIO_GPO2EN, 5);
 
@@ -1848,12 +2010,13 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG len)
     UWORD flags;
     UWORD datasize;
     UWORD pktlen;
+    ULONG pktstep;
     BOOL ret = FALSE;
 
     KPRINTF(20, ("PktIn [%ld] %ld\n", ncp->ncp_ReadBufNum, len));
 
     // loop over packet buffer for multiple packets on AX88178 and AX88772
-    for(; len; len -= pktlen, pktptr += pktlen)
+    for(; len; len -= pktstep, pktptr += pktstep)
     {
         if(ncp->ncp_PatchFlags & (PF_AX88178|PF_AX88772))
         {
@@ -1862,23 +2025,37 @@ BOOL nReadPacket(struct NepClassEth *ncp, UBYTE *pktptr, ULONG len)
                 ncp->ncp_DeviceStats.BadData++;
                 return FALSE;
             }
-            if((pktptr[0] + pktptr[2] != 0xff) || (pktptr[1] + pktptr[3] != 0xff))
+            if(ncp->ncp_PatchFlags & PF_AX88772ABC)
+            {
+                /* 11 bit length; the AX88772B/C uses the upper bits for status */
+                if(((pktptr[0] ^ pktptr[2]) != 0xff) || (((pktptr[1] ^ pktptr[3]) & 0x07) != 0x07))
+                {
+                    ncp->ncp_DeviceStats.BadData++;
+                    KPRINTF(20, ("InverseLength mismatch\n"));
+                    return FALSE;
+                }
+                pktlen = pktptr[0]|((pktptr[1] & 0x07)<<8);
+            }
+            else if((pktptr[0] + pktptr[2] != 0xff) || (pktptr[1] + pktptr[3] != 0xff))
             {
                 ncp->ncp_DeviceStats.BadData++;
                 KPRINTF(20, ("InverseLength mismatch\n"));
                 return FALSE;
+            } else {
+                pktlen = pktptr[0]|(pktptr[1]<<8);
             }
-            pktlen = *pktptr++;
-            pktlen |= (*pktptr++)<<8;
-            pktptr += 2;
+            pktptr += 4;
             len -= 4;
-            if(len < ((pktlen + 1) & ~1))
+            /* frames are padded to an even length */
+            pktstep = (pktlen + 1) & ~1;
+            if(len < pktstep)
             {
                 KPRINTF(20, ("Pktlen %ld < len %ld\n", pktlen, len));
                 return FALSE;
             }
         } else {
             pktlen = len;
+            pktstep = len;
         }
         ncp->ncp_DeviceStats.PacketsReceived++;
 

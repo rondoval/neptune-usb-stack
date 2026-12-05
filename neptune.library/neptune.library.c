@@ -84,7 +84,6 @@ int libInit(struct PsdBase * ps)
 
         InitSemaphore(&ps->ps_ReentrantLock);
         InitSemaphore(&ps->ps_NotifyLock);
-        InitSemaphore(&ps->ps_StallRecoverySem);
         InitSemaphore(&ps->ps_MemPoolSem);
 
         if((ps->ps_MemPool = CreatePool(MEMF_CLEAR|MEMF_PUBLIC, 16384, 1024))) {
@@ -1763,6 +1762,7 @@ struct PsdDevice * (psdAllocDevice)(struct PsdHardware * phw asm("a0"), struct P
         pd->pd_MaxPktSize0 = 8;
 
         pInitSem(ps, &pd->pd_Lock, "Device");
+        InitSemaphore(&pd->pd_ClearLock);
 
         NewList(&pd->pd_Configs);
         NewList(&pd->pd_Descriptors);
@@ -2046,14 +2046,33 @@ BOOL (psdSetAltInterface)(struct PsdPipe * pp asm("a1"), struct PsdInterface * p
         ioerr = 0;
     }
     if((!ioerr) || (ioerr == UHIOERR_STALL)) {
+        LONG setioerr = ioerr;
+        BOOL nodata = FALSE;
         if(pp) {
             psdPipeSetup(pp, URTF_IN|URTF_STANDARD|URTF_INTERFACE,
                          USR_GET_INTERFACE, 0, ifnum);
             ioerr = psdDoPipe(pp, buf, 1);
+            /* a short control read is no error: the reply had no byte to compare */
+            nodata = (!ioerr) && (!psdGetPipeActual(pp));
         } else {
             buf[0] = altnum;
         }
-        if(!ioerr) {
+        if(nodata && (!setioerr)) {
+            /* The readback only confirms an acknowledged SET_INTERFACE, and some
+               devices answer it with no data (the WCH 1A86:809D hub): the
+               acknowledgement stands. */
+            psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                           "GET_INTERFACE(%ld) returned no data; taking the acknowledged switch to alt %ld.",
+                           ifnum, altnum);
+            buf[0] = altnum;
+            nodata = FALSE;
+        }
+        if(nodata) {
+            /* after a stalled SET_INTERFACE nothing says the device switched */
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "GET_INTERFACE(%ld) after the switch to alt %ld returned no data.",
+                           ifnum, altnum);
+        } else if(!ioerr) {
             if(altnum == buf[0]) {
                 KPRINTF(1, ("resorting list..."));
                 /*psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
@@ -2725,7 +2744,6 @@ static const struct PsdHCDOps pLegacyHCDOps =
 
 static void pSubmitPipeReq(struct PsdPipe *pp, struct IORequest *ioreq, struct PsdBase *ps);
 static void pCompletePipe(struct PsdPipe *pp);
-static void pStallRecoverySweep(struct PsdBase *ps);
 
 static LONG pCtxDoOp(struct PsdBase *ps, struct PsdPipe *pp, UWORD cmd, APTR op, ULONG len)
 {
@@ -3548,38 +3566,70 @@ static STRPTR pStallOwnerName(struct PsdDevice *pd, UWORD epnum, UWORD isin)
     return((STRPTR) "no class");
 }
 
-/* Test-and-clear one pd_EpHaltMask bit.  No retry on a failed clear: if the
-   endpoint halts again, delivery re-marks it.  Bits 0/16 (EP0) are never set.
-   One bit at a time, not the whole mask: a class clearing another endpoint
-   itself meanwhile still cancels that one (pSubmitPipe snoop) instead of
-   drawing a late duplicate under its resumed traffic.  The unlocked peek
-   keeps the semaphore to the bits actually marked; a bit it misses re-raises
-   ps_StallRecoveryReq.  Portability: one CPU (see pd_EpHaltMask). */
-static BOOL pTakeEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
+/* How long the library's clear of a halted endpoint waits for an answer the
+   device keeps NAKing: a working device answers a control request at once. */
+#define HALT_CLEAR_NAK_MS 1000
+
+/* Drop endpoints' halt marks: their clear has completed, failed or not, or a
+   class outside the tree sends its own.  No retry on a failed clear: if the
+   endpoint halts again, completion delivery marks it again.  Under Forbid(),
+   as the marking in pMarkStalledPipe(): the endpoints share the mask, and
+   neither the marking nor the snoop holds pd_ClearLock. */
+static void pUnmarkEpHalt(struct PsdDevice *pd, ULONG mask)
 {
-    if(!((pd->pd_EpHaltMask >> bit) & 1)) {
-        return(FALSE);
-    }
-    ObtainSemaphore(&ps->ps_StallRecoverySem);
-    BOOL marked = (pd->pd_EpHaltMask >> bit) & 1;
-    pd->pd_EpHaltMask &= ~(1UL << bit);
-    ReleaseSemaphore(&ps->ps_StallRecoverySem);
-    return(marked);
+    Forbid();
+    pd->pd_EpHaltMask &= ~mask;
+    Permit();
 }
 
-/* Send one CLEAR_FEATURE(ENDPOINT_HALT) and log the outcome.  An ordinary
-   control transfer on the normal pipe path: legacy HCDs snoop it to reset
-   their data toggle (usbhardware.doc), context HCDs re-arm the endpoint
-   host-side. */
-static void pClearEpHalt(struct PsdBase *ps, struct PsdPipe *pp, UWORD bit)
+/* Send one CLEAR_FEATURE(ENDPOINT_HALT) on a default pipe and drop the
+   endpoint's mark once it has completed; returns its error.  The caller holds
+   the device's pd_ClearLock: the endpoint gets no other clear meanwhile, and a
+   task submitting to it while it is marked waits on the lock until this one
+   has completed (pClearHaltBeforeTransfer).  PFF_HALTCLEAR keeps the
+   pSubmitPipe snoop from dropping the mark early, as the request is
+   submitted.  An ordinary control transfer on the normal pipe path: legacy
+   HCDs snoop it to reset their data toggle (usbhardware.doc), context HCDs
+   re-arm the endpoint host-side. */
+static LONG pSendHaltClear(struct PsdBase *ps, struct PsdPipe *pp, ULONG epaddr)
 {
-    struct PsdDevice *pd = pp->pp_Device;
+    psdPipeSetup(pp, URTF_STANDARD|URTF_ENDPOINT,
+                 USR_CLEAR_FEATURE, UFS_ENDPOINT_HALT, epaddr);
+    pp->pp_Flags |= PFF_HALTCLEAR;
+    LONG ioerr = psdDoPipe(pp, NULL, 0);
+
+    pp->pp_Flags &= ~PFF_HALTCLEAR;
+    pUnmarkEpHalt(pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
+    return(ioerr);
+}
+
+/* The library's clear of one marked endpoint, and its log line.  It goes out
+   on a short-lived default pipe of the calling task's own, as
+   pCtxDoOpOnDevice() does.  The caller holds pd_ClearLock and a pipe of its
+   own on the device, so the psdFreePipe() here cannot collect the device.
+   Without a port or a pipe the mark goes all the same: the transfer goes out,
+   and a halt that still stands is marked again at its completion. */
+static void pClearEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
+{
+    struct MsgPort *mp = CreateMsgPort();
+    struct PsdPipe *pp = mp ? psdAllocPipe(pd, mp, NULL) : NULL;
     LONG epnum = (LONG) PDEPHALT_EPNUM(bit);
     UWORD isin = (UWORD) PDEPHALT_ISIN(bit);
+    LONG ioerr = UHIOERR_OUTOFMEMORY;
 
-    psdPipeSetup(pp, URTF_STANDARD|URTF_ENDPOINT,
-                 USR_CLEAR_FEATURE, UFS_ENDPOINT_HALT, PDEPHALT_ADDR(bit));
-    LONG ioerr = psdDoPipe(pp, NULL, 0);
+    if(pp) {
+        psdSetAttrs(PGA_PIPE, pp,
+                    PPA_NakTimeout, TRUE,
+                    PPA_NakTimeoutTime, HALT_CLEAR_NAK_MS,
+                    TAG_END);
+        ioerr = pSendHaltClear(ps, pp, PDEPHALT_ADDR(bit));
+        psdFreePipe(pp);
+    } else {
+        pUnmarkEpHalt(pd, 1UL << bit);
+    }
+    if(mp) {
+        DeleteMsgPort(mp);
+    }
 
     if(!ioerr) {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
@@ -3597,87 +3647,6 @@ static void pClearEpHalt(struct PsdBase *ps, struct PsdPipe *pp, UWORD bit)
                    "Clearing halted endpoint %ld %s of %s failed: %s (%ld)",
                    epnum, isin ? "in" : "out", pd->pd_ProductStr,
                    psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-}
-
-/* Clear every endpoint halt still owed on one device (its pd_EpHaltMask bits).
-   pLinkPowerApply() shape: own port + transient EP0 pipe, no device lock -
-   lifetime comes from psdAllocPipe()'s pd_UseCnt, so pd must not be touched
-   after psdFreePipe(), which may run the deferred pFreeDevice(). */
-static void pStallRecoverDevice(struct PsdBase *ps, struct PsdDevice *pd)
-{
-    struct MsgPort *mp = CreateMsgPort();
-    struct PsdPipe *pp = mp ? psdAllocPipe(pd, mp, NULL) : NULL;
-
-    if(!pp) {
-        /* no port or pipe: drop the marks rather than retry in a tight loop;
-           a halt that still stands re-marks on the class's next submit */
-        ObtainSemaphore(&ps->ps_StallRecoverySem);
-        pd->pd_EpHaltMask = 0;
-        ReleaseSemaphore(&ps->ps_StallRecoverySem);
-    } else {
-        psdSetAttrs(PGA_PIPE, pp,
-                    PPA_NakTimeout, TRUE,
-                    PPA_NakTimeoutTime, 1000,
-                    TAG_END);
-        for(UWORD bit = 1; bit < 32; bit++) {
-            if(pTakeEpHalt(ps, pd, bit)) {
-                pClearEpHalt(ps, pp, bit);
-            }
-        }
-        psdFreePipe(pp); /* may collect a DELEXPUNGE device: pd is dead to us now */
-    }
-    if(mp) {
-        DeleteMsgPort(mp);
-    }
-}
-
-/* Clear the endpoint halts of one marked device per call.  Runs on the event
-   handler task (the one task that may block on the wire, like
-   pLinkPowerSweep).  The request flag is cleared first, so a stall landing
-   mid-sweep requests another sweep instead of being swallowed by this one.
-   One device, then back to the event loop with the request re-raised: a
-   device that re-stalls as fast as it is cleared (a class resubmitting onto a
-   persistently halted endpoint) must not trap the task in here. */
-static void pStallRecoverySweep(struct PsdBase *ps)
-{
-    struct PsdDevice *pd = NULL;
-
-    ps->ps_StallRecoveryReq = FALSE;   /* SMP: full fence after this store */
-
-    psdLockReadPBase();
-    while((pd = psdGetNextDevice(pd))) {
-        /* unlocked peek (TODO one CPU, see pd_EpHaltMask); a mark landing
-           after it re-raises ps_StallRecoveryReq for the next sweep */
-        if(!pd->pd_EpHaltMask) {
-            continue;
-        }
-        /* PDFF_SUSPENDED above all (see pLinkPowerSweep): a suspended
-           endpoint is quiesced, and psdDoPipe() would resume the device
-           just to send a clear.  Drop the marks; if the halt still stands
-           after resume, the class's resubmit re-stalls and re-marks. */
-        if((pd->pd_Flags & (PDFF_CONNECTED|PDFF_SUSPENDED|PDFF_DEAD|PDFF_DELEXPUNGE))
-           != PDFF_CONNECTED) {
-            ObtainSemaphore(&ps->ps_StallRecoverySem);
-            pd->pd_EpHaltMask = 0;
-            ReleaseSemaphore(&ps->ps_StallRecoverySem);
-            continue;
-        }
-        break;
-    }
-    psdUnlockPBase();
-
-    if(!pd) {
-        return;
-    }
-    /* pd outlives the unlock only because pFreeDevice() never frees a
-       PsdDevice (a removed one fails the clear as not connected) */
-    pStallRecoverDevice(ps, pd);
-
-    /* more devices may be marked: come straight back after the loop has
-       served its other work (an empty next pass simply ends it) */
-    ps->ps_StallRecoveryReq = TRUE;
-    SetSignal(1UL << ps->ps_EventHandler.ph_MsgPort->mp_SigBit,
-              1UL << ps->ps_EventHandler.ph_MsgPort->mp_SigBit);
 }
 
 static const struct PsdHCDOps pContextHCDOps =
@@ -3889,6 +3858,46 @@ LONG (psdGetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagIt
 }
 /* \\\ */
 
+/* /// "pSetInterval()" */
+/* The longest period of an isochronous endpoint, in frames or microframes:
+   bInterval 16, as a period of 2^(bInterval-1) */
+#define ISO_INTERVAL_MAX 32768
+
+/**
+ * pSetInterval - give an isochronous endpoint another period
+ * @ps: library base
+ * @pep: the endpoint
+ * @tags: psdSetAttrs()'s tags; EA_Interval is looked for
+ *
+ * EA_Interval, written: a class gives an isochronous endpoint another
+ * period than its descriptor's bInterval says, in frames or microframes as
+ * the tag reads. It has to be a power of two up to ISO_INTERVAL_MAX, as a
+ * bInterval can say no other. The controller driver is given it when the
+ * endpoint's alternate setting is selected next: a context HCD as the
+ * bInterval of that period, a classic one as the period in iouh_Interval.
+ * Any other period, or an endpoint of another type, changes nothing.
+ *
+ * Return: the number of tags taken, 0 or 1.
+ */
+static ULONG pSetInterval(struct PsdBase *ps, struct PsdEndpoint *pep, struct TagItem *tags)
+{
+    struct TagItem *ti = FindTagItem(EA_Interval, tags);
+    ULONG period = ti ? ti->ti_Data : 0;
+    UWORD raw = 1;
+
+    if((pep->pep_TransType != USEAF_ISOCHRONOUS) || !period || (period > ISO_INTERVAL_MAX) ||
+       (period & (period - 1))) {
+        return(0);
+    }
+    while((1UL << (raw - 1)) < period) {
+        raw++;
+    }
+    pep->pep_IntervalRaw = raw;
+    pep->pep_Interval = (UWORD) period;
+    return(1);
+}
+/* \\\ */
+
 /* /// "psdSetAttrsA()" */
 LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagItem * tags asm("a1"), struct PsdBase * ps asm("a6"))
 {
@@ -3969,6 +3978,7 @@ LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagIt
         UWORD maxstreams;
 
         count += PackStructureTags(psdstruct, packtab, tags);
+        count += pSetInterval(ps, pep, tags);
         maxstreams = pGetMaxStreamsForEndpoint(pep);
         pep->pep_MaxStreams = maxstreams;
         if (!maxstreams && pep->pep_StreamBase) {
@@ -4312,6 +4322,54 @@ BOOL (psdSetDeviceConfig)(struct PsdPipe * pp asm("a1"), UWORD cfgnum asm("d0"),
 }
 /* \\\ */
 
+/* /// "pSettleTicksFor()" */
+/* The event handler task's timer tick (pEventHandlerTask()), which also
+   counts a held device down */
+#define EVENT_TICK_MS 500
+#define MS_PER_SECOND 1000
+
+/* A device that must be left alone for a while after it has been enumerated:
+   class requests that reach it while it is still starting up can leave it in
+   a state it does not recover from until it is unplugged. */
+struct PsdSettleDevice
+{
+    UWORD psd_VendorID;   /* idVendor */
+    UWORD psd_ProductID;  /* idProduct */
+    UWORD psd_SettleMS;   /* how long the classes are kept from it, in ms */
+};
+
+static const struct PsdSettleDevice pSettleDevices[] =
+{
+    /* Behringer UMC204HD (seen on firmware 1.12): on about half of its cold
+       starts a class that talks to it in its first seconds leaves its audio
+       side stuck; it then never completes a sampling rate change or the
+       selection of a streaming alternate setting, and stops answering once
+       that request is abandoned. The IDs do not tell the firmware, so every
+       version is held; no other was tried */
+    { 0x1397, 0x0508, 10000 },
+};
+
+/**
+ * pSettleTicksFor - how long a device is held back from the classes
+ * @vendor: idVendor
+ * @product: idProduct
+ *
+ * Return: the event handler ticks the classes are kept from the device after
+ * its enumeration, or 0 for a device that needs no such time.
+ */
+static UWORD pSettleTicksFor(UWORD vendor, UWORD product)
+{
+    ULONG i;
+
+    for(i = 0; i < (sizeof(pSettleDevices) / sizeof(pSettleDevices[0])); i++) {
+        if((pSettleDevices[i].psd_VendorID == vendor) && (pSettleDevices[i].psd_ProductID == product)) {
+            return((UWORD) ((pSettleDevices[i].psd_SettleMS + EVENT_TICK_MS - 1) / EVENT_TICK_MS));
+        }
+    }
+    return(0);
+}
+/* \\\ */
+
 /* /// "psdEnumerateDevice()" */
 struct PsdDevice * (psdEnumerateDevice)(struct PsdPipe * pp asm("a1"), struct PsdBase * ps asm("a6"))
 {
@@ -4540,6 +4598,21 @@ struct PsdDevice * (psdEnumerateDevice)(struct PsdPipe * pp asm("a1"), struct Ps
     pStripString(ps, pd->pd_MnfctrStr);
     pStripString(ps, pd->pd_ProductStr);
     pStripString(ps, pd->pd_SerNumStr);
+
+    /* a device that needs time to itself: the class scan passes over it
+       (psdHubClassScan) until the event handler has counted it down
+       (pSettleSweep). Only with that task running, or nobody would release
+       it. The task is started when the stack is (libOpen), before any
+       hardware is added, so this leaves out only a stack whose task could
+       not be started. */
+    pd->pd_SettleTicks = ps->ps_EventHandler.ph_Task ? pSettleTicksFor(pd->pd_VendorID, pd->pd_ProductID) : 0;
+    if(pd->pd_SettleTicks) {
+        ps->ps_SettleReq = TRUE;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                       "Leaving '%s' alone for %ld s while it starts up.",
+                       pd->pd_ProductStr,
+                       ((ULONG) pd->pd_SettleTicks * EVENT_TICK_MS + MS_PER_SECOND - 1) / MS_PER_SECOND);
+    }
 
     /* get custom name of device */
     pLockSemExcl(ps, &ps->ps_ConfigLock); // Exclusive lock to avoid deadlock situation when promoting read to write
@@ -6179,17 +6252,60 @@ static void pTransferBegin(struct PsdPipe *pp, struct PsdBase *ps)
 }
 /* \\\ */
 
+/**
+ * pClearHaltBeforeTransfer - send a halted endpoint's clear before a transfer to it
+ * @pp: the pipe the transfer goes out on
+ * @ps: library base
+ *
+ * The library's one clear of a halted endpoint (library doc 5.8) goes out
+ * on the task submitting the next transfer to it, as pTransferBegin() wakes
+ * a suspended device: call after pTransferBegin(), right before the submit.
+ * Completion delivery marked the endpoint (pMarkStalledPipe).  The clear
+ * runs under the device's pd_ClearLock and drops the mark once it has
+ * completed, so another task submitting to the endpoint meanwhile waits on
+ * the lock, then finds nothing to clear: one clear per halt, and no transfer
+ * to the endpoint before it has completed.  Bulk and interrupt pipes only: a
+ * mark never names EP0, and an isochronous endpoint of another alternate
+ * setting may share a marked address.  The common case, a device with no
+ * mark at all, costs one test; the unlocked peeks assume one CPU (see
+ * pd_EpHaltMask).  A mark is set at the completion delivering the halt,
+ * before the class can see it.
+ */
+static void pClearHaltBeforeTransfer(struct PsdPipe *pp, struct PsdBase *ps)
+{
+    struct PsdEndpoint *pep = pp->pp_Endpoint;
+    struct PsdDevice *pd = pp->pp_Device;
+
+    if(!pd->pd_EpHaltMask || !pep ||
+       ((pep->pep_TransType != USEAF_BULK) && (pep->pep_TransType != USEAF_INTERRUPT))) {
+        return;
+    }
+    UWORD bit = PDEPHALT_BIT(pep->pep_EPNum, pep->pep_Direction);
+
+    if(!((pd->pd_EpHaltMask >> bit) & 1)) {
+        return;
+    }
+    ObtainSemaphore(&pd->pd_ClearLock);
+    if((pd->pd_EpHaltMask >> bit) & 1) {
+        pClearEpHalt(ps, pd, bit);
+    }
+    ReleaseSemaphore(&pd->pd_ClearLock);
+}
+/* \\\ */
+
 /* Note a halted bulk/interrupt endpoint at completion delivery: most classes
  * never send the CLEAR_FEATURE(ENDPOINT_HALT) the device needs, so the
- * event handler task clears it on their behalf (pStallRecoverySweep).  The
+ * library sends it on their behalf, before the next transfer to the endpoint
+ * goes out (pClearHaltBeforeTransfer).  The
  * device halted it (STALL), or the host controller did (BABBLE, XACTERROR,
  * SPLITERROR - usbhcd_common.h): then the device's endpoint runs, but its data
  * toggle or sequence number no longer matches the one the HCD just reset, and
  * the clear resyncs it.  A stream pipe is no exception: an error halts the
  * whole pipe and every stream on it, and the halt is removed the same way
  * (USB 3.2 4.4.6.4); the clear also puts the device's stream state machine
- * back to its start.  A context HCD sends nothing on the endpoint until the
- * clear has completed, so it never lands under traffic.  EP0 protocol stalls
+ * back to its start.  Transfers queued on the endpoint before it halted wait
+ * in a context HCD until the clear has completed, 2 s at most (ABI doc 11),
+ * so it does not land under them.  EP0 protocol stalls
  * clear themselves on the next SETUP and iso endpoints have no halt state, so
  * both stay out; so do root hubs (HCD-emulated endpoints).
  * Non-blocking: runs on whatever task delivers the completion. */
@@ -6197,7 +6313,6 @@ static void pMarkStalledPipe(struct PsdPipe *pp)
 {
     struct PsdEndpoint *pep = pp->pp_Endpoint;
     struct PsdDevice *pd = pp->pp_Device;
-    struct PsdBase *ps = pd->pd_Hardware->phw_Base;
     LONG ioerr = pp->pp_IOReq.iouh_Req.io_Error;
     BOOL halted = (ioerr == UHIOERR_STALL) || (ioerr == UHIOERR_BABBLE) ||
                   (ioerr == UHIOERR_XACTERROR) || (ioerr == UHIOERR_SPLITERROR);
@@ -6215,19 +6330,11 @@ static void pMarkStalledPipe(struct PsdPipe *pp)
         return;
     }
 
-    ObtainSemaphore(&ps->ps_StallRecoverySem);
+    /* Forbid(), not pd_ClearLock: completion delivery may not wait for a
+       clear, and the endpoints share the mask (pUnmarkEpHalt) */
+    Forbid();
     pd->pd_EpHaltMask |= PDEPHALT_MASK(pep->pep_EPNum, pep->pep_Direction);
-    ReleaseSemaphore(&ps->ps_StallRecoverySem);
-
-    /* Order matters: mask, then flag (the sweep clears the flag, then reads
-       masks).  The wake is latency only (the loop polls the flag anyway), but a class
-       resubmitting onto the endpoint it left halted spins until the halt clears
-       - too long to wait for the 500 ms tick. */
-    ps->ps_StallRecoveryReq = TRUE;
-    if(ps->ps_EventHandler.ph_Task) {
-        Signal(ps->ps_EventHandler.ph_Task,
-               1UL << ps->ps_EventHandler.ph_MsgPort->mp_SigBit);
-    }
+    Permit();
 }
 
 /* THE completion delivery funnel: every pipe finishes here, whatever path it
@@ -6355,20 +6462,19 @@ static void pSubmitPipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct IORequest *ioreq;
 
-    /* any clear-halt reaching the wire - psdClearEndpointHalt() or a
-       raw request from an out-of-tree class - drops the library's own pending
-       recovery of that endpoint (pStallRecoverySweep).  Without it every stall a
-       class handles itself would draw a second clear and a WARN blaming it; a
-       late duplicate would also reset the data toggle under resumed traffic. */
-    if(!pp->pp_Endpoint) {
+    /* a raw clear-halt from a class outside the tree drops the endpoint's
+       halt mark as it is submitted: the class clears the endpoint itself, and
+       the library's own clear before its next transfer would be a second one,
+       which resets the data toggle again and makes some devices drop what
+       they had queued.  A clear sent under pd_ClearLock (PFF_HALTCLEAR)
+       drops the mark once it has completed instead (pSendHaltClear). */
+    if(!pp->pp_Endpoint && !(pp->pp_Flags & PFF_HALTCLEAR)) {
         struct UsbSetupData *usd = &pp->pp_IOReq.iouh_SetupData;
         if((usd->bmRequestType == (URTF_STANDARD|URTF_ENDPOINT)) &&
            (usd->bRequest == USR_CLEAR_FEATURE) &&
            (usd->wValue == AROS_WORD2LE(UFS_ENDPOINT_HALT))) {
             UWORD epaddr = AROS_WORD2LE(usd->wIndex);
-            ObtainSemaphore(&ps->ps_StallRecoverySem);
-            pp->pp_Device->pd_EpHaltMask &= ~PDEPHALT_MASKADDR(epaddr);
-            ReleaseSemaphore(&ps->ps_StallRecoverySem);
+            pUnmarkEpHalt(pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
         }
     }
 
@@ -6420,6 +6526,7 @@ LONG (psdDoPipe)(struct PsdPipe * pp asm("a1"), APTR data asm("a0"), ULONG len a
            It also wakes a suspended device, which can use this pipe, so data
            and length are filled in after it. */
         pTransferBegin(pp, ps);
+        pClearHaltBeforeTransfer(pp, ps);
         pp->pp_IOReq.iouh_Data = data;
         pp->pp_IOReq.iouh_Length = len;
         if(!pp->pp_Endpoint) {
@@ -6443,6 +6550,7 @@ void (psdSendPipe)(struct PsdPipe * pp asm("a1"), APTR data asm("a0"), ULONG len
     KPRINTF(2, ("psdSendPipe(0x%08lx, 0x%08lx, %ld)\n", pp, data, len));
     if(pd->pd_Flags & PDFF_CONNECTED) {
         pTransferBegin(pp, ps);  /* before the submit, data and length: see psdDoPipe() */
+        pClearHaltBeforeTransfer(pp, ps);
         pp->pp_IOReq.iouh_Data = data;
         pp->pp_IOReq.iouh_Length = len;
         if(!pp->pp_Endpoint) {
@@ -6623,11 +6731,16 @@ LONG (psdClearEndpointHalt)(struct PsdPipe * pp asm("a1"), ULONG epaddr asm("d0"
         return(UHIOERR_BADPARAMS);
     }
 
-    /* The pending recovery for this endpoint is cancelled by the pSubmitPipe
-       snoop, on the very request below. */
-    psdPipeSetup(pp, URTF_STANDARD|URTF_ENDPOINT,
-                 USR_CLEAR_FEATURE, UFS_ENDPOINT_HALT, epaddr);
-    return(psdDoPipe(pp, NULL, 0));
+    /* Under the device's pd_ClearLock, as the library's own clear: the
+       endpoint gets no other clear meanwhile, and its halt mark goes once
+       this one has completed, so the library sends no second one before the
+       next transfer to it.  A clear a class asks for is always sent. */
+    struct PsdDevice *pd = pp->pp_Device;
+
+    ObtainSemaphore(&pd->pd_ClearLock);
+    LONG ioerr = pSendHaltClear(ps, pp, epaddr);
+    ReleaseSemaphore(&pd->pd_ClearLock);
+    return(ioerr);
 }
 /* \\\ */
 
@@ -7404,10 +7517,98 @@ LONG (psdStopRTIso)(struct PsdRTIsoHandler * prt asm("a1"), struct PsdBase * ps 
 
 /* *** Classes *** */
 
+/* /// "pNextPathPart()" */
+/**
+ * pNextPathPart - skip the first component of a path
+ * @path: an AmigaDOS path or file name
+ *
+ * Return: @path after its first ':' or '/', or its terminator if it has
+ * neither ("DEVS:USBClasses/hid.usbclass" gives "USBClasses/hid.usbclass",
+ * "hid.usbclass" gives "").
+ */
+static STRPTR pNextPathPart(STRPTR path)
+{
+    while(*path) {
+        if((*path == '/') || (*path == ':')) {
+            return(path + 1);
+        }
+        ++path;
+    }
+    return(path);
+}
+/* \\\ */
+
+/* /// "pOpenClassInDrawer()" */
+/**
+ * pOpenClassInDrawer - open a class named by its bare file name from the class drawer
+ * @ps: library base
+ * @name: the class as given to psdAddClass()
+ * @vers: minimum version
+ *
+ * A bare name ("hub.usbclass") is what a stack started from ROM records for
+ * its ROM-resident classes, and OpenLibrary() looks for a bare name only in
+ * memory and LIBS:. On a boot without those residents the class lives in
+ * NEP_CLASSDRAWER, as psdAddHardware() finds HCDs in theirs. Only once DOS
+ * is up: before that nothing can be loaded, and the ROM startup's probe for
+ * hid.usbclass is expected to fail quietly.
+ *
+ * Return: the class's library base, or NULL if @name is not a bare name,
+ * DOS is not up yet, or the drawer does not hold the class.
+ */
+static struct Library *pOpenClassInDrawer(struct PsdBase *ps, STRPTR name, ULONG vers)
+{
+    char path[NEP_DRIVERPATHMAX];
+
+    if(!*name || strchr((const char *) name, ':') || strchr((const char *) name, '/') ||
+       !pOpenDOS(ps)) {
+        return(NULL);
+    }
+    psdSafeRawDoFmt(path, sizeof(path), NEP_CLASSDRAWER "/%s", name);
+    return(OpenLibrary(path, vers));
+}
+/* \\\ */
+
+/* /// "pOpenClass()" */
+/**
+ * pOpenClass - open a class driver for psdAddClass()
+ * @ps: library base
+ * @path: the class as given: a path, or a bare file name
+ * @vers: minimum version
+ * @opened: set to the part of @path the class was found by
+ *
+ * @path is tried as given, then each tail of it ("DEVS:USBClasses/hid.usbclass",
+ * "USBClasses/hid.usbclass", "hid.usbclass"), then a bare name in the class
+ * drawer. A class that cannot be opened is logged once DOS is up.
+ *
+ * Return: the class's library base, or NULL.
+ */
+static struct Library *pOpenClass(struct PsdBase *ps, STRPTR path, ULONG vers, STRPTR *opened)
+{
+    STRPTR name;
+    struct Library *cls;
+
+    for(name = path; *name; name = pNextPathPart(name)) {
+        if((cls = OpenLibrary(name, vers))) {
+            *opened = name;
+            return(cls);
+        }
+    }
+    if((cls = pOpenClassInDrawer(ps, path, vers))) {
+        *opened = path;
+        return(cls);
+    }
+    if(*path && DOSBase) {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Cannot open class %s.", path);
+    }
+    return(NULL);
+}
+/* \\\ */
+
 /* /// "psdAddClass()" */
 struct PsdUsbClass * (psdAddClass)(STRPTR name asm("a1"), ULONG vers asm("d0"), struct PsdBase * ps asm("a6"))
 {
-    struct Library *cls = NULL;
+    struct Library *cls;
     struct PsdUsbClass *puc;
     IPTR pri = 0;
     STRPTR desc;
@@ -7415,17 +7616,7 @@ struct PsdUsbClass * (psdAddClass)(STRPTR name asm("a1"), ULONG vers asm("d0"), 
 
     KPRINTF(5, ("psdAddClass(%s, %ld)\n", name, vers));
 
-    while(*name) {
-        if((cls = OpenLibrary(name, vers))) {
-            break;
-        }
-        do {
-            if((*name == '/') || (*name == ':')) {
-                ++name;
-                break;
-            }
-        } while(*(++name));
-    }
+    cls = pOpenClass(ps, origname, vers, &name);
     if(cls) {
         Forbid();
         if(FindName(&ps->ps_Classes, cls->lib_Node.ln_Name)) {
@@ -7981,6 +8172,51 @@ static STRPTR pCopyForcedBinding(struct PsdBase *ps, STRPTR devid, STRPTR ifid, 
 }
 /* \\\ */
 
+/* /// "pWakeForBinding()" */
+/**
+ * pWakeForBinding - wake a suspended device a class scan is about to offer
+ * @ps: library base
+ * @pd: the device
+ * @hasifbinding: the number of the configuration with an interface binding,
+ *                0 for none
+ *
+ * The device is woken if it is suspended and has something to offer: no
+ * interface binding yet, or an unbound interface of the configuration its
+ * bindings fix. A class may bind on a task of its own that the scanning
+ * task waits for, and that task's first transfer would wake the device
+ * through its hub's class: on the hub's own task, which is the one scanning
+ * and waiting. Here the hub's task wakes it itself. A device with nothing
+ * to offer stays asleep.
+ *
+ * A resume that fails is not handled: the scan goes on, and a class that
+ * then binds wakes the device with its first transfer, as before.
+ */
+static void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd, UWORD hasifbinding)
+{
+    struct PsdConfig *pc;
+    struct PsdInterface *pif;
+    BOOL offers = !hasifbinding;
+
+    if(!(pd->pd_Flags & PDFF_SUSPENDED)) {
+        return;
+    }
+    pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
+    while(pc->pc_Node.ln_Succ && !offers) {
+        if(pc->pc_CfgNum == hasifbinding) {
+            pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
+            while(pif->pif_Node.ln_Succ && !offers) {
+                offers = !pif->pif_IfBinding;
+                pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
+            }
+        }
+        pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
+    }
+    if(offers) {
+        psdResumeDevice(pd);
+    }
+}
+/* \\\ */
+
 /* /// "psdHubClassScan()" */
 void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
@@ -7995,9 +8231,16 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
     BOOL mainif;
     STRPTR owner;
     UBYTE ownerbuf[64];   /* forced class name, a copy (pCopyForcedBinding) */
+    UBYTE devownerbuf[64]; /* the class forced on the device, when it took no device binding */
+    STRPTR devowner = NULL;
 
     KPRINTF(5, ("psdClassScan()\n"));
 
+    if(pd->pd_SettleTicks) {
+        /* still starting up: no class is offered it until pSettleSweep() has
+           counted it down and asked its hub for this scan again */
+        return;
+    }
     if(!(mp = CreateMsgPort())) {
         return;
     }
@@ -8024,6 +8267,7 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
             }
             pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
         }
+        pWakeForBinding(ps, pd, hasifbinding);
 
         owner = pCopyForcedBinding(ps, pd->pd_IDString, NULL, ownerbuf, sizeof(ownerbuf));
         if((!hasifbinding) && owner) {
@@ -8034,16 +8278,21 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
                         pd->pd_ClsBinding = puc;
                         puc->puc_UseCnt++;
                         psdSendEvent(EHMB_ADDBINDING, pd, NULL);
-                    } else {
-                        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                       "Forced device binding of %s to %s failed.", pd->pd_ProductStr, owner);
                     }
                     break;
                 }
                 puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
             }
-            /* no more scanning required, abort here */
-            break;
+            if(pd->pd_DevBinding) {
+                /* no more scanning required, abort here */
+                break;
+            }
+            /* The forced class took no device binding: it may be one that binds
+               interfaces. The scan below offers the device's interfaces to that
+               class alone; the failure is reported only when that binds nothing. */
+            strncpy((char *) devownerbuf, (const char *) owner, sizeof(devownerbuf) - 1);
+            devownerbuf[sizeof(devownerbuf) - 1] = 0;
+            devowner = devownerbuf;
         }
 
         /* Second attempt */
@@ -8086,6 +8335,14 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
                                             puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
                                             continue;
                                         }
+                                    } else if(devowner) {
+                                        /* a class forced on the device: only it is asked, and
+                                           it chooses which of the interfaces are its own */
+                                        if(strcmp((const char *) devowner, puc->puc_ClassName)) {
+                                            puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
+                                            continue;
+                                        }
+                                        binding = (APTR) usbDoMethod(UCM_AttemptInterfaceBinding, pif);
                                     } else {
                                         binding = (APTR) usbDoMethod(UCM_AttemptInterfaceBinding, pif);
                                     }
@@ -10322,6 +10579,7 @@ BOOL pGetDevConfig(struct PsdPipe *pp)
                         case UDT_OTHERSPEED_QUALIFIER:
                         case UDT_INTERFACE_POWER:
                         case UDT_OTG:
+                        case UDT_INTERFACE_ASSOCIATION:
                             //psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Skipping descriptor %02lx (pc=0x%08lx, pif=0x%08lx altpif=0x%08lx).", dbuf[1], pc, pif, altif);
                             KPRINTF(1, ("Skipping unknown descriptor %ld.\n", dbuf[1]));
                             break;
@@ -10858,7 +11116,7 @@ void pDeviceTask()
            live in, since a bare name alone is only looked for in DEVS: (exec
            OpenDevice autodoc). Forbid covers the lookup only: the driver's Open
            vector may Wait. */
-        char path[108];
+        char path[NEP_DRIVERPATHMAX];
         STRPTR devname = phw->phw_DevName;
         Forbid();
         BOOL inmem = (FindName(&EXEC_BASE_NAME->DeviceList, devname) != NULL);
@@ -11046,12 +11304,81 @@ void pDeviceTask()
 }
 /* \\\ */
 
+/* /// "pIsBound()" */
+/* TRUE when a class has the device, or an interface of its current
+   configuration.  Called with the base lock held. */
+static BOOL pIsBound(struct PsdDevice *pd)
+{
+    struct PsdInterface *pif;
+
+    if(pd->pd_DevBinding) {
+        return TRUE;
+    }
+    pif = (struct PsdInterface *) pd->pd_CurrentConfig->pc_Interfaces.lh_Head;
+    while(pif->pif_Node.ln_Succ) {
+        if(pif->pif_IfBinding) {
+            return TRUE;
+        }
+        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
+    }
+    return FALSE;
+}
+/* \\\ */
+
+/* /// "pSettleSweep()" */
+/**
+ * pSettleSweep - count held devices down and release the ones whose time is up
+ * @ps: library base
+ *
+ * Run by the event handler task on each of its ticks while ps_SettleReq is
+ * set. A device held back at its enumeration (pd_SettleTicks) loses one
+ * tick; at zero its hub is asked for a class scan, which now offers it to
+ * the classes. The request is dropped before the walk and raised again only
+ * for a device still held, so an enumeration that raises it meanwhile is
+ * never overwritten.
+ */
+static void pSettleSweep(struct PsdBase *ps)
+{
+    struct PsdHardware *phw;
+    struct PsdDevice *pd;
+    struct PsdDevice *hub;
+    struct PsdUsbClass *puc;
+
+    ps->ps_SettleReq = FALSE;
+    psdLockReadPBase();
+    phw = (struct PsdHardware *) ps->ps_Hardware.lh_Head;
+    while(phw->phw_Node.ln_Succ) {
+        pd = (struct PsdDevice *) phw->phw_Devices.lh_Head;
+        while(pd->pd_Node.ln_Succ) {
+            if(pd->pd_SettleTicks) {
+                pd->pd_SettleTicks--;
+                hub = pd->pd_Hub;
+                if(pd->pd_SettleTicks) {
+                    ps->ps_SettleReq = TRUE;
+                } else if(hub && hub->pd_DevBinding && (puc = hub->pd_ClsBinding)) {
+                    usbDoMethod(UCM_HubClassScan, hub->pd_DevBinding);
+                }
+            }
+            pd = (struct PsdDevice *) pd->pd_Node.ln_Succ;
+        }
+        phw = (struct PsdHardware *) phw->phw_Node.ln_Succ;
+    }
+    psdUnlockPBase();
+}
+/* \\\ */
+
 /* /// "pIdleSuspendSweep()" */
 /* One pass of the idle auto-suspend sweep, run once a second by the event
    handler task while power saving is on: suspend every configured non-hub
-   device that has no IO in flight (pd_IOBusyCount), has been idle for longer
-   than pgc_SuspendTimeout and whose bound classes all say they can take it
-   (pgc_ForceSuspend overrides that for a device that can remote-wake).
+   device that a class has bound, that has no IO in flight (pd_IOBusyCount),
+   has been idle for longer than pgc_SuspendTimeout and whose bound classes all
+   say they can take it (pgc_ForceSuspend overrides that for a device that can
+   remote-wake, but not the binding).
+
+   A device no class has taken stays awake: nobody uses it, and nobody would
+   serve its wake.  Some devices also do not come back from a suspend until
+   they are power-cycled (a Realtek RTL8761B Bluetooth controller among them),
+   and could then never be bound by a class loaded later.
 
    Hubs stay excluded, deliberately.  A suspended hub cannot see its own
    disconnection - EP1 is aborted and re-armed from exactly one place gated on
@@ -11091,6 +11418,9 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             }
             if(pd->pd_NotifyCfg.ntc_NoAutoSuspend) {
                 continue; /* the user pinned this one awake */
+            }
+            if(!pIsBound(pd)) {
+                continue; /* no class has taken it: see above */
             }
             if(pd->pd_IOBusyCount) {
                 continue;
@@ -11272,7 +11602,7 @@ void pEventHandlerTask()
                         }
                         Permit();
 
-                        ph->ph_TimerIOReq->tr_time.tv_micro = 500*1000;
+                        ph->ph_TimerIOReq->tr_time.tv_micro = EVENT_TICK_MS * 1000;
                         SendIO(&ph->ph_TimerIOReq->tr_node);
                         sigmask = (1UL<<ph->ph_MsgPort->mp_SigBit)|(1UL<<ph->ph_TimerMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
                         counter = 0;
@@ -11285,11 +11615,6 @@ void pEventHandlerTask()
                                 /* someone changed the link power policy; this
                                    task is the one that may block on the wire */
                                 pLinkPowerSweep(ps);
-                            }
-                            if(ps->ps_StallRecoveryReq) {
-                                /* a stalled endpoint was delivered whose class
-                                   may never clear the halt (pMarkStalledPipe) */
-                                pStallRecoverySweep(ps);
                             }
                             while((pen = (struct PsdEventNote *) GetMsg(ph->ph_MsgPort))) {
                                 switch(pen->pen_Event) {
@@ -11309,9 +11634,12 @@ void pEventHandlerTask()
                             if(CheckIO(&ph->ph_TimerIOReq->tr_node)) {
                                 BOOL startnotify;
                                 WaitIO(&ph->ph_TimerIOReq->tr_node);
-                                ph->ph_TimerIOReq->tr_time.tv_micro = 500*1000;
+                                ph->ph_TimerIOReq->tr_time.tv_micro = EVENT_TICK_MS * 1000;
                                 SendIO(&ph->ph_TimerIOReq->tr_node);
                                 counter++;
+                                if(ps->ps_SettleReq) {
+                                    pSettleSweep(ps);
+                                }
                                 startnotify = !((counter & 3) || ps->ps_Notify.nt_Task);
                                 if((ps->ps_GlobalCfg->pgc_PopupDeviceNew == PGCP_NEVER) &&
                                         (!ps->ps_GlobalCfg->pgc_PopupDeviceDeath) &&

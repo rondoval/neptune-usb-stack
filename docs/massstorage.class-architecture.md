@@ -86,8 +86,9 @@ flowchart TB
 | **UAS transport** | Tagged IUs over stream pipes; async tag engine plus a synchronous path; ABORT TASK ladder | `nScsiDirectUAS`, `nUasDoCommand`, `nUasSubmitTag`, `nUasReapTags`, `nUasProcessQuarantine`, `nUasDrainTags`, `nUasInitTags`, `struct UasTag` |
 | **Removable task** | Media polling, disk-change edges, mount dispatch, boot-gate verdict, auto-unmount | `nRemovableTask`, `nRTPollMedia`, `nRTMountPass`, `nRTDOSArrived`, `nIOCmdTunnel` (`massstorage_removable.c`) |
 | **Mount glue** | Builds one recipe per filesystem from config and calls the mounter | `nMountDrive`, `MSFsTable`, `nFillMountFS`, `nCDFSCaps` |
-| **Mounter** | Partition parsing, filesystem resolution, naming, node creation | `MountDrive`, `probe_unit`, `mnt_scan_rdb`, `mnt_scan_legacy`, `mnt_scan_cd`, `mnt_mount_volume`, `attach_fs` (`mounter/`) |
-| **Unmount and eject** | Reactive unmount of a gone unit; verified device-wide eject | `nUnmountPartition`, `nRemoveDosNode`, `nSafeEjectDevice`, `nInhibitAll`, `nQuiesceDevice` |
+| **Mounter** | Partition parsing, filesystem resolution, naming, node creation | `MountDrive`, `probe_unit`, `mnt_read_table`, `mnt_scan_rdb`, `mnt_scan_legacy`, `mnt_scan_cd`, `mnt_mount_volume`, `mnt_attach_fs` (`mounter/mount/`) |
+| **Virtual drives** | `usbscsivd.device`: one unit per Emu68 virtual drive on a medium, forwarding to `usbscsi.device`; the write fence on the parent unit | `nh_VDrive`, `ncm_VDriveParent` (the unit's handle there), `nVDriveMediaChanged`, `nVDriveFence` (`dev.c`), `nReplyIO` (every reply), `VDriveRefresh` (`mounter/vdrive/vdrive.c`), `VDriveWriteAllowed`, `VDriveScsiAllowed` (`mounter/vdrive/vdrive_fence.c`), `VDriveComplete` (`mounter/vdrive/vdrive_forward.c`) |
+| **Unmount and eject** | Reactive unmount of a gone unit; verified device-wide eject | `nUnmountPartition`, `nUnlistNextNode`, `nInhibitHandler`, `nHandlerVolume`, `nRetireHandler`, `nAbandonHandler`, `nRelistKeptNodes`, `nRemountKeptNodes`, `nSafeEjectDevice`, `nUnlistEjectNodes`, `nInhibitAll`, `nQuiesceDevice` (`massstorage_unmount.c`) |
 | **Config and GUI** | Per-device and per-LUN IFF chunks, reload on prefs change, MUI window | `ClsDevCfg`, `ClsUnitCfg`, `nLoadBindingConfig`, `nReapplyConfig`, `nStoreConfig`, `nGUITask`, `AutoDetectMaxTransfer` |
 
 **Units outlive bindings.** A unit is freed only in `libExpunge`; a re-plugged device is matched
@@ -217,9 +218,11 @@ size), takes the synchronous path. `nGetGeometry` combines READ CAPACITY and the
 pages; `nFakeGeometry` builds a CHS layout by factoring the block count when the device gives
 nothing usable.
 
-`devAbortIO` removes a request still in the FIFO, or flags its UAS tag (`ut_AbortReq` +
-`nWakeTransport`) so it completes with `IOERR_ABORTED` through the normal reap; a request being
-executed synchronously cannot be aborted. `CMD_RESET` and `CMD_FLUSH` drain the engine and fail
+`devAbortIO` removes a request not yet started, from the unit port or the FIFO, or flags its UAS
+tag (`ut_AbortReq` + `nWakeTransport`) so it completes with `IOERR_ABORTED` through the normal
+reap; a request being executed synchronously cannot be aborted. A request stays on the port until
+the unit task next wakes, which on BOT is only after the command it is executing, so the port is
+where most queued requests are found. `CMD_RESET` and `CMD_FLUSH` drain the engine and fail
 everything queued.
 
 ### 5.3 The SCSI layer and learned quirks
@@ -356,14 +359,18 @@ link's ceiling (~400 MB/s).
 
 | | BOT | CBI / CB | UAS |
 |---|---|---|---|
-| Stall | data or CSW stall: clear the halt, continue to status; CBW stall: `nBulkClear`, resend | data stall cleared and accepted; status stall cleared; ADSC stall: `nBulkClear`, resend | a pipe error like any other: tag quarantined |
+| Stall | data or CSW stall: accepted, the library clears it, continue to (or re-read) the status; CBW stall: clear bulk IN, resend | data and status stalls accepted, the library clears them; ADSC stall: `nBulkClear`, resend | a pipe error like any other: tag quarantined |
 | Transfer failure | `nBulkReset`: class reset (once it fails, never again on that device), then clear both bulk halts | `nBulkReset` with the CBI command-block reset | tag quarantined, ABORT TASK ladder (§5.6) |
 | NAK timeout | treated as any failure: reset, then the one autoretry | same | host-side kill, so quarantine |
 | Command retry | one, if the caller set the autoretry flag; not on NOT READY or ILLEGAL REQUEST sense | one, if requested | one, on UNIT ATTENTION only |
 | Device gone | `ncm_DenyRequests` or a CBW timeout ends the command as a phase error, no reset | same | `nUasClaimTag` bails when the engine is gone |
 
-Clearing a halt goes through the library's `psdClearEndpointHalt`, which also cancels the library's
-own pending stall recovery for that endpoint. The NAK timeout is a deadline on each transfer from
+A halt the library reported (a stalled transfer) is the library's to clear, and it clears it before
+the class's next transfer on the endpoint goes out: a clear of the class's own would be a second one,
+which some sticks answer by dropping the status block they had queued (a NAK timeout, then a phase
+error where a CHECK CONDITION was due). The clears the protocols ask for on their own (reset
+recovery, the `PFF_CLEAR_EP` quirk, bulk IN after a CBW stall) go through the library's
+`psdClearEndpointHalt`, which stands for the library's clear of that endpoint. The NAK timeout is a deadline on each transfer from
 submit, so it is in effect the command timeout (rule 8).
 
 ### 5.8 Media change and mounting
@@ -380,7 +387,7 @@ flowchart TD
     REM -->|"no"| PASS
     EDGE --> PASS{"ChangeCount moved, or remount pending?"}
     PASS -->|"no"| NEXT["next unit"]
-    PASS -->|"media changed"| ANN["refresh write protect; Cause every disk-change interrupt"]
+    PASS -->|"media changed"| ANN["refresh write protect; Cause every disk-change interrupt; rescan virtual drives"]
     PASS -->|"remount only"| MOUNT
     ANN --> MOUNT["ready and not ejected: probe block size if unknown, nMountDrive"]
     MOUNT --> NEXT
@@ -414,6 +421,17 @@ flowchart TD
   so after DOS the configured handler wins over a ROM CD filesystem registered on the same dostype.
   `nCDFSCaps` adds the any-format and audio-disc flags only when the handler is ODFileSystem.
   RDB partitions keep their own names and environment.
+- **Virtual drives.** An MBR `0x76` or Emu68-GPT partition holds a whole RDB disk. The mounter
+  skips it on `usbscsi.device`; on a media change `nVDriveMediaChanged` rescans the medium
+  (`VDriveRefresh`), which makes each one a unit of `usbscsivd.device` (created by the first found,
+  numbered unit × 10 + slot) and fences its blocks on our unit. `nMountDrive` then mounts those
+  units' RDBs, under the same per-LUN RDB and boot switches, and counts them with the unit's own. A
+  gone or ejected medium takes them offline (`VDriveParentGone`); so does the unit task's exit. The
+  DOS-arrival pass does not rescan: only a real change does.
+- **The fence.** `devBeginIO` asks `nVDriveFence` before queuing a write, format or
+  `HD_SCSICMD`: into a virtual drive's blocks they complete with `TDERR_WriteProt`, or
+  `HFERR_BadStatus` with DATA PROTECT sense, unless they come from `usbscsivd.device` itself.
+  Reads are never fenced.
 - **Naming.** A recipe name gets a unit digit and is bumped past collisions (`fix_name_collision`);
   a volume whose device, unit and extent already have a node is skipped (`is_extent_mounted`).
 - **DMA alignment.** The bind caches the HCD's `HA_DMAAlignment` and passes it as the mounter's
@@ -426,9 +444,40 @@ flowchart TD
   never is; and a buffer that fails the mask goes through the filesystem's own buffers: fat95 fell
   back to its cache, one cluster at a time, FFS reads 512 bytes at a time, and PFS3, whose pool
   buffers can never be 64-byte aligned, raises a requester on every such read and stops responding.
-- **Auto-unmount** (`nUnmountPartition`) runs from the removable task when a unit is gone: it sends
-  inhibit and die blind to every handler riding the unit, removes the DOS node and unlinks any stale
-  boot node. Nobody is left to veto.
+- **Auto-unmount** (`nUnmountPartition`) runs on every removable-task pass while a unit is gone and
+  has mounts. Each DOS node riding the unit leaves the DOS list, found and removed under one write
+  lock (`nUnlistNextNode`), and its handler is inhibited; a node with nothing in use is then retired
+  (die, any stale boot node unlinked). A handler rides the unit if its node names `usbscsi.device`
+  and the unit, or `usbscsivd.device` and one of the unit's virtual drives (`nDosEntryMatches`);
+  safe eject collects by the same test.
+- **A volume still in use stays.** A handler with files or locks open parks them on its volume, as
+  for a removed disk (listed, no task, the locks in `dol_LockList`, each still naming the handler's
+  port); told to die then, PFS3 exits with them, and the next `Close()` goes to a port that is gone.
+  One rule, shared with safe eject, says whether a volume is in use (`nInhibitHandler`): the inhibit
+  left locks parked, or the handler refused it for any reason but having no volume
+  (`ERROR_DEVICE_NOT_MOUNTED`) or not supporting it (`ERROR_ACTION_NOT_KNOWN`). Such a node is kept
+  in `ncm_KeptNodes` instead: out of the DOS list, so no desktop shows it busy, and inhibited, so
+  the handler never touches the missing medium; one that refused is asked again each pass. PFS3 on a
+  partition that is not floppy-like neither watches for disk changes nor checks `TD_CHANGESTATE`,
+  and reads at once when let go: released while the drive is away, it raises a read-error requester.
+  When the medium is back, the mount pass puts the kept nodes back into the DOS list before
+  `nMountDrive` (the mounter counts them mounted already) and lifts the inhibits after it, once the
+  virtual drives are online (`nRelistKeptNodes`, `nRemountKeptNodes`): each handler finds its volume
+  and takes its locks back over, as `DiskChange` does. A node whose name was taken while the drive
+  was away cannot go back; the mounter, not seeing it, mounts its partition again under another
+  name, so it stays kept and inhibited from then on (`kdn_Stranded`): two handlers must never share
+  a partition. A kept node is retired once its handler holds nothing (`nHandlerVolume`, which walks
+  the DOS list under `Forbid()` too: PFS3 frees volume nodes under `Forbid()` alone); an inhibited
+  PFS3 lets `UnLock()` through but refuses `Close()`, so a file left open keeps its volume until the
+  drive is back.
+- **A volume another handler took over: its first handler never dies.** A handler that finds a
+  parked volume of its own disk takes it over with the locks, as from a floppy moved to another
+  drive: the medium went into another reader, or was mounted again under another name. PFS3 then
+  goes on using the volume and lock memory it finds, which came from the first handler's pools, and
+  a dying PFS3 handler deletes its pools. So each kept node remembers the volume its handler held
+  (`kdn_Volume`, compared only); once that volume is listed but another handler's
+  (`HOLD_ADOPTED`), the node is let go without `ACTION_DIE` (`nAbandonHandler`): inhibited, the
+  handler stays idle until the next reboot. `ncm_HasMounted` clears only when nothing is kept.
 
 ### 5.9 Safe eject
 
@@ -438,13 +487,27 @@ covering extra LUNs and extra storage interfaces.
 
 - **Latch first.** `ncm_Ejected` is set on all of the device's units, so the removable task cannot
   mount behind the operation. It vetoes only mounting; change counts are still consumed.
-- **All or nothing.** Every DOS node riding one of the units is collected under one device-list
-  read lock, released before any packet is sent. Each handler gets a flush and a checked inhibit.
-  One refusal re-enables the handlers already inhibited, clears the latch and returns
-  `SAFEEJECT_BUSY` naming the volume. A handler that cannot inhibit proceeds after the flush.
-- **Then the point of no return:** die and remove each node, then per unit synchronize cache,
-  allow medium removal and stop, through a `usbscsi.device` request of the eject's own (the tunnel
-  belongs to the removable task). Stop goes through the unit task, so it gets the UAS drain.
+- **All or nothing.** Every DOS node riding one of the units is collected and taken out of the DOS
+  list under one write lock, released before any packet is sent. Each handler gets a flush and a
+  checked inhibit. One refusal puts the nodes back, then re-enables the handlers already inhibited,
+  clears the latch and returns `SAFEEJECT_BUSY` naming the volume. A handler that cannot inhibit
+  proceeds after the flush.
+- **An inhibit that parks locks is a refusal too.** PFS3 does not refuse an inhibit with files or
+  locks open: it takes the volume away as for a removed disk and parks the locks in the volume
+  node's `dol_LockList`. Told to die, it exits with them, and their next use (a `Close()`, an
+  `UnLock()`) goes to a port that is gone. So the eject applies the auto-unmount's rule
+  (`nInhibitHandler`): locks left parked veto it, and releasing the inhibit gives the handler its
+  volume and locks back. The volume is named before its inhibit, for the veto message
+  (`nHandlerVolume`).
+- **Nodes leave the DOS list before the inhibit,** here and in auto-unmount. An inhibit takes the
+  volume away, and a desktop rescans its disk icons when a volume goes. A device it still finds
+  answers `ACTION_DISK_INFO` with `ID_BUSY` and gets a "BUSY" icon (Directory Opus 5 shows one),
+  which stays after the node is gone: removing a device changes no volume, so nothing makes the
+  desktop look again.
+- **Then the point of no return:** each handler is told to die and its node finished, then per
+  unit synchronize cache, allow medium removal and stop, through a `usbscsi.device` request of the
+  eject's own (the tunnel belongs to the removable task). Stop goes through the unit task, so it
+  gets the UAS drain.
 - The library disables the hub port afterwards; the class never touches the bus.
 
 ### 5.10 Suspend and resume
@@ -533,7 +596,7 @@ Each rule exists because breaking it caused, or would cause, a real failure.
     without sense is exactly what a bus reset produces; stale bytes misclassify a warm boot, and
     treating UNIT ATTENTION as "no medium" drops the drive from the boot menu on every reboot.
 15. **Never send a DOS packet while holding the DOS list lock.** An inhibit may need that list.
-    Safe eject collects under the lock and acts after releasing it.
+    Safe eject collects and detaches under the lock and acts after releasing it.
 16. **`usbscsi.device` stays inside the class.** Its units *are* the class's bindings (`NepClassMS`
     embeds `struct Unit`), and unit lifetime, the open gate and the request queue all live there.
 
@@ -551,6 +614,11 @@ and change interrupts, protection status, start/stop/eject, reset/flush; TD64 an
 commands; `NSCMD_DEVICEQUERY`; `HD_SCSICMD` passthrough. Units are numbered from the configured
 default unit upwards, one per LUN.
 
+**Implemented (`usbscsivd.device`, created with the first virtual drive):** trackdisk, TD64 and NSD
+block I/O, geometry, change detection and change interrupts, `NSCMD_DEVICEQUERY`, and an
+`HD_SCSICMD` emulation for HDToolBox. Unit = `usbscsi.device` unit × 10 + the virtual drive's order
+on it (0-9). See the mounter's README, section 5.
+
 **Used from the library:** interface and device attributes (speed, hardware, DMA alignment, stream
 support, alternates, endpoint stream counts), pipes and stream ids, `psdSetAltInterface`,
 `psdClearEndpointHalt`, `psdResetDevice`, subtask spawning and lock borrowing, config chunks and the
@@ -560,4 +628,5 @@ prefs-read state, the error log.
 
 **External standards:** USB Mass Storage Class Bulk-Only Transport 1.0 and CBI 1.1; USB Attached
 SCSI (T10 UAS, USB UAS 1.0) over USB 3 bulk streams; SCSI SPC/SBC/MMC command sets, with UFI and
-ATAPI variants; AmigaDOS trackdisk, TD64 and NSD; RDB, MBR and GPT partitioning.
+ATAPI variants; AmigaDOS trackdisk, TD64 and NSD; RDB, MBR and GPT partitioning; Emu68's virtual
+drives (MBR type `0x76`, GPT type `3F82EEBC-87C9-4097-8165-89D6540557C0`).

@@ -85,7 +85,7 @@ struct NepClassHid
 };
 
 /* ROM-safe MUI base: the GUI subtask (bootkbd_GUITask) carries the libbase `nh` in
-   tc_UserData; the shared accessor reaches nh_MUIBase through it. See classes/mui_base.h. */
+   tc_UserData; the shared accessor reaches nh_MUIBase through it. See neptune_class/mui_base.h. */
 #define MUI_BASE_USERDATA struct NepHidBase
 #define MUI_BASE_FIELD    nh_MUIBase
 #include "mui_base.h"

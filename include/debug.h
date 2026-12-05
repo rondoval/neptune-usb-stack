@@ -28,7 +28,7 @@
 #include <stdarg.h>
 /* RawDoFmt is an exec call; bind its inline to the canonical $4 base so this header
  * is self-contained under __NOLIBBASE__ (classes/neptune.library) regardless of include
- * order. Matches classes/common.h's identical definition (no redefinition). */
+ * order. Matches neptune_class/common.h's identical definition (no redefinition). */
 #ifndef EXEC_BASE_NAME
 #define EXEC_BASE_NAME (*(struct ExecBase **)4UL)
 #endif

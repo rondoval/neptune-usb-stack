@@ -19,8 +19,8 @@ extern const STRPTR libname;
    number; is_in adds the direction bit the wIndex needs. */
 LONG nClearEndpointHalt(struct NepClassMS *ncm, UWORD epnum, BOOL is_in)
 {
-    /* the library cancels its own pending stall recovery for the endpoint and
-       sends the wire clear */
+    /* the library sends the wire clear; it stands for the library's own
+       clear of a halt marked on the endpoint */
     return(psdClearEndpointHalt(ncm->ncm_EP0Pipe,
                                 is_in ? ((ULONG) epnum|URTF_IN) : (ULONG) epnum));
 }
@@ -248,8 +248,10 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
         ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
         if(ioerr == UHIOERR_STALL) /* Retry on stall */
         {
+            /* the stalled OUT is the library's to clear; IN, which an
+               invalid CBW halts too (BOT 6.6.1), is ours */
             KPRINTF(2, ("stall...\n"));
-            nBulkClear(ncm);
+            nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
             ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
         }
         if(ncm->ncm_DenyRequests)
@@ -276,9 +278,12 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                 }
                 else if(ioerr == UHIOERR_STALL) /* Accept on stall */
                 {
+                    /* neptune.library clears the halt before our next
+                       transfer on the endpoint goes out: a clear of our own
+                       would be a second one, which makes some devices drop
+                       the status block they had queued */
                     KPRINTF(2, ("stall...\n"));
-                    ioerr = psdClearEndpointHalt(ncm->ncm_EP0Pipe,
-                                 (ULONG) ((scsicmd->scsi_Flags & SCSIF_READ) ? ncm->ncm_EPInNum|URTF_IN : ncm->ncm_EPOutNum));
+                    ioerr = 0;
                 }
                 else if(ioerr == UHIOERR_RUNTPACKET)
                 {
@@ -297,10 +302,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
             {
                 KPRINTF(2, ("command status phase...\n"));
                 ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
-                if(ioerr == UHIOERR_STALL) /* Retry on stall */
+                if(ioerr == UHIOERR_STALL) /* Retry on stall: the library clears it */
                 {
                     KPRINTF(2, ("stall...\n"));
-                    nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
                     ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
                 }
                 if(ioerr == UHIOERR_RUNTPACKET)
@@ -355,7 +359,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                         scsicmd->scsi_Actual = 0;
                         umscsw.bCSWStatus = USMF_CSW_FAIL;
                     }
-                    scsicmd->scsi_Status = umscsw.bCSWStatus;
+                    /* the SCSI status byte, not the CSW's: any failure is
+                       CHECK CONDITION, its sense data fetched below */
+                    scsicmd->scsi_Status = umscsw.bCSWStatus ? SCSI_CHECK_CONDITION : SCSI_GOOD;
                     if(umscsw.bCSWStatus)
                     {
                         if(umscsw.bCSWStatus == USMF_CSW_PHASEERR)
@@ -381,8 +387,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                             ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
                             if(ioerr == UHIOERR_STALL) /* Retry on stall */
                             {
+                                /* OUT is the library's to clear, IN ours */
                                 KPRINTF(2, ("stall...\n"));
-                                nBulkClear(ncm);
+                                nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
                                 ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
                             }
                             if(!ioerr)
@@ -394,9 +401,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                                 }
                                 ioerr = psdDoPipe(ncm->ncm_EPInPipe, scsicmd->scsi_SenseData, datalen);
                                 scsicmd->scsi_SenseActual = psdGetPipeActual(ncm->ncm_EPInPipe);
-                                if(ioerr == UHIOERR_STALL) /* Accept on stall */
+                                if(ioerr == UHIOERR_STALL) /* Accept on stall: the library clears it */
                                 {
-                                    ioerr = nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
+                                    ioerr = 0;
                                 }
                                 if((ioerr == UHIOERR_RUNTPACKET) || nIsOverflowErr(ioerr))
                                 {
@@ -412,10 +419,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                                     }
                                     KPRINTF(2, ("sense command status phase...\n"));
                                     ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
-                                    if(ioerr == UHIOERR_STALL) /* Retry on stall */
+                                    if(ioerr == UHIOERR_STALL) /* Retry on stall: the library clears it */
                                     {
                                         KPRINTF(2, ("stall...\n"));
-                                        nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
                                         /* the retry's own result (the old code OR'd
                                            two error codes together here) */
                                         ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
