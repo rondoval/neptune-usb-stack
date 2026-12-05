@@ -26,5 +26,6 @@ LONG clsIsoAlloc(struct ClsIso *iso, struct Library *ps, APTR device, UBYTE inte
 LONG clsIsoStart(struct ClsIso *iso);
 void clsIsoStop(struct ClsIso *iso);
 void clsIsoFree(struct ClsIso *iso);
+void clsIsoPeriod(struct Library *ps, APTR device, UBYTE interface, UBYTE alternate, UBYTE endpoint, UBYTE shift);
 
 #endif /* CLS_ISO_H */

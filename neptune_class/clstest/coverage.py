@@ -26,8 +26,13 @@ def report(out, filters):
     if output.returncode:
         raise RuntimeError('gcovr failed:\n' + output.stderr)
     summary = json.loads(output.stdout)
-    return {entry['filename'].split('/')[-1]: (entry['line_percent'], entry['branch_percent'])
+    return {entry['filename'].split('/')[-1]: (entry['line_percent'], whole(entry['branch_percent']))
             for entry in summary['files']}
+
+
+def whole(percent):
+    """A file's branch coverage; gcovr gives none for a file without a branch, which has none left uncovered."""
+    return 100.0 if percent is None else percent
 
 
 def findings(files, ports):

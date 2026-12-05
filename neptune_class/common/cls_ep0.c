@@ -84,14 +84,21 @@ void clsEp0Gone(struct ClsEp0 *ep0)
  * @setup: the setup.
  * @data: the data stage, @setup's length bytes.
  * @actual: set to the bytes that came or went.
+ * @flags: CLS_EP0F_WHOLE, for a read: an answer shorter than @setup's
+ *         length fails.
  *
- * Return: 0 or the USB error.
+ * Return: 0 or the USB error; UHIOERR_RUNTPACKET for a short answer that
+ * had to be whole.
  */
-static LONG clsEp0Once(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR data, ULONG *actual)
+static LONG clsEp0Once(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR data, ULONG *actual, ULONG flags)
 {
     ULONG moved = 0;
     LONG error = ep0->ce_Ops->ceo_Request(ep0->ce_Device, setup, data, &moved);
 
+    if(!error && (flags & CLS_EP0F_WHOLE) && (moved < setup->cs_Length))
+    {
+        error = UHIOERR_RUNTPACKET;
+    }
     ep0->ce_Counters.cec_Requests++;
     ep0->ce_Counters.cec_Timeouts += clsEp0Listed(error, TimeoutErrors, CLS_COUNT(TimeoutErrors)) ? 1 : 0;
     if(ep0->ce_Policy.cep_RequestPause)
@@ -103,11 +110,16 @@ static LONG clsEp0Once(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR da
 }
 
 /**
- * clsEp0Request() - Send a control request under the policy.
+ * clsEp0RequestBy() - Send a control request under the policy, with the
+ * request's own departures from it.
  * @ep0: the policy.
  * @setup: the setup; its length is the data stage's.
  * @data: the data stage.
  * @actual: set to the bytes that came or went; 0 on a failure.
+ * @flags: CLS_EP0F_ONCE: the request is not sent again after a failure;
+ *         CLS_EP0F_WHOLE, for a read: an answer shorter than @setup's
+ *         length is a failed attempt, UHIOERR_RUNTPACKET, and is sent
+ *         again like any other failure unless CLS_EP0F_ONCE is given too.
  *
  * A failure is sent again up to the policy's retries, unless it is a timeout
  * or the device is gone. Every attempt is followed by the request pause.
@@ -115,23 +127,39 @@ static LONG clsEp0Once(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR da
  * Return: 0 or the last attempt's USB error; UHIOERR_USBOFFLINE, unsent,
  * once the binding let the device go.
  */
-LONG clsEp0Request(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR data, ULONG *actual)
+LONG clsEp0RequestBy(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR data, ULONG *actual, ULONG flags)
 {
+    ULONG retries = (flags & CLS_EP0F_ONCE) ? 0 : ep0->ce_Policy.cep_Retries;
+
     if(ep0->ce_Gone)
     {
         *actual = 0;
         return UHIOERR_USBOFFLINE;
     }
-    LONG error = clsEp0Once(ep0, setup, data, actual);
+    LONG error = clsEp0Once(ep0, setup, data, actual, flags);
 
-    for(ULONG retry = 0; error && (retry < ep0->ce_Policy.cep_Retries) &&
-        !clsEp0Listed(error, FinalErrors, CLS_COUNT(FinalErrors)); retry++)
+    for(ULONG retry = 0; error && (retry < retries) && !clsEp0Listed(error, FinalErrors, CLS_COUNT(FinalErrors));
+        retry++)
     {
         ep0->ce_Counters.cec_Retries++;
-        error = clsEp0Once(ep0, setup, data, actual);
+        error = clsEp0Once(ep0, setup, data, actual, flags);
     }
     ep0->ce_Counters.cec_Failures += error ? 1 : 0;
     return error;
+}
+
+/**
+ * clsEp0Request() - Send a control request under the policy as it stands.
+ * @ep0: the policy.
+ * @setup: the setup; its length is the data stage's.
+ * @data: the data stage.
+ * @actual: set to the bytes that came or went; 0 on a failure.
+ *
+ * Return: 0 or the last attempt's USB error (clsEp0RequestBy()).
+ */
+LONG clsEp0Request(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR data, ULONG *actual)
+{
+    return clsEp0RequestBy(ep0, setup, data, actual, 0);
 }
 
 /**

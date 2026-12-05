@@ -7,7 +7,9 @@
  * Every control request of a binding goes through here (design §5.1): the
  * pause after each request, failed or not; retries of a failure, never of a
  * timeout; SET_INTERFACE's retries after a protocol error, and its pause;
- * nothing at all once the binding has let the device go.
+ * nothing at all once the binding has let the device go. A request can ask
+ * to be sent once whatever the policy's retries, and to have an answer
+ * shorter than it asked for count as a failure.
  * The policy runs on raw operations it is given (the device port, design
  * §17.1), so its pacing is tested on the host. Generic: no class type
  * appears here.
@@ -24,6 +26,11 @@ struct ClsSetup
     UBYTE cs_RequestType;        /* bmRequestType: direction, type and recipient */
     UBYTE cs_Request;            /* bRequest: the request's code */
 };
+
+/* How a single request departs from the policy (clsEp0RequestBy()) */
+#define CLS_EP0F_ONCE   0x01     /* never sent again after a failure */
+#define CLS_EP0F_WHOLE  0x02     /* on a read: an answer shorter than the setup's length is a failed attempt.
+                                    Not for a write, whose caller leaves it out */
 
 /* The raw operations (the device port's). Each returns 0 or a USB error,
    UHIOERR_*. */
@@ -68,6 +75,7 @@ struct ClsEp0
 void clsEp0Init(struct ClsEp0 *ep0, const struct ClsEp0Ops *ops, APTR device, const struct ClsEp0Policy *policy);
 void clsEp0Gone(struct ClsEp0 *ep0);
 LONG clsEp0Request(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR data, ULONG *actual);
+LONG clsEp0RequestBy(struct ClsEp0 *ep0, const struct ClsSetup *setup, APTR data, ULONG *actual, ULONG flags);
 LONG clsEp0SetAlternate(struct ClsEp0 *ep0, UBYTE interface, UBYTE alternate);
 
 #endif /* CLS_EP0_H */
