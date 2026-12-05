@@ -15,6 +15,7 @@
 
 #define PF_AX88178      0x0001
 #define PF_AX88772      0x0002
+#define PF_AX88772B     0x0040 // AX88772A/B/C, detected at init (chip code)
 #define PF_DLINKGPIO    0x0010 // 0x9f9d9f
 #define PF_HAWKINGGPIO  0x0020 // 0x1f1d1f
 
@@ -40,6 +41,7 @@
 /* ASIX AX8817X based USB 2.0 Ethernet Devices */
 
 #define UAXR_SET_SW_MII               0x06
+#define UAXR_STATMNGSTS_REG           0x09
 #define UAXR_READ_MII_REG             0x07
 #define UAXR_WRITE_MII_REG            0x08
 #define UAXR_SET_HW_MII               0x0a
@@ -54,6 +56,7 @@
 #define UAXR_WRITE_IPG1               0x13
 #define UAXR_READ_NODE_ID             0x13
 #define UAXR_WRITE_IPG2               0x14
+#define UAXR_WRITE_NODE_ID            0x14 /* AX88772 and later */
 #define UAXR_WRITE_MULTI_FILTER       0x16
 #define UAXR_READ_NODE_ID_2           0x17
 #define UAXR_READ_PHY_ID              0x19
@@ -66,6 +69,16 @@
 #define UAXR_SW_RESET                 0x20
 #define UAXR_SW_PHY_STATUS            0x21
 #define UAXR_SW_PHY_SELECT            0x22
+#define UAXR_QCTCTRL                  0x2a /* AX88772B bulk-in queue control */
+
+/* AX88772A/B/C chip code (UAXR_STATMNGSTS_REG) */
+#define AX_CHIPCODE_MASK                0x70
+#define AX_AX88772_CHIPCODE             0x00
+#define AX_AX88772A_CHIPCODE            0x10
+#define AX_AX88772B_CHIPCODE            0x20
+
+#define AX_PHYSEL_SSEN                  0x10
+#define AX_EMBD_PHY_ADDR                0x10
 
 #define AX_MONITOR_MODE                 0x01
 #define AX_MONITOR_LINK                 0x02
