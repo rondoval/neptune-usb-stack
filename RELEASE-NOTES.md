@@ -2,7 +2,9 @@
 
 Everything in this archive reports version **6.4**, followed by the CPU it was built for.
 
-**Upgrading from 6.3:** run the installer.
+**Upgrading from 6.3:** run the installer, then open Neptune USB once and save. It loads this
+release's new classes, `usbaudio2.usbclass` and `bthci.usbclass`, by itself, and saving makes
+them load at every start.
 
 ## USB Audio devices: a new class
 
@@ -52,8 +54,6 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
   the transport that the Harald stack uses. The class only carries packets between the dongle
   and the stack; pairing, keyboards, mice and sound are Harald's, which is installed
   separately.
-* **If your saved settings list the classes to load,** add the new one once: run
-  `USBAddClasses`, then save in Neptune USB. A fresh installation loads it by itself.
 * **`bluetooth.usbclass` is gone.** It claimed the same dongles and had no stack behind it;
   the installer removes it.
 * **Forcing a class on a device in Neptune USB works for a class that takes one of the device's
@@ -148,6 +148,11 @@ Everything in this archive reports version **6.4**, followed by the CPU it was b
 * **Settings saved while USB ran from the Kickstart now work when it runs from disk:** the hub,
   mass storage and boot keyboard and mouse classes listed there weren't loaded, so no USB device
   came up. A class that can't be loaded is now named in the log. Contributed by pcotter72.
+* **Neptune USB's Save button lights up when classes are added or removed** (Dir Scan, Add,
+  Remove, or `USBAddClasses` from a shell while it is open). It stayed off, as if there were
+  nothing to save.
+* **`NeptuneUSB NOGUI SAVE` no longer adds the whole class list to the saved settings again**
+  each time it runs.
 * **The 040 and 060 archives run on a 68LC040 or 68LC060** (no FPU): their programs (the CLI
   tools, Neptune USB, USBEject) exited at once with return code 20. Contributed by erique.
 
