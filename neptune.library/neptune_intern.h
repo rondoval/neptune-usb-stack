@@ -228,6 +228,8 @@ struct PsdBase
     BOOL                ps_CheckConfigReq; /* Set to true, to check if config changed */
     BOOL                ps_LinkPowerReq;  /* Set to true, to re-apply the link power policy */
     BOOL                ps_SettleReq;     /* Set while a device is held back from the classes (pd_SettleTicks) */
+    BOOL                ps_ResumeRefusedReq; /* Set when a binding refused a resume (pd_ResumeRefused,
+                                                pif_ResumeRefused): the event task releases it */
     ULONG               ps_ConfigHash;    /* Last config hash value */
     ULONG               ps_SavedConfigHash; /* Hash sum of last saved config */
     struct PsdGlobalCfg *ps_GlobalCfg;    /* Global Config structure */
@@ -471,6 +473,8 @@ struct PsdDevice
     UWORD               pd_IOBusyCount;   /* Busy IO: transfers in flight on pipes with pp_BusyWeight 1 (not interrupt listeners) + running RT-ISO streams */
     UBYTE               pd_Suspending;    /* psdSuspendDevice() is past its bindings' consent and not yet done (pTransferBegin) */
     UBYTE               pd_WakeWanted;    /* a transfer started while pd_Suspending: wake the device once it is parked */
+    UBYTE               pd_ResumeRefused; /* the device binding's class refused a resume: the event task releases it
+                                             (pReleaseRefusedBindings); dropped with the binding */
     ULONG               pd_EpHaltMask;    /* Endpoints owed a CLEAR_FEATURE(ENDPOINT_HALT): bit 1-15 =
                                              OUT EPn, bit 17-31 = IN EPn (PDEPHALT_* above).  Set at completion delivery
                                              (pCompletePipe); dropped once the endpoint's clear has
@@ -565,6 +569,9 @@ struct PsdInterface
     struct PsdInterface *pif_ParentIf;    /* If interface is an alternate, uplink */
     struct List         pif_AlterIfs;     /* List of alternate interface not in use */
     struct List         pif_EPs;          /* List of endpoints */
+    UBYTE               pif_ResumeRefused; /* this interface binding's class refused a resume: the event
+                                              task releases it (pReleaseRefusedBindings); dropped with
+                                              the binding, moved with it to another alternate setting */
 };
 
 struct PsdEndpoint

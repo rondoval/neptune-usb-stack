@@ -124,6 +124,9 @@ them load at every start.
 * **A device no class has taken is no longer put to sleep** when power saving is on. Some, such
   as the Realtek RTL8761B Bluetooth dongle, then stopped answering until they were unplugged, so
   a class loaded later could not take them.
+* **A sleeping USB device woken by its own class could leave that class hung,** with every request
+  to the device unanswered until a reboot. Any class without power saving of its own could do
+  this. Such a class is now released, and the device offered to the classes again, a moment later.
 * **A command a USB drive refuses comes back at once, with the drive's reason,** not after 20 to
   30 seconds with none: a stall was cleared twice, and some drives then drop their answer.
 * **With Simple SCSI on, the commands it filters out** are refused the way a drive refuses a

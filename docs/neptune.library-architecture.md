@@ -108,7 +108,7 @@ the library adds no USB state on its own (§5.1).
 | **Settings** | IFF tree; load, save, import, apply; class and device settings | `PsdIFFContext`, `psdLoadCfgFromDisk`, `pMigrateCfg`, `psdParseCfg`, `psdSetClsCfg`, `psdSetUsbDevCfg`, `pCheckCfgChanged` |
 | **Events** | Subscriber list and broadcast | `psdAddEventHandler`, `psdSendEvent` |
 | **Event task** | Blocking housekeeping: settings change, link power, idle suspend, automatic port recovery, notifier start | `pEventHandlerTask`, `pLinkPowerSweep`, `pIdleSuspendSweep`, `pAutoRecover` |
-| **Power** | Suspend and resume, link power, power budget | `psdSuspendDevice`, `psdResumeDevice`, `psdSuspendBindings`, `psdResumeBindings`, `pLinkPowerArm`, `pSuspendRefusal`, `psdCalculatePower` |
+| **Power** | Suspend and resume, link power, power budget | `psdSuspendDevice`, `psdResumeDevice`, `psdSuspendBindings`, `psdResumeBindings`, `pReleaseRefusedBindings`, `pLinkPowerArm`, `pSuspendRefusal`, `psdCalculatePower` |
 | **Device services** | Reset without teardown, safe eject | `psdResetDevice`, `psdSafeEjectDevice` |
 | **Notifier** | Popups and sounds; reports the automatic port recovery | `pNotifyGUITask` (`notify.gui.c`) |
 
@@ -135,7 +135,7 @@ inactive ones hang off it.
 | Task | Count | Spawned by | Waits on | Does |
 |---|---|---|---|---|
 | **Relay task** `pDeviceTask` | one per HCD unit | `psdAddHardware` | inbound port, completion port, CTRL-C | Opens the HCD, selects the backend, forwards message-framed requests and aborts, routes their replies, flushes at shutdown |
-| **Event task** `pEventHandlerTask` | one | first `libOpen` | event port, a 500 ms timer, CTRL-C | Settings-change detection, the link power and idle suspend sweeps, automatic port recovery, starting the notifier |
+| **Event task** `pEventHandlerTask` | one | first `libOpen` | event port, a 500 ms timer, CTRL-C | Settings-change detection, the link power and idle suspend sweeps, releasing bindings that refused a resume, automatic port recovery, starting the notifier |
 | **Notifier** `pNotifyGUITask` | at most one | event task | MUI, event port, timer | Popups, sounds (§5.13) |
 | **Class tasks** | any | classes, via `psdSpawnSubTask` | their own | Hub tasks, binding workers, GUIs |
 | **Caller tasks** | any | - | - | Most of the library: enumeration (in hub tasks), transfers, class scan, settings, suspend |
@@ -150,7 +150,8 @@ inactive ones hang off it.
 - **The event task is the library's own worker.** When the library must do blocking wire work - a
   link power change, an idle suspend - other tasks only raise a request flag (rule 13). What a
   transfer needs done first runs on the task submitting it instead: waking a suspended device
-  (§5.9) and clearing a halted endpoint (§5.8).
+  (§5.9) and clearing a halted endpoint (§5.8). Releasing a binding that refused that wake runs
+  here again: the submitting task may be the binding's own.
 
 ### 4.2 Locking
 
@@ -563,8 +564,12 @@ flowchart TD
 - **Resume.** `psdResumeDevice` asks the parent hub's class to unpark the port (for a root device the
   library clears the flag first), then `psdResumeBindings` restarts the rings with
   `SET_SUSPEND(0)`, asks for a link power sweep if the policy changed meanwhile, and sends
-  `UCM_AttemptResumeDevice` to every binding. A binding that refuses is released and the device
-  rescanned for another class. A remote wake-up reaches `psdResumeBindings` from the hub class.
+  `UCM_AttemptResumeDevice` to every binding. A binding that refuses - a class that does not handle
+  the method answers 0 - is only marked (`pd_ResumeRefused`, `pif_ResumeRefused`), and the event
+  task releases it and runs a class scan (`pReleaseRefusedBindings`), which offers the device to
+  the classes again. The resume may run on the binding's own task, whose first transfer after a
+  suspend wakes the device, and a class's release stops that task and waits for it to end. A
+  remote wake-up reaches `psdResumeBindings` from the hub class.
 - **Root hub.** It has no port and no upstream link: "suspended" means its subtree is suspended and
   its own class is quiet, which is what both hub classes do for `UCM_AttemptSuspendDevice`. On a
   USB 3 controller this suspends one of the two root devices, not the controller.
@@ -584,7 +589,10 @@ on its own between transfers; suspend is a device state with a resume cost. The 
 live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-device settings.
 
 - **Arming** (`pLinkPowerArm`) needs a context HCD with `SET_LINK_POWER` and BOS facts that offer
-  something. The op lets the HCD compute exit latencies, program its own state and return the wire
+  something. USB 2 hardware L1 is never offered for a hub (device class 9): the hub's link carries
+  everything behind it, and the USB 2 half of Genesys USB 3 hubs stops answering with L1 on. The
+  HCD cannot rule a hub out itself, because it learns that a device is a hub only from the hub
+  class, after arming. The op lets the HCD compute exit latencies, program its own state and return the wire
   parameters; the library then sends `SET_SEL`, the parent port's U1/U2 timeouts, and the device's
   U1/U2 and LTM enables. Every step that took is recorded in `pd_LpmArmed`, so **disarming** takes
   back exactly that, in reverse, ending with a `SET_LINK_POWER` that withholds everything
@@ -598,7 +606,8 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
 - **Idle suspend** (`pIdleSuspendSweep`, once a second with power saving on): configured, non-hub,
   not dead, suspended, app-bound or being freed, not pinned awake, bound by a class, nothing in
   flight, idle longer than `pgc_SuspendTimeout`, and every bound class supports suspend (or force
-  applies). A device no class has taken stays awake: nobody would serve its wake, and some devices
+  applies). Idle time is measured on the E-clock, which counts from power-on: the system time jumps
+  when the clock is set during the boot, and every device would look idle for decades. A device no class has taken stays awake: nobody would serve its wake, and some devices
   only come back from a suspend after a power cycle, so a class loaded later could never take them.
   The activity stamp is zeroed before the attempt, so a failed suspend is not retried until fresh IO.
   Hubs are never auto-suspended (hub doc §6, rule 7).
@@ -763,6 +772,8 @@ Each rule exists because breaking it caused, or would cause, a real failure.
     stamped would re-arm the idle sweep for a suspend it has just seen refused.
 13. **The library's blocking work runs on the event task**, except what a transfer needs done
     first: waking a suspended device and clearing a halted endpoint run on the submitting task.
+    Nothing that waits for a class's task runs there: a binding that refuses the wake is released
+    by the event task.
     `psdSetAttrs` runs on the caller's task - the MUI task for Neptune USB - and only raises a
     request.
 14. **Blocking walks restart from the head, and progress is decided before the unlock.** PBase is

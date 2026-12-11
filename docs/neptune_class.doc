@@ -377,10 +377,14 @@ neptune_class/usbSetAttrs
             BOOL ok = usbDoMethod(UCM_AttemptSuspendDevice, APTR binding);
             BOOL ok = usbDoMethod(UCM_AttemptResumeDevice, APTR binding);
 
-            Asked before a device is suspended and after it is resumed, for
-            classes that answer UCCA_SupportsSuspend with TRUE. Return TRUE
-            once the binding has stopped (or restarted) its traffic; FALSE on
-            suspend means the binding is in use and the device stays awake.
+            UCM_AttemptSuspendDevice is asked before a device is suspended,
+            of classes that answer UCCA_SupportsSuspend with TRUE;
+            UCM_AttemptResumeDevice after it is resumed, of every bound
+            class. Return TRUE once the binding has stopped (or restarted)
+            its traffic; FALSE on suspend means the binding is in use and
+            the device stays awake. FALSE on resume, which a class that does
+            not handle the method answers, gets the binding released and the
+            device offered to the classes again.
 
         UCM_Hub... methods
 
@@ -392,7 +396,11 @@ neptune_class/usbSetAttrs
         UCM_HardRestart. On suspend it asks only classes that answer
         UCCA_SupportsSuspend; a class that does not is released instead if
         its device has transfers in flight, otherwise the device is
-        suspended anyway. Neptune adds these methods:
+        suspended anyway. A binding that answers UCM_AttemptResumeDevice
+        with FALSE is released a moment later by Neptune's own task, not
+        during the call: the resume may run on the binding's own task (its
+        first transfer after a suspend wakes the device), which a release
+        stops and waits for. Neptune adds these methods:
 
         UCM_SafeEject
 

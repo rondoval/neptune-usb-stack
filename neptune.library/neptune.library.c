@@ -2085,8 +2085,10 @@ BOOL (psdSetAltInterface)(struct PsdPipe * pp asm("a1"), struct PsdInterface * p
                 /* Now move bindings */
                 pif->pif_ClsBinding = curif->pif_ClsBinding;
                 pif->pif_IfBinding = curif->pif_IfBinding;
+                pif->pif_ResumeRefused = curif->pif_ResumeRefused;
                 curif->pif_IfBinding = NULL;
                 curif->pif_ClsBinding = NULL;
+                curif->pif_ResumeRefused = FALSE;
                 /* Insert it after root interface */
                 Insert(&pc->pc_Interfaces, (struct Node *) &pif->pif_Node, (struct Node *) &curif->pif_Node);
                 /* Unlink root interface */
@@ -5090,14 +5092,40 @@ BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm
 }
 /* \\\ */
 
+/* /// "pRequestRefusedRelease()" */
+/**
+ * pRequestRefusedRelease - have the event task release the bindings that refused a resume
+ * @ps: library base
+ *
+ * The marks (pd_ResumeRefused, pif_ResumeRefused) are set before this is
+ * called; the request is raised after them, and the event task drops it
+ * before it reads them (pReleaseRefusedBindings), so no mark is missed.
+ * The task is woken through its event port's signal rather than left to its
+ * next tick: a woken task that finds no message only checks its requests.
+ * Without the task (it failed to start) the marks wait; the bindings are
+ * then released when the device goes.
+ */
+static void pRequestRefusedRelease(struct PsdBase *ps)
+{
+    struct PsdHandlerTask *ph = &ps->ps_EventHandler;
+
+    ps->ps_ResumeRefusedReq = TRUE;
+    Forbid();
+    /* the task deletes its port before it clears ph_Task */
+    if(ph->ph_Task && ph->ph_MsgPort) {
+        Signal(ph->ph_Task, 1UL << ph->ph_MsgPort->mp_SigBit);
+    }
+    Permit();
+}
+/* \\\ */
+
 /* /// "psdResumeBindings()" */
 BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
     struct PsdUsbClass *puc;
     struct PsdConfig *pc;
     struct PsdInterface *pif;
-    BOOL res = FALSE;
-    BOOL rescan = FALSE;
+    BOOL refused = FALSE;
 
     KPRINTF(5, ("psdResumeBindings(0x%08lx)\n", pd));
     if(pd) {
@@ -5122,15 +5150,19 @@ BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps as
            (pLinkPowerWanted(ps, pd) != ((pd->pd_LpmArmed & PDLPMF_POLICY) ? TRUE : FALSE))) {
             ps->ps_LinkPowerReq = TRUE;
         }
-        // ask existing bindings to resume -- if they don't support it, rebind
+        /* Ask existing bindings to resume. One that refuses - a class that
+           does not handle the method answers 0 - is released and the device
+           offered to the classes again, but not here: this may be the
+           binding's own task, whose first transfer after a suspend wakes the
+           device (pTransferBegin), and a class's release stops that task and
+           waits for it to end. The binding is marked, and the event task
+           releases it (pReleaseRefusedBindings). */
         if(pd->pd_DevBinding) {
             if(!(pd->pd_Flags & PDFF_APPBINDING)) {
                 if((puc = pd->pd_ClsBinding)) {
-                    res = usbDoMethod(UCM_AttemptResumeDevice, pd->pd_DevBinding);
-                    if(!res) {
-                        // if the device couldn't resume, better get rid of the binding
-                        psdReleaseDevBinding(pd);
-                        rescan = TRUE;
+                    if(!usbDoMethod(UCM_AttemptResumeDevice, pd->pd_DevBinding)) {
+                        pd->pd_ResumeRefused = TRUE;
+                        refused = TRUE;
                     }
                 }
             }
@@ -5140,11 +5172,9 @@ BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps as
             while(pif->pif_Node.ln_Succ) {
                 if(pif->pif_IfBinding) {
                     if((puc = pif->pif_ClsBinding)) {
-                        res = usbDoMethod(UCM_AttemptResumeDevice, pif->pif_IfBinding);
-                        if(!res) {
-                            // didn't want to resume, so rebind
-                            psdReleaseIfBinding(pif);
-                            rescan = TRUE;
+                        if(!usbDoMethod(UCM_AttemptResumeDevice, pif->pif_IfBinding)) {
+                            pif->pif_ResumeRefused = TRUE;
+                            refused = TRUE;
                         }
                     }
                     /* every bound interface, the same walk as psdSuspendBindings():
@@ -5155,8 +5185,8 @@ BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps as
                 pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
             }
         }
-        if(rescan) {
-            psdClassScan();
+        if(refused) {
+            pRequestRefusedRelease(ps);
         }
     }
     return(TRUE);
@@ -8556,6 +8586,7 @@ void (psdHubReleaseDevBinding)(struct PsdDevice * pd asm("a0"), struct PsdBase *
         psdLockWriteDevice(pd);
         if((binding = pd->pd_DevBinding)) {
             pd->pd_DevBinding = NULL;
+            pd->pd_ResumeRefused = FALSE; /* a mark never outlives its binding */
             if(pd->pd_Flags & PDFF_APPBINDING) {
                 pab = (struct PsdAppBinding *) binding;
                 CallHookPkt(pab->pab_ReleaseHook, pab, (APTR) pab->pab_UserData);
@@ -8592,6 +8623,7 @@ void (psdHubReleaseIfBinding)(struct PsdInterface * pif asm("a0"), struct PsdBas
         psdLockWriteDevice(pd);
         if((binding = pif->pif_IfBinding)) {
             pif->pif_IfBinding = NULL;
+            pif->pif_ResumeRefused = FALSE; /* a mark never outlives its binding */
             puc = pif->pif_ClsBinding;
             if(puc) {
                 pif->pif_ClsBinding = NULL;
@@ -11396,6 +11428,124 @@ static void pSettleSweep(struct PsdBase *ps)
 }
 /* \\\ */
 
+/* /// "pReleaseOneRefused()" */
+/**
+ * pReleaseOneRefused - release one binding of a device that refused a resume
+ * @ps: library base
+ * @pd: the device, write-locked by the caller
+ *
+ * The device binding first, then the interfaces of the current configuration
+ * from the head. The mark is dropped before the release, so a binding is
+ * never released twice. One per call: a class's release can switch its other
+ * interfaces' alternate settings, which replaces their nodes in the list
+ * being walked, so the caller starts again from the head after each.
+ *
+ * Return: TRUE if a binding was released, FALSE if none is marked
+ */
+static BOOL pReleaseOneRefused(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    if(pd->pd_ResumeRefused) {
+        pd->pd_ResumeRefused = FALSE;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                       "A class did not take '%s' back after a resume: releasing it for a new class scan.",
+                       pd->pd_ProductStr);
+        psdReleaseDevBinding(pd);
+        return TRUE;
+    }
+    if(!pd->pd_CurrentConfig) {
+        return FALSE;
+    }
+    struct PsdInterface *pif = (struct PsdInterface *) pd->pd_CurrentConfig->pc_Interfaces.lh_Head;
+    while(pif->pif_Node.ln_Succ) {
+        if(pif->pif_ResumeRefused) {
+            pif->pif_ResumeRefused = FALSE;
+            psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                           "A class did not take interface %ld of '%s' back after a resume: releasing it for a new class scan.",
+                           (ULONG) pif->pif_IfNum, pd->pd_ProductStr);
+            psdReleaseIfBinding(pif);
+            return TRUE;
+        }
+        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
+    }
+    return FALSE;
+}
+/* \\\ */
+
+/* /// "pHasRefusedBinding()" */
+/**
+ * pHasRefusedBinding - test whether a binding of a device refused a resume
+ * @pd: the device
+ *
+ * Return: TRUE if the device binding or an interface binding of the current
+ * configuration is marked (pd_ResumeRefused, pif_ResumeRefused)
+ */
+static BOOL pHasRefusedBinding(struct PsdDevice *pd)
+{
+    if(pd->pd_ResumeRefused) {
+        return TRUE;
+    }
+    if(!pd->pd_CurrentConfig) {
+        return FALSE;
+    }
+    struct PsdInterface *pif = (struct PsdInterface *) pd->pd_CurrentConfig->pc_Interfaces.lh_Head;
+    while(pif->pif_Node.ln_Succ) {
+        if(pif->pif_ResumeRefused) {
+            return TRUE;
+        }
+        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
+    }
+    return FALSE;
+}
+/* \\\ */
+
+/* /// "pReleaseRefusedBindings()" */
+/**
+ * pReleaseRefusedBindings - release the bindings that refused a resume, then rescan
+ * @ps: library base
+ *
+ * Run by the event handler task while ps_ResumeRefusedReq is set.
+ * psdResumeBindings() only marks a binding whose class answered
+ * UCM_AttemptResumeDevice with FALSE: the resume may run on the binding's own
+ * task, and a class's release stops that task and waits for it to end. Here,
+ * on a task no class owns, each marked binding is released, and one class
+ * scan offers the devices to the classes again. The request is dropped
+ * before the walk, so a refusal marked meanwhile raises it again.
+ *
+ * The device is write-locked before PBase is dropped, in the class scan's
+ * order: psdFreeDevice() cannot unlink it meanwhile, as that needs PBase,
+ * nor free it before it has had the device lock itself, so it stays valid
+ * until it is unlocked. PBase is dropped for the releases: releasing a hub's
+ * binding frees the devices below it, which takes PBase exclusively. The
+ * walk then starts again from the head (the pIdleSuspendSweep() idiom); it
+ * cannot loop, as every release drops its mark first.
+ */
+static void pReleaseRefusedBindings(struct PsdBase *ps)
+{
+    BOOL released = FALSE;
+
+    ps->ps_ResumeRefusedReq = FALSE;
+    psdLockReadPBase();
+    struct PsdDevice *pd = NULL;
+    while((pd = psdGetNextDevice(pd))) {
+        if(!pHasRefusedBinding(pd)) {
+            continue;
+        }
+        psdLockWriteDevice(pd);
+        psdUnlockPBase();
+        while(pReleaseOneRefused(ps, pd)) {
+            released = TRUE;
+        }
+        psdUnlockDevice(pd);
+        psdLockReadPBase();
+        pd = NULL; /* from the head: the lists may have changed without PBase */
+    }
+    psdUnlockPBase();
+    if(released) {
+        psdClassScan();
+    }
+}
+/* \\\ */
+
 /* /// "pIdleSuspendSweep()" */
 /* One pass of the idle auto-suspend sweep, run once a second by the event
    handler task while power saving is on: suspend every configured non-hub
@@ -11648,6 +11798,11 @@ void pEventHandlerTask()
                                 /* someone changed the link power policy; this
                                    task is the one that may block on the wire */
                                 pLinkPowerSweep(ps);
+                            }
+                            if(ps->ps_ResumeRefusedReq) {
+                                /* bindings that refused a resume, released
+                                   off the task the resume ran on */
+                                pReleaseRefusedBindings(ps);
                             }
                             while((pen = (struct PsdEventNote *) GetMsg(ph->ph_MsgPort))) {
                                 switch(pen->pen_Event) {
