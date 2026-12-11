@@ -11609,7 +11609,11 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             if(pd->pd_IOBusyCount) {
                 continue;
             }
-            if((!pd->pd_LastActivity) || ((clockNow - pd->pd_LastActivity) <= idleUnits)) {
+            /* signed: clockNow is read once, before the lock, so a transfer can
+               stamp the device after it; that stamp is newer than clockNow,
+               the difference negative, and the device busy, not idle */
+            LONG idleFor = (LONG) (clockNow - pd->pd_LastActivity);
+            if((!pd->pd_LastActivity) || (idleFor <= (LONG) idleUnits)) {
                 continue;
             }
             if(!((pd->pd_CurrentConfig->pc_Attr & USCAF_REMOTE_WAKEUP) && ps->ps_GlobalCfg->pgc_ForceSuspend)) {
