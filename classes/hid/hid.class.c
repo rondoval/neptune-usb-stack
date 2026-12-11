@@ -986,7 +986,11 @@ void nHidTask()
                             {
                                 if(lastioerr != ioerr)
                                 {
-                                    psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                                    /* every unplug ends this way, before
+                                       the hub reports it: an info line;
+                                       a failure that persists gives up
+                                       below */
+                                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                                                    "Interrupt pipe failed: %s (%ld)!",
                                                    psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                                     errcount = 0;
@@ -1207,7 +1211,11 @@ struct NepClassHid * nAllocHid(void)
                                 ioerr = psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
                                 if(ioerr)
                                 {
-                                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                                    /* SET_IDLE is optional for all but
+                                       keyboards: a stall says the device
+                                       has none, which many mice answer */
+                                    psdAddErrorMsg((ioerr == UHIOERR_STALL) ? RETURN_OK : RETURN_WARN,
+                                                   (STRPTR) libname,
                                                    "SET_IDLE=0 failed: %s (%ld)!",
                                                    psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                                 }
@@ -3919,12 +3927,12 @@ BOOL nDetectDefaultAction(struct NepClassHid *nch,  struct NepHidItem *nhi, stru
                     command = nFindItemUsage(nch, 0xff000001, REPORT_MAIN_OUTPUT);
                     if(command)
                     {
+                        /* the rule matches many Logitech devices besides
+                           their Bluetooth dongles (mice, keyboards), and the
+                           actions stay NOPs: one info line, not warnings */
                         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                       "Adding special HID2HCI Logitech Bluetooth init sequence, but deactivated!");
-                        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                       "This init sequence would disable HID usage and enable pure Bluetooth use!");
-                        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                       "If you want to use this dongle for Bluetooth, switch the NOP-Startup-Actions to type Output!");
+                                       "Added the Logitech HID2HCI Bluetooth switch sequence, deactivated. "
+                                       "To use a Logitech dongle for Bluetooth, set its NOP startup actions to Output.");
                         // send three commands to output report 0x10
                         if((nha = nAllocAction(nch, lst, HUA_NOP|HUA_ANY)))
                         {

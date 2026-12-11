@@ -1534,7 +1534,9 @@ struct PsdDevice * nConfigurePort(struct NepClassHub *nch, UWORD port)
                                psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                 KPRINTF(1, ("CLEAR_PORT_ENABLE failed %ld.\n", ioerr));
             } else {
-                psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                /* a port found already enabled is routine: the reset below
+                   enables it again */
+                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                                "Disabling port %ld.", port);
             }
         }

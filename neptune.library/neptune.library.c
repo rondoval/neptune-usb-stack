@@ -10233,13 +10233,14 @@ BOOL pGetDevConfig(struct PsdPipe *pp)
         if(!ioerr) {
             /* some firmware (Behringer UMC204HD) serves the same configuration for
                every index; a second copy would get bound twice by the class scan,
-               on endpoints the HCD never configured */
+               on endpoints the HCD never configured. Skipping it is all the
+               device needs: an info line, not a warning */
             struct PsdConfig *parsedpc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
             while(parsedpc->pc_Node.ln_Succ && (parsedpc->pc_CfgNum != uscd.bConfigurationValue)) {
                 parsedpc = (struct PsdConfig *) parsedpc->pc_Node.ln_Succ;
             }
             if(parsedpc->pc_Node.ln_Succ) {
-                psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                                "%s: configuration index %ld repeats configuration %ld, ignored.",
                                pd->pd_ProductStr ? pd->pd_ProductStr : (STRPTR) "new device",
                                (ULONG) curcfg, (ULONG) uscd.bConfigurationValue);

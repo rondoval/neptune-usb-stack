@@ -221,7 +221,8 @@ BOOL nVerifyAudioStreamDevice(struct Library *ps, struct PsdInterface *pif)
                     }
                 }
             } else {
-                psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Unsupported audio class spec version %lx.%2lx", bcdvers>>8, bcdvers & 0xff);
+                /* not ours (USB Audio 2.0 and later go to usbaudio2): info */
+                psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "Unsupported audio class spec version %lx.%02lx", bcdvers>>8, bcdvers & 0xff);
             }
         }
     }

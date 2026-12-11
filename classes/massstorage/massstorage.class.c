@@ -2720,14 +2720,17 @@ static BOOL nDeviceGeometry(struct NepClassMS *ncm)
  * nGeometryReport() - Log the geometry a medium got.
  * @ncm: the unit, its geometry built
  *
- * A warning when blocks are left past the last cylinder; the whole geometry
- * with Debug.
+ * A warning when blocks are left past the last cylinder, for a CD or WORM
+ * drive only with Debug: its filesystem reads blocks, not cylinders, so they
+ * cost it nothing. The whole geometry with Debug.
  */
 static void nGeometryReport(struct NepClassMS *ncm)
 {
     const struct DriveGeometry *geometry = &ncm->ncm_Geometry;
     const ULONG covered = geometry->dg_Cylinders * geometry->dg_CylSectors;
-    if(covered != geometry->dg_TotalSectors)
+    const BOOL debug = (ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG) != 0;
+    const BOOL optical = (ncm->ncm_DeviceType == PDT_WORM) || (ncm->ncm_DeviceType == PDT_CDROM);
+    if((covered != geometry->dg_TotalSectors) && (debug || !optical))
     {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                        "Geometry leaves %ld blocks past its last cylinder: Cylinders=%ld, CylSectors=%ld, Heads=%ld, TrackSectors=%ld, Blocks=%ld",
@@ -2735,7 +2738,7 @@ static void nGeometryReport(struct NepClassMS *ncm)
                        geometry->dg_Cylinders, geometry->dg_CylSectors, geometry->dg_Heads, geometry->dg_TrackSectors,
                        geometry->dg_TotalSectors);
     }
-    else if(ncm->ncm_CDC->cdc_PatchFlags & PFF_DEBUG)
+    else if(debug)
     {
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                        "Capacity: Cylinders=%ld, CylSectors=%ld, Heads=%ld, TrackSectors=%ld, Blocks=%ld, SectorSize=%ld",

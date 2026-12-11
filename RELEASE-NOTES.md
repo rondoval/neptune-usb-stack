@@ -35,8 +35,8 @@ them load at every start.
   page, and send the file it saves.
 * **Needs** a host controller driver with real-time isochronous transfers, such as
   `xhci.device` 6.5 or later from the Emu68 driver stack.
-* **The UMC204HD's modes appear about ten seconds after it is plugged in.** The device needs
-  that time to start; asked sooner, it can stay silent until it is plugged in again.
+* **Plug the UMC204HD into a powered hub.** On a port without its own power supply it can
+  start up silent, and stays so until it is plugged in again.
 * **Devices that do not follow the standard** are listed in the README, each with the reason.
 * **Tested on two devices:** a Behringer UMC204HD (USB Audio 2.0) and a C-Media USB sound
   dongle (USB Audio 1.0, IDs 08bb:2902). Never run on a device:
