@@ -1,5 +1,5 @@
 function
-  product USB PnP Sound Device           ids 08bb:2902 bcd 1.00 speed full
+  product USB PnP Sound Device ids 08bb:2902 bcd 1.00 speed full
   adc 1.00 protocol 00 category 00 interfaces 0 1 2 control 0 status 00 0
   fault none, open alternate first
   request pause 0 ms

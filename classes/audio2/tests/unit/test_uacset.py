@@ -84,6 +84,15 @@ def test_a_string_is_found_by_its_index(store):
 
 @pytest.mark.unit
 @pytest.mark.covers('design §4.1')
+def test_a_string_is_kept_without_its_trailing_blanks(store):
+    """The C-Media dongle pads its product string to a fixed length; only the end is trimmed."""
+    assert store.store_add_string(2, 'USB PnP Sound Device          ') and store.store_add_string(3, ' Line  In ')
+    assert (store.store_string(2), store.store_string(3)) == ('USB PnP Sound Device', ' Line  In')
+    assert store.store_counts()['text_used'] == len('USB PnP Sound Device') + 1 + len(' Line  In') + 1
+
+
+@pytest.mark.unit
+@pytest.mark.covers('design §4.1')
 def test_index_0_is_refused_and_never_found(store):
     assert not store.store_add_string(0, 'none')
     assert store.store_string(0) is None

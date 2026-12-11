@@ -1,4 +1,4 @@
-USB PnP Sound Device           by C-Media Electronics Inc.      
+USB PnP Sound Device by C-Media Electronics Inc.
 USB Audio 1.0, full speed, USB ID 08bb:2902, release 1.00
 
 Playback
@@ -14,6 +14,6 @@ Recording
   Records from: Microphone
 
 AHI modes
-  0x0adc0000  USB PnP Sound Device    : 16 bit stereo
+  0x0adc0000  USB PnP Sound Device: 16 bit stereo
   Outputs: Speakers
   Inputs: Microphone

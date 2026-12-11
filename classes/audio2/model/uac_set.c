@@ -75,8 +75,10 @@ void uacSetAttach(struct UacDescSet *set, struct UacSetStore *store)
 }
 
 /**
- * uacSetAddString() - Add a fetched string to a set. The caller adds an
- * index once: uacSetFindString() tells whether it is there.
+ * uacSetAddString() - Add a fetched string to a set, without its trailing
+ * blanks: some devices pad their strings to a fixed length, and the blanks
+ * would show in mode names and log lines. The caller adds an index once:
+ * uacSetFindString() tells whether it is there.
  * @set: the set, attached to @store.
  * @store: the store.
  * @index: the string descriptor index.
@@ -91,18 +93,25 @@ BOOL uacSetAddString(struct UacDescSet *set, struct UacSetStore *store, UacStrin
     {
         return FALSE;
     }
-    ULONG size = strlen(text) + 1;
+    ULONG length = strlen(text);
 
-    if((set->uds_StringCount >= UAC_STRING_ROOM) || (store->uss_TextUsed + size > UAC_STRING_TEXT))
+    while(length && (text[length - 1] == ' '))
+    {
+        length--;
+    }
+    if((set->uds_StringCount >= UAC_STRING_ROOM) || (store->uss_TextUsed + length + 1 > UAC_STRING_TEXT))
     {
         store->uss_Lost++;
         return FALSE;
     }
     struct UacString *string = &store->uss_Strings[set->uds_StringCount++];
+    char *kept = &store->uss_Text[store->uss_TextUsed];
 
-    string->ust_Text = memcpy(&store->uss_Text[store->uss_TextUsed], text, size);
+    memcpy(kept, text, length);
+    kept[length] = '\0';
+    string->ust_Text = kept;
     string->ust_Index = index;
-    store->uss_TextUsed += size;
+    store->uss_TextUsed += length + 1;
     return TRUE;
 }
 
