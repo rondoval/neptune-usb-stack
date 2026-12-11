@@ -6158,15 +6158,33 @@ static struct IORequest * pCtxMarshalIsoHooks(struct PsdPipe *pp)
    of the count: a parked IN listener is not the device being used.  Library
    housekeeping (the context lifecycle ops, pCtxDoOp) never calls Begin, so it can
    never End: a SET_SUSPEND or SET_LINK_POWER never counts as activity.
-    pd_LastActivity is what the idle sweep reads, and the rollback of a refused 
-    uspend must not re-arm the next attempt. */
+   pd_LastActivity is what the idle sweep reads, and the rollback of a refused
+   suspend must not re-arm the next attempt. */
+
+/* E-clock ticks per activity clock unit as a shift: 2^10 ticks, about 1.4 ms on
+   a PAL or NTSC Amiga, so the clock wraps after about 71 days */
+#define ACTIVITY_CLOCK_SHIFT 10
+
+static inline ULONG pActivityClockOf(const struct EClockVal *eclock)
+{
+    return (eclock->ev_hi << (32 - ACTIVITY_CLOCK_SHIFT)) | (eclock->ev_lo >> ACTIVITY_CLOCK_SHIFT);
+}
+
+static inline ULONG pActivityClock(struct PsdBase *ps)
+{
+    struct EClockVal now;
+
+    ReadEClock(&now);   /* TimerBase resolves through ps */
+    return pActivityClockOf(&now);
+}
+
 static inline void pActivityBegin(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct PsdDevice *pd = pp->pp_Device;
 
     pd->pd_IOBusyCount += pp->pp_BusyWeight;
     pp->pp_Flags |= PFF_ACTIVITY;
-    GetSysTime((APTR) &pd->pd_LastActivity);   /* TimerBase resolves through ps */
+    pd->pd_LastActivity = pActivityClock(ps);
 }
 
 static inline void pActivityEnd(struct PsdPipe *pp, struct PsdBase *ps)
@@ -6174,7 +6192,7 @@ static inline void pActivityEnd(struct PsdPipe *pp, struct PsdBase *ps)
     struct PsdDevice *pd = pp->pp_Device;
 
     pd->pd_IOBusyCount -= pp->pp_BusyWeight;
-    GetSysTime((APTR) &pd->pd_LastActivity);
+    pd->pd_LastActivity = pActivityClock(ps);
 }
 /* \\\ */
 
@@ -11396,10 +11414,15 @@ static void pSettleSweep(struct PsdBase *ps)
    calls pActivityBegin(), so it leaves the stamp alone. */
 static void pIdleSuspendSweep(struct PsdBase *ps)
 {
-    struct timeval currtime;
+    struct EClockVal now;
+    ULONG eclockHz = ReadEClock(&now);
+    ULONG clockNow = pActivityClockOf(&now);
+    /* the timeout in activity clock units: seconds times ticks per second
+       passes 32 bits from about 100 minutes on */
+    ULONG idleUnits = (ULONG) (((unsigned long long) ps->ps_GlobalCfg->pgc_SuspendTimeout * eclockHz)
+                               >> ACTIVITY_CLOCK_SHIFT);
     BOOL restart;
 
-    GetSysTime((APTR) &currtime);
     psdLockReadPBase();
     do {
         struct PsdDevice *pd = NULL;
@@ -11425,8 +11448,7 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             if(pd->pd_IOBusyCount) {
                 continue;
             }
-            if((!pd->pd_LastActivity.tv_secs) ||
-               ((currtime.tv_secs - pd->pd_LastActivity.tv_secs) <= ps->ps_GlobalCfg->pgc_SuspendTimeout)) {
+            if((!pd->pd_LastActivity) || ((clockNow - pd->pd_LastActivity) <= idleUnits)) {
                 continue;
             }
             if(!((pd->pd_CurrentConfig->pc_Attr & USCAF_REMOTE_WAKEUP) && ps->ps_GlobalCfg->pgc_ForceSuspend)) {
@@ -11452,7 +11474,7 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             }
             /* fire once - stamped before the lock goes, so the restart below
                cannot pick this device up again */
-            pd->pd_LastActivity.tv_secs = 0;
+            pd->pd_LastActivity = 0;
             if(!doit) {
                 continue;
             }

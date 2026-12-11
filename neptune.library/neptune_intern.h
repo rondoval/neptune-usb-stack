@@ -490,7 +490,7 @@ struct PsdDevice
                                              meanwhile waits here, then finds the mark gone.  Taken
                                              on the submitting task, never in completion delivery,
                                              and held only for the clear's own control transfer. */
-    struct timeval      pd_LastActivity;  /* Timestamp of last IO access (start or end) */
+    ULONG               pd_LastActivity;  /* Activity clock (pActivityClock()) at the last IO start or end; 0 = none since the idle sweep last fired */
     STRPTR              pd_MnfctrStr;     /* Manufacturer string */
     STRPTR              pd_ProductStr;    /* Product string (custom?) */
     STRPTR              pd_OldProductStr; /* Original product string */
