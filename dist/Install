@@ -129,6 +129,9 @@
     (dest "SYS:Prefs")
     (confirm "expert")
 )
+; A running stack keeps each sound open once it has played it (the notifier keeps it loaded as
+; a datatype object until the stack stops), so on an upgrade the copy can find them in use.
+; Without nofail that ends the whole installation; with it the installed sounds stay.
 (copyfiles
     (prompt "Installing Neptune USB's icon and the USB attach/detach sounds into SYS:Prefs/")
     (help "Connect.iff / Disconnect.iff are the default sounds played when a USB device is "
@@ -136,6 +139,7 @@
     (source "Prefs")
     (dest "SYS:Prefs")
     (pattern "~(NeptuneUSB)")
+    (optional "nofail")
 )
 
 ;==========================================================================
