@@ -3845,7 +3845,8 @@ IPTR Action_Dev_Activate(struct IClass *cl, Object *obj, Msg msg)
         set(data->devresumeobj, MUIA_Disabled, FALSE);
         set(data->devpowercycleobj, MUIA_Disabled, FALSE);
         set(data->devdisableobj, MUIA_Disabled, FALSE);
-        set(data->devejectobj, MUIA_Disabled, !(caneject && !issuspended));
+        /* a suspended device ejects too: the eject's own transfers wake it */
+        set(data->devejectobj, MUIA_Disabled, !caneject);
         set(data->devlistobj, MUIA_ContextMenu, data->mi_classpopup);
     } else {
         set(data->devunbindobj, MUIA_Disabled, TRUE);
