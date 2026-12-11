@@ -3616,6 +3616,18 @@ static LONG pSendHaltClear(struct PsdBase *ps, struct PsdPipe *pp, ULONG epaddr)
     return(ioerr);
 }
 
+/* Did a halt clear fail the way it does for a device unplugged from a hub,
+   before the hub has reported the port change?  A high-speed device that is
+   gone gives no handshake at all (a transaction error); a full- or low-speed
+   one behind a high-speed hub reaches us through the hub's transaction
+   translator (TT), which answers for it with a stall.  Such a failure is an
+   info line, not an error. */
+static BOOL pClearFailedByUnplug(struct PsdDevice *pd, LONG ioerr)
+{
+    return((ioerr == UHIOERR_XACTERROR) ||
+           ((ioerr == UHIOERR_STALL) && pFindTTHub(pd, NULL)));
+}
+
 /* The library's clear of one marked endpoint, and its log line.  It goes out
    on a short-lived default pipe of the calling task's own, as
    pCtxDoOpOnDevice() does.  The caller holds pd_ClearLock and a pipe of its
@@ -3656,7 +3668,7 @@ static void pClearEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
            an unplug): nothing to report */
         return;
     }
-    psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+    psdAddErrorMsg(pClearFailedByUnplug(pd, ioerr) ? RETURN_OK : RETURN_ERROR, (STRPTR) libname,
                    "Clearing halted endpoint %ld %s of %s failed: %s (%ld)",
                    epnum, isin ? "in" : "out", pd->pd_ProductStr,
                    psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
@@ -10653,14 +10665,21 @@ ULONG pPowerRecurseDrain(struct PsdBase * ps, struct PsdDevice *pd)
 
     /* look at config */
     if((pc = pd->pd_CurrentConfig)) {
-
-        /* if suspended, no more than 500 microamps are drained */
-        if(pd->pd_Flags & PDFF_SUSPENDED) {
-            pd->pd_PowerDrain = (pc->pc_MaxPower >= 100) ? 3 : 1;
-            return(pd->pd_PowerDrain);
-        }
         selfpwd = ((pc->pc_Attr & USCAF_SELF_POWERED) && (pd->pd_NotifyCfg.ntc_OverridePowerInfo != POCP_BUS_POWERED)) ||
                   (pd->pd_NotifyCfg.ntc_OverridePowerInfo == POCP_SELF_POWERED);
+
+        /* if suspended, no more than 500 microamps are drained; a
+           self-powered device drains nothing, asleep as awake (its supply
+           is its own MaxPower, often 0 mA, so any drain would read as a
+           low power condition) */
+        if(pd->pd_Flags & PDFF_SUSPENDED) {
+            if(selfpwd) {
+                pd->pd_PowerDrain = 0;
+            } else {
+                pd->pd_PowerDrain = (pc->pc_MaxPower >= 100) ? 3 : 1;
+            }
+            return(pd->pd_PowerDrain);
+        }
         maxdrain = selfpwd ? 500 : 100;
     }
 
