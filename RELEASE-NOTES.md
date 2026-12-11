@@ -77,6 +77,8 @@ them load at every start.
   included, and the requester names the volume. On PFS3 volumes it used to go ahead, and the
   program holding the file could then hang when it closed it.
 * **No "BUSY" disk icons are left behind** after an eject on desktops such as Directory Opus 5.
+* **Neptune USB's Eject button works on a sleeping drive.** With power saving on, a drive left
+  alone for half a minute sleeps, and the button was greyed out until something woke it.
 * **A drive pulled out while a file or drawer on it is open** no longer leaves the program to hang
   when it closes the file. The volume stays listed, and comes back with its open files when the same
   drive is plugged back in.
@@ -116,6 +118,9 @@ them load at every start.
 
 ## Bug fixes
 
+* **USB devices no longer go to sleep when the clock is set during startup.** With power saving
+  on, every idle device fell asleep the moment the clock was set (by `SetClock` or a network time
+  sync), instead of after the idle time set in Neptune USB.
 * **A device no class has taken is no longer put to sleep** when power saving is on. Some, such
   as the Realtek RTL8761B Bluetooth dongle, then stopped answering until they were unplugged, so
   a class loaded later could not take them.
@@ -124,6 +129,10 @@ them load at every start.
 * **With Simple SCSI on, the commands it filters out** are refused the way a drive refuses a
   command it does not know, instead of with an error that tools took for a missing unit.
 
+* **USB 3 hubs plugged straight into a Compute Module 4's USB port work.** With USB link power
+  management on, some (Genesys `05E3:0610`) stopped answering as soon as they were set up, then
+  dropped off and came back over and over, and nothing behind them worked. Hubs no longer get the
+  USB 2 light-sleep state.
 * **Some USB 2.0 hubs** (WCH `1A86:809D`, found in combo adapters) work: they answer the check
   after the switch to their faster multi-TT mode with no data, which Neptune took for a
   failure. A hub whose switch really fails now keeps working in its single-TT mode.
@@ -163,6 +172,10 @@ them load at every start.
   each time it runs.
 * **The 040 and 060 archives run on a 68LC040 or 68LC060** (no FPU): their programs (the CLI
   tools, Neptune USB, USBEject) exited at once with return code 20. Contributed by erique.
+* **Installing over a running Neptune no longer stops halfway** with "Couldn't copy a file ...
+  object in use". Once the stack has played its plug-in or unplug sound, it keeps that sound
+  file open, and the installer gave up when it couldn't replace it. It now keeps the installed
+  sound and carries on.
 
 # Release notes - Neptune 6.3
 

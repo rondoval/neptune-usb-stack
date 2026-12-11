@@ -3291,8 +3291,19 @@ static void pLinkPowerArm(struct PsdBase *ps, struct PsdDevice *pd, struct PsdPi
        !(phw->phw_CtxCmdMask & UHCD_CTXCMD_BIT(NSCMD_USB_SET_LINK_POWER))) {
         return;
     }
+    /* USB 2.0 link power management (L1, the link's light sleep between
+       transfers) is never offered for a hub. A hub's link carries the traffic
+       of every device behind it, and hubs that advertise L1 anyway can stop
+       answering once it is on: the USB 2 half of Genesys USB 3 hubs (05E3:0610)
+       failed its first hub request on the CM4, whose root port does L1, and
+       dropped off the bus. The rule lives here, not in the HCD: the HCD
+       learns that a device is a hub only from NSCMD_USB_UPDATE_HUB, which the
+       hub class sends after reading the hub descriptor, long after this point.
+       The library already knows: a hub's device descriptor carries class 09
+       (USB 2.0 section 11.23.1), kept in pd_DevClass since enumeration. */
+    BOOL offerUsb2Lpm = pd->pd_Usb20LpmCapable && (pd->pd_DevClass != HUB_CLASSCODE);
     if(!(pd->pd_Usb30U1ExitLat || pd->pd_Usb30U2ExitLat ||
-         pd->pd_Usb30LtmCapable || pd->pd_Usb20LpmCapable)) {
+         pd->pd_Usb30LtmCapable || offerUsb2Lpm)) {
         return; /* the BOS advertises nothing to enable */
     }
 
@@ -3302,7 +3313,7 @@ static void pLinkPowerArm(struct PsdBase *ps, struct PsdDevice *pd, struct PsdPi
     slo.slo_U2Enable = 1;
     slo.slo_U1DevExitLat = pd->pd_Usb30U1ExitLat;
     slo.slo_U2DevExitLat = pd->pd_Usb30U2ExitLat;
-    if(pd->pd_Usb20LpmCapable) {
+    if(offerUsb2Lpm) {
         slo.slo_Flags |= UHCD_LPF_USB2_LPM;
     }
     if(pd->pd_Usb30LtmCapable) {
