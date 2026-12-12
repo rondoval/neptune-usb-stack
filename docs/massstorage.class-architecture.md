@@ -81,7 +81,7 @@ flowchart TB
 | **Unit task** | The only executor of a LUN's USB I/O; owns its pipes and the request FIFO | `nMSTask`, `nAllocMS`, `nFreeMS`, `nWakeUnitTask`, `nWakeTransport` |
 | **Block commands** | trackdisk/TD64 to SCSI: read/write chunking, geometry, start/stop, unaligned emulation | `nRead64`, `nWrite64`, `nSeek64`, `nGetGeometry`, `nFakeGeometry`, `nStartStop`, `nRead64Emul`, `nWrite64Emul` |
 | **SCSI layer** | CDB translation, command filtering, INQUIRY fixes, learned quirks, write-protect tracking | `nScsiDirect`, `nTryFallback`, `nApplyFallback`, `nVendorQuirks` |
-| **BOT transport** | CBW / data / CSW, and the reset ladder shared with CBI | `nScsiDirectBulk`, `nBulkReset`, `nBulkClear`, `nClearEndpointHalt` |
+| **BOT transport** | CBW / data / CSW, and the reset ladder shared with CBI | `nScsiDirectBulk`, `nBulkReset`, `nBulkOnlyReset`, `nPortResetRecovery`, `nBulkClear`, `nClearEndpointHalt` |
 | **CBI transport** | ADSC command on EP0, data on bulk, status on interrupt | `nScsiDirectCBI`, `nCBIRequestSense` |
 | **UAS transport** | Tagged IUs over stream pipes; async tag engine plus a synchronous path; ABORT TASK ladder | `nScsiDirectUAS`, `nUasDoCommand`, `nUasSubmitTag`, `nUasReapTags`, `nUasProcessQuarantine`, `nUasDrainTags`, `nUasInitTags`, `struct UasTag` |
 | **Removable task** | Media polling, disk-change edges, mount dispatch, boot-gate verdict, auto-unmount | `nRemovableTask`, `nRTPollMedia`, `nRTMountPass`, `nRTDOSArrived`, `nIOCmdTunnel` (`massstorage_removable.c`) |
@@ -360,7 +360,7 @@ link's ceiling (~400 MB/s).
 | | BOT | CBI / CB | UAS |
 |---|---|---|---|
 | Stall | data or CSW stall: accepted, the library clears it, continue to (or re-read) the status; CBW stall: clear bulk IN, resend | data and status stalls accepted, the library clears them; ADSC stall: `nBulkClear`, resend | a pipe error like any other: tag quarantined |
-| Transfer failure | `nBulkReset`: class reset (once it fails, never again on that device), then clear both bulk halts | `nBulkReset` with the CBI command-block reset | tag quarantined, ABORT TASK ladder (§5.6) |
+| Transfer failure | `nBulkReset`: class reset (once the drive refuses it, never again on that device), then clear both bulk halts; a reset request or clear that runs into the NAK timeout, or fails with a transaction error while the drive is still connected, means the drive has hung: port reset (`nPortResetRecovery`, below) | `nBulkReset` with the CBI command-block reset | tag quarantined, ABORT TASK ladder (§5.6) |
 | NAK timeout | treated as any failure: reset, then the one autoretry | same | host-side kill, so quarantine |
 | Command retry | one, if the caller set the autoretry flag; not on NOT READY or ILLEGAL REQUEST sense | one, if requested | one, on UNIT ATTENTION only |
 | Device gone | `ncm_DenyRequests` or a CBW timeout ends the command as a phase error, no reset | same | `nUasClaimTag` bails when the engine is gone |
@@ -372,6 +372,18 @@ error where a CHECK CONDITION was due). The clears the protocols ask for on thei
 recovery, the `PFF_CLEAR_EP` quirk, bulk IN after a CBW stall) go through the library's
 `psdClearEndpointHalt`, which stands for the library's clear of that endpoint. The NAK timeout is a deadline on each transfer from
 submit, so it is in effect the command timeout (rule 8).
+
+A bulk-only drive whose firmware hangs NAKs everything, its control endpoint included, so the class
+reset and the clears time out as well; one whose port has dropped it fails them with transaction
+errors. An unplugged drive fails them with transaction errors too, until its hub reports it gone,
+so `nRecoveryVerdict` gives the hub `UNPLUG_REPORT_MS` (500 ms) and counts such an error as a hang
+only if the drive is still connected after it. `nPortResetRecovery` then resets the port through
+`psdResetDevice`, as Linux's usb-storage does: the binding and the pipes survive, and the command's
+autoretry sends it again. A drive that hangs again before any command has worked gets at most
+`MAX_HANG_RESETS` (3) resets in a row (`ncm_HangResets`, cleared by every command that works). Past
+that, or when the reset fails, the unit sets `ncm_DenyRequests` and logs that the drive must be
+replugged: every request then fails at once, where each would otherwise wait out its timeouts
+(about 90 s a command). A plain timeout means the drive is gone, and no port reset is tried.
 
 ### 5.8 Media change and mounting
 
@@ -415,6 +427,11 @@ flowchart TD
   (each partition's boot sector picks the FAT, NTFS or exFAT recipe; the table type is only a hint),
   or for optical media a whole-disc mount with the CD recipe. It parses no filesystem formats: ISO,
   UDF and HFS are the handler's problem.
+- **The pass's log.** The mounter has no logging in a release build; its `MountResult` counts
+  drive the log line, "mounted, already, deferred, renamed". A volume that got no DOS node
+  (`failed`) adds a warning; when no filesystem served it, `missingFsKind` gives its recipe family
+  and `nMountFSHandler` the configured handler, so the warning names the missing file (a CD with no
+  `L:ODFileSystem` used to mount nothing without a word).
 - **Recipes.** `nMountDrive` builds one `MountFS` per row of `MSFsTable` (dostype, handler, DOS
   name, buffers, control string, stack, flags) and maps the per-LUN switches to `MSF_*` scan flags.
   `MSF_*` gates a scan; `MOUNTFS_*` describes a recipe. The CD recipe carries `MOUNTFS_FORCELOAD`,

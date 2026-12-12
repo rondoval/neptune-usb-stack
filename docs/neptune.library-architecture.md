@@ -387,16 +387,6 @@ flowchart TD
   resumes a suspended device itself, on its own task, when the device has something to offer: no
   interface binding yet, or an unbound interface in the pinned configuration. A device with
   nothing to offer stays asleep.
-- **A device that needs time to itself is offered late.** A few devices are still starting up
-  when their enumeration ends, and class requests in those first seconds can leave them in a
-  state only an unplug ends. `pSettleDevices[]` names them by ID with the time each needs. Their
-  enumeration sets `pd_SettleTicks`; the class scan passes over a device while it is non-zero;
-  the event handler task counts it down on its 500 ms tick (`pSettleSweep`) and, at zero, asks
-  the device's hub for a class scan, which then offers it. No task waits meanwhile, so the hub
-  goes on serving its other ports. The event handler task is started with the stack, before any
-  hardware is added, so a device attached at power-on is held too; only if that task could not be
-  started is nothing held. The IDs do not tell a firmware version, so every version of a named
-  device is held.
 
 **Release is direct, claim is routed** (rules 6 and 7). The release calls run the primitives
 `psdHubReleaseDevBinding` and `psdHubReleaseIfBinding` in the caller's task: under the device write
@@ -494,9 +484,12 @@ before anything the class submits reaches the endpoint again.
 2. The next `psdDoPipe` or `psdSendPipe` to the marked endpoint clears it before its own transfer
    goes out, on the submitting task, as a transfer wakes a suspended device
    (`pClearHaltBeforeTransfer`). It takes the device's clear lock, sends one
-   `CLEAR_FEATURE(ENDPOINT_HALT)` on a transient EP0 pipe of its own and logs it, quietly on a
-   timeout (an unplug). The mark goes once the clear has completed, failed or not; a halt that
-   still stands is marked again when the next transfer completes.
+   `CLEAR_FEATURE(ENDPOINT_HALT)` on a transient EP0 pipe of its own and logs it: nothing on a
+   timeout (an unplug), an info line on a transaction error or on a stall from a full- or
+   low-speed device behind a high-speed hub (an unplug behind a hub, before the hub reports it;
+   the stall comes from the hub's transaction translator) (`pClearFailedByUnplug`). The mark
+   goes once the clear has completed, failed or not; a halt that still stands is marked again when
+   the next transfer completes.
 3. Another task submitting to the endpoint meanwhile sees the mark, waits on the lock, and then
    finds nothing left to clear.
 
@@ -607,7 +600,9 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
   not dead, suspended, app-bound or being freed, not pinned awake, bound by a class, nothing in
   flight, idle longer than `pgc_SuspendTimeout`, and every bound class supports suspend (or force
   applies). Idle time is measured on the E-clock, which counts from power-on: the system time jumps
-  when the clock is set during the boot, and every device would look idle for decades. A device no class has taken stays awake: nobody would serve its wake, and some devices
+  when the clock is set during the boot, and every device would look idle for decades. The sweep
+  reads the clock once per pass, so a device stamped after that read has a negative idle time,
+  compared signed: busy, not idle. A device no class has taken stays awake: nobody would serve its wake, and some devices
   only come back from a suspend after a power cycle, so a class loaded later could never take them.
   The activity stamp is zeroed before the attempt, so a failed suspend is not retried until fresh IO.
   Hubs are never auto-suspended (hub doc §6, rule 7).
@@ -617,16 +612,19 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
 
 ### 5.11 Device reset and safe eject
 
-**`psdResetDevice`** is a class's recovery of last resort (massstorage's UAS escalation): the device
-object, its bindings and its handle survive; the wire state and the HCD's endpoint contexts are
-rebuilt.
+**`psdResetDevice`** is a class's recovery of last resort (massstorage's escalation for a hung
+drive, bulk-only or UAS): the device object, its bindings and its handle survive; the wire state and
+the HCD's endpoint contexts are rebuilt.
 
 1. **Gate:** a context backend listing `RESET_DEVICE`, a live handle, a parent hub; otherwise FALSE
    with no wire traffic, and the class degrades.
-2. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task), under the device
+2. **Wake:** a suspended device is resumed first (`psdResumeDevice`, its bindings with it), as
+   Linux's `usb_reset_device` does. A suspend still under way is not waited for: the restore's
+   first transfer wakes the device once it has landed (`pTransferBegin`).
+3. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task), under the device
    read lock.
-3. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
-4. **Restore** under the device write lock: `psdSetDeviceConfig` rebuilds the contexts (new tokens,
+4. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
+5. **Restore** under the device write lock: `psdSetDeviceConfig` rebuilds the contexts (new tokens,
    stream counts cleared, link power re-armed), then `SET_INTERFACE` for each non-default alternate.
 
 The caller owns quiescence: whatever is in flight fails and is not replayed.

@@ -922,13 +922,12 @@ ignored, and what a host does to work with them. Written for `usbaudio2.usbclass
 Our UMC204HD (firmware 1.12) has an explicit feedback endpoint and plays paced by it; it plays paced
 by its capture stream too, with implicit feedback forced (`devices/umc204hd-fw1.12/`).
 
-It needs time to itself after a physical plug (our hardware observation). A class request in its
-first seconds, from any class on any of its interfaces, leaves its audio side stuck on about half
-the plugs: reads still answer, but the first rate write or `SET_INTERFACE` is never acknowledged,
-and the device stays dead until it is unplugged. Nothing readable at bind tells a stuck plug from
-a healthy one. Holding every class back for 10 seconds kept every plug healthy; 4 seconds did not.
-No class can do that alone, so `neptune.library` does it: its settle table offers 1397:0508 to the
-classes 10 seconds after it enumerates.
+It wants a powered hub (our hardware observation). On a port without its own supply, its audio
+side comes up stuck on many plugs: reads still answer, but the first rate write or
+`SET_INTERFACE` is never acknowledged, and the device stays dead until it is unplugged. Nothing
+readable at bind tells a stuck plug from a healthy one, and holding every class back for 10
+seconds after the plug did not prevent it. Behind a hub with its own supply, every plug was
+healthy with the classes talking to it at once. The stack does nothing special for it.
 
 The BCD2000 (1397:00bd) is not an audio class device.
 

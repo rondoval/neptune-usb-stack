@@ -143,6 +143,7 @@ sequenceDiagram
 ```
 
 Boot devices are switched to report protocol because the class parses the real descriptor.
+`SET_IDLE` is optional for all but keyboards: a stall, which many mice answer, is an info line.
 A device without an interrupt-IN endpoint binds only if it has no input items (output-only).
 
 ### 5.2 Parsing
@@ -263,8 +264,9 @@ reload does not repeat the init actions or the protocol setup.
   pipe without waiting; the HID task reaps it. **Resume** sets the flag and signals; the loop
   re-arms.
 - **Pipe errors:** the retry comes 50 ms after the error; a STALL's endpoint halt is cleared by
-  neptune.library, before the retry goes out, not by the class. A long run of the same error makes the HID task give
-  up and exit.
+  neptune.library, before the retry goes out, not by the class. The first error of a kind is an
+  info line, since every unplug ends with one before the hub reports it; a long run of the same
+  error makes the HID task give up and exit, with an error.
 - **Release** stops the editor, the control panel and the HID task, in that order. The HID task runs
   the `[Extra]` quit actions, aborts and waits for the IN pipe, and frees everything. The last
   `libClose` stops the dispatcher; `libExpunge` removes the patches.

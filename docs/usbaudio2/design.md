@@ -271,7 +271,9 @@ the strings and the replies (§5.3). 3.0 and 4.0 add descriptors fetched by clas
 - **Strings come after the parse,** so the parser stays pure: the model holds string indices and
   names are looked up in the set. A bind fetches the product string and the indices the model
   names (`uacWantStrings()`), no others. A failed fetch leaves the index without text; index 0 is
-  never added, as it means no string.
+  never added, as it means no string. A string is kept without its trailing blanks: some devices pad
+  theirs to a fixed length (the C-Media dongle's product string), which would show in mode names and
+  log lines.
 
 ### 4.2 The walker (`cls_desc`)
 

@@ -16,7 +16,8 @@ report: Save report).
   number**.
 - `bNumConfigurations` 2, but index 1 returns configuration 1 again, byte for byte (433 bytes,
   value 1). A host must not take it for a second configuration.
-- 500 mA, bus powered.
+- 500 mA, bus powered. On a port without its own supply it often comes up with its audio side
+  stuck until it is unplugged; behind a powered hub it starts cleanly (`device-behaviour.md` §15).
 
 ## Interfaces
 
