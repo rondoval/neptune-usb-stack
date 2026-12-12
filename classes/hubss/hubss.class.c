@@ -1185,10 +1185,12 @@ struct NepClassHubSS * nAllocHub(void) {
                                         nch->nch_Removable    = (UWORD)usshd->DeviceRemovable;
 
                                         /* publish the hub facts; DA_HubNumPorts triggers the
-                                           HCD update-hub op on context backends (SS hubs have
-                                           no TT, the think-time bits are reserved).  The two
-                                           latency facts feed the HCD's U1/U2 exit-latency math
-                                           for devices downstream of this hub. */
+                                           HCD update-hub op on context backends, and then the
+                                           configuration of this hub's endpoints, which waited
+                                           for the facts (SS hubs have no TT, the think-time
+                                           bits are reserved).  The two latency facts feed the
+                                           HCD's U1/U2 exit-latency math for devices downstream
+                                           of this hub. */
                                         psdSetAttrs(PGA_DEVICE, nch->nch_Device,
                                                     DA_HubHdrDecLat, nch->nch_HubHdrDecLat,
                                                     DA_HubDelay, nch->nch_HubDelay,

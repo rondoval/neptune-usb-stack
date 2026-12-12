@@ -309,8 +309,9 @@ struct PsdAppBinding
    context backend (HCD-owned addressing + explicit endpoint ops) will be selected
    by UHCF_CONTEXT.
    Hooks taking a pipe run in the calling task with the device write-locked;
-   hop_UpdateHub runs in whichever task set DA_HubNumPorts (the hub facts it
-   reads are only mutated by that same hub task). Hooks returning LONG use
+   hop_UpdateHub runs in whichever task set DA_HubNumPorts, or in the one
+   resetting the device (the hub facts it reads are only mutated by the hub
+   task). Hooks returning LONG use
    the UHIOERR_* convention (0 = success).
 
    The vtable is a total contract: no slot is ever NULL (a backend with nothing
@@ -332,14 +333,19 @@ struct PsdHCDOps
     LONG (*hop_AddressDevice)(struct PsdBase *ps, struct PsdPipe *pp, struct UsbStdDevDesc *usdd);
     /* Called once pd_MaxPktSize0 has been validated from the 8-byte descriptor. */
     LONG (*hop_UpdateEp0MaxPacket)(struct PsdBase *ps, struct PsdPipe *pp);
-    /* Called before the wire SET_CONFIGURATION for cfgnum. */
+    /* Called before the wire SET_CONFIGURATION for cfgnum; for a hub on a
+       context backend after it, once the hub facts are known
+       (pEndpointsWaitForHub). Builds the current alternates' endpoints. */
     LONG (*hop_ConfigureEndpoints)(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum);
     /* Called before the wire SET_INTERFACE selecting pif in place of curif,
        the alternate of the same interface that is in force - and again with
-       the two swapped when that request fails, to take the switch back. */
+       the two swapped when that request fails, to take the switch back.
+       Not called while a hub's endpoints wait for its hub facts. */
     LONG (*hop_SetInterface)(struct PsdBase *ps, struct PsdPipe *pp, struct PsdInterface *curif, struct PsdInterface *pif);
     /* Called when a device's hub facts (port count / TT think time / multi-TT)
-       become known, i.e. when a hub class sets DA_HubNumPorts. */
+       become known, i.e. when a hub class sets DA_HubNumPorts, ahead of the
+       hub's endpoint configuration; and again before that is rebuilt after
+       a device reset. */
     void (*hop_UpdateHub)(struct PsdBase *ps, struct PsdDevice *pd);
     /* Device teardown: release backend addressing state. */
     void (*hop_DestroyDevice)(struct PsdBase *ps, struct PsdDevice *pd);
@@ -403,6 +409,7 @@ struct PsdHardware
 #define PDFF_SUSPENDED      0x0200
 #define PDFF_SUPERSPEED     0x0400
 #define PDFF_MULTITT        0x0800   /* Hub supports multiple TTs */
+#define PDFF_ENDPOINTSDEFERRED 0x1000 /* Hub: its endpoints wait for its hub facts (pEndpointsWaitForHub) */
 #define PDFF_APPBINDING     0x4000
 #define PDFF_DELEXPUNGE     0x8000
 

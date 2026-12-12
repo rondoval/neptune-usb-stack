@@ -1220,9 +1220,12 @@ struct NepClassHub * nAllocHub(void)
                                     nch->nch_HubCurrent = uhd->bHubContrCurrent;
                                     nch->nch_Removable = 0;
                                     /* publish the hub facts; DA_HubNumPorts triggers the
-                                       HCD update-hub op on context backends, so set the
-                                       whole set in one call. Multi-TT is active iff the
-                                       protocol-2 alternate was selected above. */
+                                       HCD update-hub op on context backends, and then
+                                       the configuration of this hub's endpoints, which
+                                       waited for the facts: set the whole set in one
+                                       call, before the status endpoint is used.
+                                       Multi-TT is active iff the protocol-2 alternate
+                                       was selected above. */
                                     psdGetAttrs(PGA_INTERFACE, nch->nch_Interface,
                                                 IFA_Protocol, &ifproto,
                                                 TAG_END);

@@ -2027,10 +2027,12 @@ BOOL (psdSetAltInterface)(struct PsdPipe * pp asm("a1"), struct PsdInterface * p
         return(TRUE);
     }
     KPRINTF(1, ("really setting interface...\n"));
+    BOOL endpointsDeferred = (pd->pd_Flags & PDFF_ENDPOINTSDEFERRED) ? TRUE : FALSE;
     if(pp) {
         /* backend adjusts endpoint contexts first (context HCDs: add/drop
-           sets; legacy: no-op) - the wire SET_INTERFACE follows */
-        ioerr = pd->pd_Hardware->phw_HCDOps->hop_SetInterface(ps, pp, curif, pif);
+           sets; legacy: no-op) - the wire SET_INTERFACE follows. A hub whose
+           endpoints wait for its hub facts gets the alternate with them. */
+        ioerr = endpointsDeferred ? 0 : pd->pd_Hardware->phw_HCDOps->hop_SetInterface(ps, pp, curif, pif);
         if(ioerr) {
             psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
                            "Endpoint reconfiguration (if %ld alt %ld) failed: %s (%ld)",
@@ -2125,7 +2127,7 @@ BOOL (psdSetAltInterface)(struct PsdPipe * pp asm("a1"), struct PsdInterface * p
                        psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
         KPRINTF(15, ("SET_INTERFACE failed %ld!\n", ioerr));
     }
-    if(pp) {
+    if(pp && (!endpointsDeferred)) {
         /* The switch did not take place, or cannot be told to have: the old
            alternate stays the current one here, so the controller takes its
            endpoints back - otherwise the two disagree on which endpoints
@@ -3923,6 +3925,90 @@ static ULONG pSetInterval(struct PsdBase *ps, struct PsdEndpoint *pep, struct Ta
 }
 /* \\\ */
 
+/* /// "Hub endpoints after the hub facts" */
+/* A context controller takes a hub's hub fields (hub bit, port count, TT think
+   time, multi-TT) only from the slot's first Configure Endpoint (xHCI 4.5.2).
+   They come from the hub descriptor, which a hub need answer only once it is
+   configured (USB 2.0 11.24.2.5), and multi-TT counts only once SET_INTERFACE
+   has selected the multi-TT alternate. So a hub's wire requests go first and
+   its endpoints last: psdSetDeviceConfig and psdSetAltInterface leave the
+   controller alone (PDFF_ENDPOINTSDEFERRED), and pConfigureHubEndpoints sends
+   the facts, then builds the endpoints of the current alternates, once the
+   hub class has published the facts (DA_HubNumPorts) or at the end of
+   psdResetDevice's restore. A hub's device descriptor carries class 09
+   (USB 2.0 section 11.23.1). */
+static BOOL pEndpointsWaitForHub(struct PsdDevice *pd)
+{
+    return((pd->pd_Hardware->phw_ContextBackend && (pd->pd_DevClass == HUB_CLASSCODE)) ? TRUE : FALSE);
+}
+
+/* The backend builds the endpoints of configuration cfgnum's current
+   alternates (context HCDs: Configure Endpoint; legacy: no-op). */
+static BOOL pConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum)
+{
+    struct PsdDevice *pd = pp->pp_Device;
+    LONG ioerr = pd->pd_Hardware->phw_HCDOps->hop_ConfigureEndpoints(ps, pp, cfgnum);
+
+    if(ioerr) {
+        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                       "Endpoint configuration (cfg %ld) for %s/%ld failed: %s (%ld)",
+                       cfgnum, pd->pd_Hardware->phw_DevName, pd->pd_Hardware->phw_Unit,
+                       psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+        return(FALSE);
+    }
+    return(TRUE);
+}
+
+/* A hub's facts, then the endpoints that waited for them, on the caller's EP0
+   pipe with the device write-locked. */
+static BOOL pConfigureHubEndpoints(struct PsdBase *ps, struct PsdPipe *pp)
+{
+    struct PsdDevice *pd = pp->pp_Device;
+
+    pd->pd_Hardware->phw_HCDOps->hop_UpdateHub(ps, pd);
+    if(!pConfigureEndpoints(ps, pp, pd->pd_CurrCfg)) {
+        return(FALSE);
+    }
+    pd->pd_Flags &= ~PDFF_ENDPOINTSDEFERRED;
+    return(TRUE);
+}
+
+/* pConfigureHubEndpoints on a pipe of its own: the hub class publishes the
+   facts with no pipe of the library's in hand. Device write-locked. */
+static void pConfigureHubEndpointsOnDevice(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    struct MsgPort *mp = CreateMsgPort();
+    struct PsdPipe *pp = mp ? psdAllocPipe(pd, mp, NULL) : NULL;
+
+    if(pp) {
+        pConfigureHubEndpoints(ps, pp);
+        psdFreePipe(pp);
+    } else {
+        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                       "No memory to configure the endpoints of hub '%s'.",
+                       pd->pd_ProductStr);
+    }
+    if(mp) {
+        DeleteMsgPort(mp);
+    }
+}
+
+/* A hub class has published the hub facts (DA_HubNumPorts), in its own task. */
+static void pHubFactsPublished(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    if(!(pd->pd_Flags & PDFF_ENDPOINTSDEFERRED)) {
+        /* the endpoints came first: the facts follow in a command of their own */
+        pd->pd_Hardware->phw_HCDOps->hop_UpdateHub(ps, pd);
+        return;
+    }
+    psdLockWriteDevice(pd);
+    if(pd->pd_Flags & PDFF_ENDPOINTSDEFERRED) { /* a reset may have built them meanwhile */
+        pConfigureHubEndpointsOnDevice(ps, pd);
+    }
+    psdUnlockDevice(pd);
+}
+/* \\\ */
+
 /* /// "psdSetAttrsA()" */
 LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagItem * tags asm("a1"), struct PsdBase * ps asm("a6"))
 {
@@ -3967,7 +4053,8 @@ LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagIt
             /* the hub classes announce hub facts (port count, think time,
                multi-TT) with this tag once the hub descriptor is read; the
                lifecycle backend forwards them to the HCD (update-hub op on
-               context backends, no-op on legacy) */
+               context backends, no-op on legacy), and the hub's endpoints,
+               which waited for them, follow (pEndpointsWaitForHub) */
             updatehub = TRUE;
         }
         break;
@@ -4226,7 +4313,7 @@ LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagIt
         struct PsdDevice *pd = (struct PsdDevice *) psdstruct;
         /* NULL = hardware has no backend bound yet. */
         if(pd->pd_Hardware->phw_HCDOps) {
-            pd->pd_Hardware->phw_HCDOps->hop_UpdateHub(ps, pd);
+            pHubFactsPublished(ps, pd);
         }
     }
     return(res);
@@ -4244,13 +4331,10 @@ BOOL (psdSetDeviceConfig)(struct PsdPipe * pp asm("a1"), UWORD cfgnum asm("d0"),
     KPRINTF(2, ("Setting configuration to %ld...\n", cfgnum));
 
     /* backend builds the endpoint set first (context HCDs: Configure Endpoint;
-       legacy: no-op) - the wire SET_CONFIGURATION follows */
-    ioerr = pd->pd_Hardware->phw_HCDOps->hop_ConfigureEndpoints(ps, pp, cfgnum);
-    if(ioerr) {
-        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                       "Endpoint configuration (cfg %ld) for %s/%ld failed: %s (%ld)",
-                       cfgnum, pd->pd_Hardware->phw_DevName, pd->pd_Hardware->phw_Unit,
-                       psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+       legacy: no-op) - the wire SET_CONFIGURATION follows. A hub's endpoints
+       come after it instead (pEndpointsWaitForHub). */
+    BOOL deferEndpoints = pEndpointsWaitForHub(pd);
+    if((!deferEndpoints) && (!pConfigureEndpoints(ps, pp, cfgnum))) {
         return(FALSE);
     }
 
@@ -4259,6 +4343,9 @@ BOOL (psdSetDeviceConfig)(struct PsdPipe * pp asm("a1"), UWORD cfgnum asm("d0"),
     ioerr = psdDoPipe(pp, NULL, 0);
     if(!ioerr) {
         pd->pd_CurrCfg = cfgnum;
+        if(deferEndpoints) {
+            pd->pd_Flags |= PDFF_ENDPOINTSDEFERRED;
+        }
         res = TRUE;
     } else {
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
@@ -5260,7 +5347,8 @@ IPTR (psdSafeEjectDevice)(struct PsdDevice * pd asm("a0"), STRPTR busybuf asm("a
  * is dropped and everything in flight fails IOERR_ABORTED), then restore the
  * configuration: endpoint contexts for the CURRENT alternates + wire
  * SET_CONFIGURATION (psdSetDeviceConfig), plus a wire SET_INTERFACE for each
- * non-default alternate (the contexts already match it).
+ * non-default alternate (the contexts already match it). A hub gets its wire
+ * requests first, then its hub facts and endpoints (pEndpointsWaitForHub).
  *
  * A suspended device is woken first (psdResumeDevice), its bindings with it.
  * A suspend still under way is not waited for: the restore's first transfer
@@ -5350,7 +5438,8 @@ BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("
             if(res && (pc = pd->pd_CurrentConfig)) {
                 /* re-assert every non-default alternate on the wire - the
                    configure step already built the contexts for the current
-                   alternates, only the device fell back to alt 0 */
+                   alternates (a hub's follow below), only the device fell
+                   back to alt 0 */
                 for(pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
                     pif->pif_Node.ln_Succ;
                     pif = (struct PsdInterface *) pif->pif_Node.ln_Succ) {
@@ -5369,6 +5458,11 @@ BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("
                         }
                     }
                 }
+            }
+            /* facts the hub class has yet to publish bring the endpoints
+               when they come */
+            if(res && (pd->pd_Flags & PDFF_ENDPOINTSDEFERRED) && pd->pd_HubNumPorts) {
+                res = pConfigureHubEndpoints(ps, pp);
             }
             psdFreePipe(pp);
         }

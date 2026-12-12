@@ -260,7 +260,7 @@ Selection is capability-driven only; there is no override.
 |---|---|---|
 | **Addressing** | The library: a slot of 1..127 in `phw_DevArray`, `GET_DESCRIPTOR(8)` at address 0, wire `SET_ADDRESS` | The HCD: `CREATE_DEVICE` with parent, port, speed and TT returns an opaque handle and an EP0 token |
 | **Topology** | Every pipe carries address, speed and split-transaction fields | Given once at `CREATE_DEVICE`; hub facts follow with `UPDATE_HUB` |
-| **Endpoints** | Implicit | `CONFIGURE_ENDPOINTS` before each wire `SET_CONFIGURATION` and `SET_INTERFACE`; returns one submit token per endpoint |
+| **Endpoints** | Implicit | `CONFIGURE_ENDPOINTS` before each wire `SET_CONFIGURATION` and `SET_INTERFACE`, a hub's after them and its hub facts (§5.3); returns one submit token per endpoint |
 | **Transfers** | `IOUsbHWReq` through the relay, or quick I/O in the caller | Direct submit in the caller's task, completion through the done hook |
 | **Optional ops** | none | `SET_SUSPEND`, `SET_LINK_POWER`, `RESET_DEVICE`, `ALLOC_STREAMS`/`FREE_STREAMS`, iso hooks - each only if the HCD lists it |
 | **SuperSpeed** | No: the legacy ABI has no SuperSpeed flag | Yes |
@@ -297,13 +297,20 @@ has allocated, placed (parent, port, speed) and reset, or in `psdEnumerateHardwa
   unconfigured device may draw only 100 mA. `psdSetDeviceConfig` builds the endpoint contexts,
   sends the wire `SET_CONFIGURATION`, arms remote wake when power saving is on, corrects the
   self-powered bit from `GET_STATUS`, and arms link power (§5.10).
+- **A hub's endpoints come last** on a context backend. The controller takes a hub's hub fields (hub
+  bit, port count, TT think time, multi-TT) only from the slot's first Configure Endpoint (xHCI
+  4.5.2), and they come from the hub descriptor, which a hub need answer only once it is configured
+  (USB 2.0 11.24.2.5). So for a device of class 09 `psdSetDeviceConfig` sends only the wire request
+  and marks the endpoints as waiting, `psdSetAltInterface` switches on the wire only, and when the hub
+  class publishes the facts (`DA_HubNumPorts`) the library sends `UPDATE_HUB`, then
+  `CONFIGURE_ENDPOINTS` for the current alternates.
 - **Robustness.** The enumeration pipe has a NAK timeout so a mute device cannot wedge the bus;
   short and babbling descriptor reads are tolerated; on the legacy backend a `SET_ADDRESS` whose
   ACK was lost is retried at the new address. A failure before the descriptor rolls the address
   flags back and returns NULL; the hub class frees the device. A device whose configuration cannot
   be parsed is still returned and bindable.
-- **Alternate settings** (`psdSetAltInterface`): the backend exchanges the endpoint sets, then
-  `SET_INTERFACE` is sent and checked with `GET_INTERFACE`. If the switch does not take, the backend
+- **Alternate settings** (`psdSetAltInterface`): the backend exchanges the endpoint sets (not while a
+  hub's endpoints wait, above), then `SET_INTERFACE` is sent and checked with `GET_INTERFACE`. If the switch does not take, the backend
   is called again with the alternates swapped back, so controller and model agree on the endpoints.
   A `GET_INTERFACE` answered with no data leaves an acknowledged `SET_INTERFACE` standing (some hubs
   do that); after a stalled one it counts as not switched.
@@ -626,6 +633,7 @@ the HCD's endpoint contexts are rebuilt.
 4. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
 5. **Restore** under the device write lock: `psdSetDeviceConfig` rebuilds the contexts (new tokens,
    stream counts cleared, link power re-armed), then `SET_INTERFACE` for each non-default alternate.
+   A hub's facts and endpoints follow those, as at enumeration (§5.3).
 
 The caller owns quiescence: whatever is in flight fails and is not replayed.
 

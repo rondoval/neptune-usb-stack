@@ -200,7 +200,7 @@ commands occupy a contiguous block in the NewStyle pool's third-party area (the 
 | `NSCMD_USB_UPDATE_EP0` | correct EP0 max-packet once `bMaxPacketSize0` is known | Evaluate Context |
 | `NSCMD_USB_CONFIGURE_ENDPOINTS` | add/drop the endpoint set for a config or altsetting | Configure Endpoint |
 | `NSCMD_USB_DECONFIGURE` | drop all endpoints, return device to Addressed (`SET_CONFIGURATION 0`) | Configure Endpoint (DC=1) |
-| `NSCMD_USB_UPDATE_HUB` | mark the device a hub; set port count, TT think-time, multi-TT | Evaluate/Configure (slot ctx) |
+| `NSCMD_USB_UPDATE_HUB` | mark the device a hub; set port count, TT think-time, multi-TT, before the hub's first configure | carried by the first Configure Endpoint |
 | `NSCMD_USB_ALLOC_STREAMS` / `NSCMD_USB_FREE_STREAMS` | allocate/free per-endpoint stream rings | Configure Endpoint + stream ctx |
 | `NSCMD_USB_RESET_DEVICE` | re-address after a port reset of an addressed device | Reset Device |
 | `NSCMD_USB_SET_SUSPEND` | device suspend (U3) / resume - the one link state software drives | stop rings + port PLS |
@@ -324,10 +324,14 @@ struct UhcdUpdateHub {
     u8 hdr_dec_lat; u16 hub_delay;   /* SS hubs: bHubHdrDecLat / wHubDelay; 0 otherwise */
 };
 ```
-Called when a device is found to be a hub (its hub descriptor has been read). Marks the slot context as
-a hub and sets port count / TT think-time / MTT, which xHCI needs before LS/FS children behind it can
-be addressed. For SS hubs the header/delay latencies feed the HCD's U1/U2 exit-latency computation for
-downstream devices.
+Called when a device is found to be a hub (its hub descriptor has been read), before the hub's first
+`NSCMD_USB_CONFIGURE_ENDPOINTS`. Marks the device as a hub and gives the port count / TT think-time /
+MTT, which xHCI needs before LS/FS children behind it can be addressed. xHCI takes these slot fields
+only from the slot's first Configure Endpoint (xHCI 4.5.2), so before that configure the HCD only
+keeps the facts and the configure carries them; facts that come after it go out in a Configure
+Endpoint of their own, which an xHC that follows 4.5.2 ignores. The stack sends them again before it
+rebuilds a hub's endpoints after `NSCMD_USB_RESET_DEVICE`. For SS hubs the header/delay latencies feed
+the HCD's U1/U2 exit-latency computation for downstream devices.
 
 ### NSCMD_USB_ALLOC_STREAMS / NSCMD_USB_FREE_STREAMS
 ```c
@@ -590,10 +594,12 @@ Step by step (each exchange of the diagram, with the data that flows and the xHC
 7. **Configure.** `NSCMD_USB_CONFIGURE_ENDPOINTS(H, the parsed endpoint set)` → **one Configure Endpoint**
    builds every endpoint context and transfer ring for the chosen configuration, from data the stack
    already has, and writes each added endpoint's **submit token** back into the op block (`ed_Token`).
-   (Hubs first get `NSCMD_USB_UPDATE_HUB` so their port-count/TT is in the slot context.)
 8. **Enter configured.** The stack issues the wire `SET_CONFIGURATION` as a normal EP0 transfer; the
    device enters the **Configured** state. The HCD already has the rings, so the very first
    class-driver transfer works with no setup latency.
+
+   A hub takes steps 7 and 8 the other way round (§9): the wire `SET_CONFIGURATION` first, then the hub
+   class's `SET_INTERFACE` and hub descriptor, `NSCMD_USB_UPDATE_HUB`, and only then step 7.
 9. **Run.** `psdClassScan` binds a class driver. Its `psdAllocPipe`/`psdDoPipe` lower to
    `submit(hcd, ep_token, …)` - minimal TRBs on the pre-built ring, completion via the done hook, with
    **no per-transfer topology, no context setup, nothing durable**.
@@ -625,17 +631,24 @@ stateDiagram-v2
 
 The states mirror the xHCI slot states (Disabled → Enabled → Addressed → Configured). Making them an
 explicit handle lifecycle keeps the ordering in the stack - which already knows the sequence - rather
-than in a driver-private shadow state machine.
+than in a driver-private shadow state machine. The wire `SET_CONFIGURATION` follows the configure,
+except for a hub, where it comes first (§9).
 
 ---
 
 ## 9. Hubs, streams, power
 
 * **Hubs** are devices that need two extra slot-context facts xHCI requires before their children can
-  be addressed: the **hub bit + port count** and the **TT think-time / multi-TT**. `NSCMD_USB_UPDATE_HUB`
-  supplies them once, after the stack reads the hub descriptor (it already does, in `hub.usbclass`).
-  Children are then created with `NSCMD_USB_CREATE_DEVICE` carrying `parent_handle = the hub's handle` and
-  the child's port - exactly the tree edge the HCD needs, with no snooping.
+  be addressed: the **hub bit + port count** and the **TT think-time / multi-TT**. xHCI takes them only
+  from the slot's first Configure Endpoint (xHCI 4.5.2), and they come from the hub descriptor, which a
+  hub need answer only once it is configured (USB 2.0 11.24.2.5); multi-TT counts only once
+  `SET_INTERFACE` has selected the multi-TT alternate. So for a hub the stack sends the wire
+  `SET_CONFIGURATION`, the hub class selects the alternate and reads the hub descriptor, and then
+  `NSCMD_USB_UPDATE_HUB` and the hub's first `NSCMD_USB_CONFIGURE_ENDPOINTS` (for the current
+  alternates) follow, the configure carrying the facts. After `NSCMD_USB_RESET_DEVICE` the restore keeps
+  that order. Children are then created with `NSCMD_USB_CREATE_DEVICE` carrying
+  `parent_handle = the hub's handle` and the child's port - exactly the tree edge the HCD needs, with
+  no snooping.
 * **Streams (UAS)** are first-class: `NSCMD_USB_ALLOC_STREAMS` builds the
   stream rings; submits pick a ring by their `stream_id` argument. This restores the parallel command/data/status
   concurrency that a legacy single-ring path loses. UAS on SS runs **all three** stream pipes this way
@@ -915,7 +928,8 @@ control/bulk/interrupt/UAS, the controller pulls/pushes for clock-driven iso.
   backend too, where classic HCDs follow the toggle contract of `usbhardware.doc`.
 * **`CMD_FLUSH`** replies every outstanding request, on both backends.
 * **Ordering** is the stack's responsibility and is naturally satisfied: create before transfer,
-  configure before the wire `SET_CONFIGURATION`, update-hub before addressing children. Because the ops
+  configure before the wire `SET_CONFIGURATION` (for a hub after it and after update-hub, §9),
+  update-hub before addressing children. Because the ops
   are synchronous `DoIO`s on the enumeration path, the stack sequences them directly; the driver keeps
   no internal one-op-in-flight state machine to defer/pre-fetch, because the data arrives in the op.
 * **Concurrency:** the per-HCD unit task serializes the lifecycle ops; transfers are direct calls
@@ -936,7 +950,7 @@ control/bulk/interrupt/UAS, the controller pulls/pushes for clock-driven iso.
 | `NSCMD_USB_UPDATE_EP0` | Evaluate Context |
 | `NSCMD_USB_CONFIGURE_ENDPOINTS` | Configure Endpoint |
 | `NSCMD_USB_DECONFIGURE` | Configure Endpoint (DC=1) |
-| `NSCMD_USB_UPDATE_HUB` | Evaluate/Configure (slot) |
+| `NSCMD_USB_UPDATE_HUB` | none before the hub's first Configure Endpoint, which carries the facts; Configure Endpoint after it |
 | `NSCMD_USB_ALLOC_STREAMS` / `NSCMD_USB_FREE_STREAMS` | Configure Endpoint + stream ctx |
 | `NSCMD_USB_RESET_DEVICE` | Reset Device |
 | `NSCMD_USB_SET_SUSPEND` | stop/restart the endpoint rings (the port goes to U3 by hub request) |
