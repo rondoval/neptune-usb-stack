@@ -5262,6 +5262,10 @@ IPTR (psdSafeEjectDevice)(struct PsdDevice * pd asm("a0"), STRPTR busybuf asm("a
  * SET_CONFIGURATION (psdSetDeviceConfig), plus a wire SET_INTERFACE for each
  * non-default alternate (the contexts already match it).
  *
+ * A suspended device is woken first (psdResumeDevice), its bindings with it.
+ * A suspend still under way is not waited for: the restore's first transfer
+ * wakes the device once it has landed, as any transfer does (pTransferBegin).
+ *
  * Contract: the CALLER owns quiescence of its own traffic before calling -
  * everything still in flight is failed, not replayed.  Bindings survive; the
  * caller re-establishes its endpoint state afterwards (pep_StreamsAlloc and
@@ -5300,6 +5304,14 @@ BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("
         return FALSE;
     }
     hubpd = pd->pd_Hub;
+
+    /* 0. wake a suspended device first, as Linux's usb_reset_device() does */
+    if((pd->pd_Flags & PDFF_SUSPENDED) && (!psdResumeDevice(pd))) {
+        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                       "Cannot reset device '%s': it does not wake up.",
+                       pd->pd_ProductStr);
+        return FALSE;
+    }
 
     /* 1. hot-reset the port; the hub class owns the port and the method runs
        in the hub task, so it cannot race that task's change processing */
