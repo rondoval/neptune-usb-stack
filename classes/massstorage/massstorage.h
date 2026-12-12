@@ -282,6 +282,7 @@ struct NepClassMS
     struct DriveGeometry ncm_Geometry;    /* Drive Geometry */
     ULONG               ncm_GeoChangeCount; /* when did we last obtained the geometry for caching */
     BOOL                ncm_BulkResetBorks; /* Bulk Reset is broken, don't try to use it */
+    UWORD               ncm_HangResets;   /* port resets of a hung drive since a command last worked (BOT) */
 
     UBYTE              *ncm_OneBlock;     /* buffer for one block */
     ULONG               ncm_OneBlockSize; /* size of one block buffer */

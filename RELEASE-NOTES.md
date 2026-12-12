@@ -131,6 +131,19 @@ them load at every start.
   30 seconds with none: a stall was cleared twice, and some drives then drop their answer.
 * **With Simple SCSI on, the commands it filters out** are refused the way a drive refuses a
   command it does not know, instead of with an error that tools took for a missing unit.
+* **A USB drive that stops answering is reset through its USB port,** as a reboot would, and the
+  command is tried again. Some drives, mostly when short of power, stop answering in the middle
+  of a copy. Before, every later request to such a drive waited a minute or more for nothing,
+  until the drive was unplugged. A drive that keeps hanging is now given up on after three
+  resets: its requests fail at once, and the log asks you to unplug it and plug it in again.
+* **Unplugging a mouse, keyboard or other device no longer logs errors,** a mouse without an
+  idle setting no longer logs a warning when it is plugged in, and Logitech mice and keyboards
+  no longer log two warnings about a Bluetooth setup they don't use. Plugging in the UMC204HD or
+  another USB Audio 2.0 device no longer logs warnings either, and neither does a port that is
+  reset before its device is set up. These lines are kept as information.
+* **A drive that reports its own power supply no longer logs a low power warning when it
+  sleeps.** Some USB SSD enclosures report one. Such a device asks the port for no power, so
+  the little a sleeping device is counted as drawing looked like too much.
 
 * **USB 3 hubs plugged straight into a Compute Module 4's USB port work.** With USB link power
   management on, some (Genesys `05E3:0610`) stopped answering as soon as they were set up, then
