@@ -430,6 +430,48 @@ static void nRTAnnounceChange(struct NepMSBase *nh, struct NepClassMS *ncm)
 }
 /* \\\ */
 
+/* /// "nRTLogMountFailures()" */
+/**
+ * nRTLogMountFailures() - Say why volumes on a medium were not mounted.
+ * @nh:     the class base, for the log
+ * @ncm:    the unit
+ * @mstats: the mounter's result for it
+ *
+ * The mounter has no logging in a release build, so a medium whose filesystem
+ * is missing (a CD with no CD filesystem in L:, the Kickstart or
+ * FileSystem.resource) used to mount nothing without a word.
+ */
+static void nRTLogMountFailures(struct NepMSBase *nh, struct NepClassMS *ncm,
+                                const struct MountResult *mstats)
+{
+    const char *handler = nMountFSHandler(ncm, mstats->missingFsKind);
+
+    if(!mstats->failed)
+    {
+        return;
+    }
+    if(handler && *handler)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Unit %ld: %ld volume(s) not mounted: their filesystem %s is missing. "
+                       "Install it, or pick another in massstorage's settings.",
+                       ncm->ncm_UnitNo, mstats->failed, (STRPTR) handler);
+    }
+    else if(handler)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Unit %ld: %ld volume(s) not mounted: no filesystem for them was found.",
+                       ncm->ncm_UnitNo, mstats->failed);
+    }
+    else
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Unit %ld: %ld volume(s) not mounted: no free DOS name, or out of memory.",
+                       ncm->ncm_UnitNo, mstats->failed);
+    }
+}
+/* \\\ */
+
 /* /// "nRTMountPass()" */
 /* Two reasons to run the mount dispatch, and only one of them is a media
    change. The synthetic one - DOS has just appeared, so retry whatever needed
@@ -486,6 +528,7 @@ static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
                        "Unit %ld: %ld mounted, %ld already, %ld deferred, %ld renamed.",
                        ncm->ncm_UnitNo, mstats.mounted - mstats.alreadyMounted,
                        mstats.alreadyMounted, mstats.deferred, mstats.renamed);
+        nRTLogMountFailures(nh, ncm, &mstats);
 
         /* A mount can fail on a drive that has only just become
            ready: the mounter retries READ TOC and the PVD read

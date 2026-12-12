@@ -146,6 +146,8 @@ them load at every start.
   has not started it, instead of after the drive has done it.
 * **USB CD/DVD drives on machines with the CD filesystem only in the Kickstart:** a disc
   inserted after boot got a CD drive that could not start.
+* **A disc or drive whose filesystem is missing** now says so in the log, naming the file
+  (such as `L:ODFileSystem`), instead of mounting nothing without a word.
 * **Filesystems stored in a USB drive's RDB load in cases that failed before:** files with
   debug information left in, some relocation formats, and drives with 1024- or 2048-byte
   blocks. Such a partition used to get the filesystem from ROM instead, or none.

@@ -137,6 +137,7 @@ IPTR nSafeEjectDevice(struct NepMSBase *nh, struct NepClassMS *ncm, STRPTR busyb
    config GUI, so only the entry point is exported) */
 struct MountResult;
 BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats);
+const char *nMountFSHandler(struct NepClassMS *ncm, LONG kind);
 void nVDriveMediaChanged(struct NepClassMS *ncm);
 void nReplyIO(struct NepMSBase *nh, struct IOStdReq *ioreq);
 LONG nIOCmdTunnel(struct NepClassMS *ncm, struct IOStdReq *ioreq);

@@ -60,6 +60,12 @@ The legacy interface is the classic V1/V2 `IOUsbHWReq` contract, unchanged, so e
 drivers keep working. The context interface is Neptune's own and carries the USB 3.0 work:
 use `xhci.device` 6.x where you can.
 
+**Give power-hungry devices a powered hub.** A USB port supplies only limited power. Hard disks
+and SSDs in USB enclosures, CD/DVD drives, audio interfaces and other devices that draw a lot can
+misbehave on it in ways that look like stack bugs: writes lost without an error, a drive that stops
+answering, a sound device that stays silent, a device that keeps dropping off. Plug such devices
+into a hub with its own power supply.
+
 ## Compatibility with Poseidon
 
 Neptune is an incompatible fork:

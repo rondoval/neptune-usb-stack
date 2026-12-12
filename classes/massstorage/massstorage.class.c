@@ -205,6 +205,32 @@ static ULONG nCDFSCaps(const char *path)
     return MOUNTFS_CD_AUDIO|MOUNTFS_CD_ANYFMT;
 }
 
+/* Which of the class's filesystems serves each of the mounter's families. */
+static const UBYTE MSFsOfMountFS[MOUNTFS_KINDS] =
+{
+    [MOUNTFS_FAT]   = MSFS_FAT,
+    [MOUNTFS_NTFS]  = MSFS_NTFS,
+    [MOUNTFS_EXFAT] = MSFS_EXFAT,
+    [MOUNTFS_CD]    = MSFS_CD,
+};
+
+/**
+ * nMountFSHandler() - The handler file a mounter family is set to use.
+ * @ncm:  the unit
+ * @kind: a MOUNTFS_* family, as MountResult.missingFsKind gives it
+ *
+ * Return: the handler path in the device's settings, such as "L:ODFileSystem";
+ * NULL for no family
+ */
+const char *nMountFSHandler(struct NepClassMS *ncm, LONG kind)
+{
+    if((kind < 0) || (kind >= MOUNTFS_KINDS))
+    {
+        return NULL;
+    }
+    return nDevFsHandler(ncm->ncm_CDC, MSFsOfMountFS[kind]);
+}
+
 /* Mount one ready unit's media via the mounter: RDB, MBR/GPT and
    superfloppy FAT/NTFS/exFAT, CD/DVD media. What gets mounted and with which
    filesystem comes from the unit/device config; the medium is read through
@@ -245,10 +271,10 @@ BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats)
     ms.unitCount   = 1;
     ms.creatorName = (const UBYTE *) CLASS_NAME;
     ms.SysBase     = EXEC_BASE_NAME;
-    ms.fs[MOUNTFS_FAT]   = &fs[MSFS_FAT];
-    ms.fs[MOUNTFS_NTFS]  = &fs[MSFS_NTFS];
-    ms.fs[MOUNTFS_EXFAT] = &fs[MSFS_EXFAT];
-    ms.fs[MOUNTFS_CD]    = &fs[MSFS_CD];
+    for(ULONG kind = 0; kind < MOUNTFS_KINDS; kind++)
+    {
+        ms.fs[kind] = &fs[MSFsOfMountFS[kind]];
+    }
     ms.dmaAlign    = ncm->ncm_DmaAlign;
     if(!cuc->cuc_AutoMountRDB) ms.flags |= MSF_NO_RDB;
     if(!cuc->cuc_AutoMountLegacy) ms.flags |= MSF_NO_LEGACY;
@@ -280,6 +306,11 @@ BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats)
         result.alreadyMounted += vresult.alreadyMounted;
         result.renamed        += vresult.renamed;
         result.recognized     |= vresult.recognized;
+        result.failed         += vresult.failed;
+        if(vresult.missingFsKind >= 0)
+        {
+            result.missingFsKind = vresult.missingFsKind;
+        }
     }
 
     /* Remember whether anything was left for a later pass: before DOS exists the
