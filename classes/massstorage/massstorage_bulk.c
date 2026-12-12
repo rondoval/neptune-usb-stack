@@ -19,8 +19,8 @@ extern const STRPTR libname;
    number; is_in adds the direction bit the wIndex needs. */
 LONG nClearEndpointHalt(struct NepClassMS *ncm, UWORD epnum, BOOL is_in)
 {
-    /* the library cancels its own pending stall recovery for the endpoint and
-       sends the wire clear */
+    /* the library sends the wire clear; it stands for the library's own
+       clear of a halt marked on the endpoint */
     return(psdClearEndpointHalt(ncm->ncm_EP0Pipe,
                                 is_in ? ((ULONG) epnum|URTF_IN) : (ULONG) epnum));
 }
@@ -44,6 +44,199 @@ LONG nClearEndpointHaltMsg(struct NepClassMS *ncm, UWORD epnum, BOOL is_in)
 }
 /* \\\ */
 
+/* /// "nRecoveryVerdict()" */
+/* What a recovery request's result says about the drive. */
+enum MSRecovery
+{
+    MSREC_DONE,    /* the request worked */
+    MSREC_REFUSED, /* the drive answered, and refused it */
+    MSREC_HUNG,    /* the drive takes nothing more: a port reset is due */
+    MSREC_GONE     /* the drive has been unplugged */
+};
+
+/* An unplugged drive fails its requests with transaction errors as well,
+   until its hub reports it gone: how long the hub is given to report it
+   before such an error counts as a hung drive. */
+#define UNPLUG_REPORT_MS 500
+
+/**
+ * nRecoveryVerdict - classify the result of a reset or halt clear
+ * @ncm: the unit
+ * @ioerr: the request's error, 0 if it worked
+ *
+ * A drive whose firmware hangs lets its requests run into the NAK timeout,
+ * or fails them with transaction errors. An unplugged drive fails them with
+ * transaction errors too, so for those the hub is given UNPLUG_REPORT_MS to
+ * report the unplug first. A plain timeout means the drive is gone.
+ *
+ * Return: the verdict
+ */
+static enum MSRecovery nRecoveryVerdict(struct NepClassMS *ncm, LONG ioerr)
+{
+    IPTR connected = FALSE;
+
+    switch(ioerr)
+    {
+        case 0:
+            return(MSREC_DONE);
+
+        case UHIOERR_TIMEOUT:
+            return(MSREC_GONE);
+
+        case UHIOERR_NAKTIMEOUT:
+            return(MSREC_HUNG);
+
+        case UHIOERR_XACTERROR:
+            psdDelayMS(UNPLUG_REPORT_MS);
+            psdGetAttrs(PGA_DEVICE, ncm->ncm_Device, DA_IsConnected, &connected, TAG_END);
+            return(connected ? MSREC_HUNG : MSREC_GONE);
+
+        default:
+            return(MSREC_REFUSED);
+    }
+}
+
+/* TRUE if the recovery goes on with its next request after this verdict. */
+static BOOL nRecoveryGoesOn(enum MSRecovery verdict)
+{
+    return((verdict == MSREC_DONE) || (verdict == MSREC_REFUSED));
+}
+/* \\\ */
+
+/* /// "nPortResetRecovery()" */
+/* Port resets a hung drive gets in a row: one that hangs again after the last
+   of them, before any command has worked, is given up on. */
+#define MAX_HANG_RESETS 3
+
+/**
+ * nPortResetRecovery - reset the USB port of a drive that no longer answers
+ * @ncm: the unit
+ *
+ * The last step of bulk-only error recovery.
+ * A drive whose reset requests run into the NAK timeout, or fail with
+ * transaction errors while it is still connected, has hung: its firmware
+ * takes nothing more, and only a port reset reaches it.
+ * psdResetDevice() keeps the binding and the pipes; what was in flight has
+ * failed already, and the caller's retry sends the command again. A drive
+ * that hangs again before a command has worked counts towards MAX_HANG_RESETS.
+ * Past that, or when the reset itself fails, the unit refuses requests at once
+ * (ncm_DenyRequests) instead of letting each one wait out its timeouts, until
+ * the drive is unplugged.
+ *
+ * Return: 0 if the port was reset, else UHIOERR_NAKTIMEOUT
+ */
+static LONG nPortResetRecovery(struct NepClassMS *ncm)
+{
+    STRPTR devname = NULL;
+
+    psdGetAttrs(PGA_DEVICE, ncm->ncm_Device, DA_ProductName, &devname, TAG_END);
+    if(ncm->ncm_HangResets < MAX_HANG_RESETS)
+    {
+        ncm->ncm_HangResets++;
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "'%s' does not answer: resetting its USB port.", devname);
+        if(psdResetDevice(ncm->ncm_Device))
+        {
+            return(0);
+        }
+    }
+    psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                   "'%s' does not answer, even after a USB port reset. Unplug it and plug it in again.",
+                   devname);
+    ncm->ncm_DenyRequests = TRUE;
+    return(UHIOERR_NAKTIMEOUT);
+}
+/* \\\ */
+
+/* /// "nBulkOnlyReset()" */
+/**
+ * nBulkOnlyClassReset - the Bulk-Only Mass Storage Reset class request
+ * @ncm: the unit
+ * @verdict: set to what the result says about the drive
+ *
+ * A drive that refuses the request has it marked broken
+ * (ncm_BulkResetBorks): the halt clears go on alone from then on.
+ *
+ * Return: the request's error, 0 if it worked
+ */
+static LONG nBulkOnlyClassReset(struct NepClassMS *ncm, enum MSRecovery *verdict)
+{
+    LONG ioerr;
+
+    psdPipeSetup(ncm->ncm_EP0Pipe, URTF_CLASS|URTF_INTERFACE,
+                 UMSR_BULK_ONLY_RESET, 0, (ULONG) ncm->ncm_UnitIfNum);
+    ioerr = psdDoPipe(ncm->ncm_EP0Pipe, NULL, 0);
+    *verdict = nRecoveryVerdict(ncm, ioerr);
+    if(*verdict == MSREC_REFUSED)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "BULK_ONLY_RESET failed: " MS_IOERR_FMT,
+                       MS_IOERR_ARGS(ioerr));
+        ncm->ncm_BulkResetBorks = TRUE;
+    }
+    return(ioerr);
+}
+
+/**
+ * nBulkOnlyClearHalts - CLEAR_FEATURE(HALT) on both bulk endpoints
+ * @ncm: the unit
+ * @verdict: set to what the last result says about the drive
+ *
+ * The OUT clear is skipped when the IN clear shows the drive hung or gone,
+ * or the unit is being released.
+ *
+ * Return: the last clear's error, 0 if it worked
+ */
+static LONG nBulkOnlyClearHalts(struct NepClassMS *ncm, enum MSRecovery *verdict)
+{
+    LONG ioerr = nClearEndpointHaltMsg(ncm, ncm->ncm_EPInNum, TRUE);
+
+    *verdict = nRecoveryVerdict(ncm, ioerr);
+    if(nRecoveryGoesOn(*verdict) && (!ncm->ncm_DenyRequests))
+    {
+        ioerr = nClearEndpointHaltMsg(ncm, ncm->ncm_EPOutNum, FALSE);
+        *verdict = nRecoveryVerdict(ncm, ioerr);
+    }
+    return(ioerr);
+}
+
+/**
+ * nBulkOnlyReset - bulk-only reset recovery, escalating to a port reset
+ * @ncm: the unit
+ *
+ * The class request Bulk-Only Mass Storage Reset, then CLEAR_FEATURE(HALT)
+ * on both bulk endpoints (BOT 1.0, 5.3.4). A request that finds the drive
+ * hung (nRecoveryVerdict()) hands over to nPortResetRecovery(); one that
+ * finds it gone ends the recovery, and nothing more is tried.
+ *
+ * Return: 0 on success, else the error to report
+ */
+static LONG nBulkOnlyReset(struct NepClassMS *ncm)
+{
+    LONG ioerr = 0;
+    enum MSRecovery verdict = MSREC_DONE;
+
+    if(!ncm->ncm_BulkResetBorks)
+    {
+        ioerr = nBulkOnlyClassReset(ncm, &verdict);
+    }
+    if(nRecoveryGoesOn(verdict) && (!ncm->ncm_DenyRequests))
+    {
+        LONG clearerr = nBulkOnlyClearHalts(ncm, &verdict);
+
+        if(!ioerr)
+        {
+            ioerr = clearerr;
+        }
+    }
+    if((verdict == MSREC_HUNG) && (!ncm->ncm_DenyRequests))
+    {
+        return(nPortResetRecovery(ncm));
+    }
+    return(ioerr);
+}
+/* \\\ */
+
 /* /// "nBulkReset()" */
 LONG nBulkReset(struct NepClassMS *ncm)
 {
@@ -62,34 +255,7 @@ LONG nBulkReset(struct NepClassMS *ncm)
     switch(ncm->ncm_TPType)
     {
         case MS_PROTO_BULK:
-            if(!ncm->ncm_BulkResetBorks)
-            {
-                 psdPipeSetup(ncm->ncm_EP0Pipe, URTF_CLASS|URTF_INTERFACE,
-                              UMSR_BULK_ONLY_RESET, 0, (ULONG) ncm->ncm_UnitIfNum);
-                 ioerr2 = psdDoPipe(ncm->ncm_EP0Pipe, NULL, 0);
-                 if(ioerr2 == UHIOERR_TIMEOUT)
-                 {
-                     return(ioerr2);
-                 }
-                 if(ioerr2)
-                 {
-                     psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                    "BULK_ONLY_RESET failed: " MS_IOERR_FMT,
-                                    MS_IOERR_ARGS(ioerr2));
-                     ncm->ncm_BulkResetBorks = TRUE;
-                 }
-                 if(ncm->ncm_DenyRequests)
-                 {
-                     return ioerr2;
-                 }
-            }
-            ioerr = nClearEndpointHaltMsg(ncm, ncm->ncm_EPInNum, TRUE);
-            if(ncm->ncm_DenyRequests)
-            {
-                return ioerr;
-            }
-            ioerr = nClearEndpointHaltMsg(ncm, ncm->ncm_EPOutNum, FALSE);
-            return(ioerr2 ? ioerr2 : ioerr);
+            return(nBulkOnlyReset(ncm));
 
         case MS_PROTO_UAS:
             KPRINTF(10, ("UAS clear-halt sequence (all four endpoints)\n"));
@@ -248,8 +414,10 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
         ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
         if(ioerr == UHIOERR_STALL) /* Retry on stall */
         {
+            /* the stalled OUT is the library's to clear; IN, which an
+               invalid CBW halts too (BOT 6.6.1), is ours */
             KPRINTF(2, ("stall...\n"));
-            nBulkClear(ncm);
+            nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
             ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
         }
         if(ncm->ncm_DenyRequests)
@@ -276,9 +444,12 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                 }
                 else if(ioerr == UHIOERR_STALL) /* Accept on stall */
                 {
+                    /* neptune.library clears the halt before our next
+                       transfer on the endpoint goes out: a clear of our own
+                       would be a second one, which makes some devices drop
+                       the status block they had queued */
                     KPRINTF(2, ("stall...\n"));
-                    ioerr = psdClearEndpointHalt(ncm->ncm_EP0Pipe,
-                                 (ULONG) ((scsicmd->scsi_Flags & SCSIF_READ) ? ncm->ncm_EPInNum|URTF_IN : ncm->ncm_EPOutNum));
+                    ioerr = 0;
                 }
                 else if(ioerr == UHIOERR_RUNTPACKET)
                 {
@@ -297,10 +468,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
             {
                 KPRINTF(2, ("command status phase...\n"));
                 ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
-                if(ioerr == UHIOERR_STALL) /* Retry on stall */
+                if(ioerr == UHIOERR_STALL) /* Retry on stall: the library clears it */
                 {
                     KPRINTF(2, ("stall...\n"));
-                    nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
                     ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
                 }
                 if(ioerr == UHIOERR_RUNTPACKET)
@@ -355,7 +525,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                         scsicmd->scsi_Actual = 0;
                         umscsw.bCSWStatus = USMF_CSW_FAIL;
                     }
-                    scsicmd->scsi_Status = umscsw.bCSWStatus;
+                    /* the SCSI status byte, not the CSW's: any failure is
+                       CHECK CONDITION, its sense data fetched below */
+                    scsicmd->scsi_Status = umscsw.bCSWStatus ? SCSI_CHECK_CONDITION : SCSI_GOOD;
                     if(umscsw.bCSWStatus)
                     {
                         if(umscsw.bCSWStatus == USMF_CSW_PHASEERR)
@@ -381,8 +553,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                             ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
                             if(ioerr == UHIOERR_STALL) /* Retry on stall */
                             {
+                                /* OUT is the library's to clear, IN ours */
                                 KPRINTF(2, ("stall...\n"));
-                                nBulkClear(ncm);
+                                nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
                                 ioerr = psdDoPipe(ncm->ncm_EPOutPipe, &umscbw, UMSCBW_SIZEOF);
                             }
                             if(!ioerr)
@@ -394,9 +567,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                                 }
                                 ioerr = psdDoPipe(ncm->ncm_EPInPipe, scsicmd->scsi_SenseData, datalen);
                                 scsicmd->scsi_SenseActual = psdGetPipeActual(ncm->ncm_EPInPipe);
-                                if(ioerr == UHIOERR_STALL) /* Accept on stall */
+                                if(ioerr == UHIOERR_STALL) /* Accept on stall: the library clears it */
                                 {
-                                    ioerr = nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
+                                    ioerr = 0;
                                 }
                                 if((ioerr == UHIOERR_RUNTPACKET) || nIsOverflowErr(ioerr))
                                 {
@@ -412,10 +585,9 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
                                     }
                                     KPRINTF(2, ("sense command status phase...\n"));
                                     ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
-                                    if(ioerr == UHIOERR_STALL) /* Retry on stall */
+                                    if(ioerr == UHIOERR_STALL) /* Retry on stall: the library clears it */
                                     {
                                         KPRINTF(2, ("stall...\n"));
-                                        nClearEndpointHalt(ncm, ncm->ncm_EPInNum, TRUE);
                                         /* the retry's own result (the old code OR'd
                                            two error codes together here) */
                                         ioerr = psdDoPipe(ncm->ncm_EPInPipe, &umscsw, UMSCSW_SIZEOF);
@@ -592,6 +764,10 @@ LONG nScsiDirectBulk(struct NepClassMS *ncm, struct SCSICmd *scsicmd)
         }
         KPRINTF(1, ("Retrying...\n"));
     } while(retrycnt--);
+    if(!rioerr)
+    {
+        ncm->ncm_HangResets = 0; /* it answers: a later hang starts a fresh count */
+    }
     nUnlockXFer(ncm);
     return(rioerr);
 }

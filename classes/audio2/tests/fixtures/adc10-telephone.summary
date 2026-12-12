@@ -1,0 +1,19 @@
+adc10-telephone by Neptune
+USB Audio 1.0, full speed, USB ID 1234:5678, release 1.00
+
+Playback
+  1 channel: Mono
+  16 bits, 8 kHz
+  Synchronous
+  Plays to: Telephone, Headset
+
+Recording
+  1 channel: Mono
+  16 bits, 8 kHz
+  Synchronous
+  Records from: Telephone, Headset
+
+AHI modes
+  0x0adc0000  adc10-telephone: 16 bit mono
+  Outputs: Telephone
+  Inputs: Telephone, Headset

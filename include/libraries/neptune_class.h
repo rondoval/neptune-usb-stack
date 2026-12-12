@@ -103,6 +103,9 @@
                                               Kickstart ROM startup resident, must not block,
                                               0 = nothing pending / not implemented. */
 
+/* 0x1000 to 0x1fff: class-private methods. Each class gives them its own meaning, so they are sent
+   only to a class known by name: usbaudio2.usbclass's UCM_UacDump is 0x1000. Neptune sends none. */
+
 /* UCM_SafeEject / psdSafeEjectDevice() results. 0 is deliberately reserved: a class's
    usbDoMethodA() default arm returns 0 for methods it does not know, so 0 must always
    read as "not supported". */

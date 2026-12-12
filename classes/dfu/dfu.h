@@ -65,6 +65,7 @@ struct NepClassDFU
     LONG                nch_ReadySignal;  /* Signal to send when ready */
     struct MsgPort     *nch_TaskMsgPort;  /* Message Port for Pipe */
     ULONG               nch_IfNum;        /* Interface number */
+    ULONG               nch_IfProtocol;   /* FWUPGRADE_PROTO_STD (run-time) or _DFU */
 
     STRPTR              nch_DevIDString;  /* Device ID String */
     STRPTR              nch_IfIDString;   /* Interface ID String */

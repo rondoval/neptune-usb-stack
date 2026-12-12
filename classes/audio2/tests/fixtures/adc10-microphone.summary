@@ -1,0 +1,12 @@
+adc10-microphone by Neptune
+USB Audio 1.0, full speed, USB ID 1234:5678, release 1.00
+
+Recording
+  1 channel: Mono
+  16 bits, 8 kHz
+  No synchronization type
+  Records from: Microphone
+
+AHI modes
+  0x0adc0000  adc10-microphone: Rec
+  Inputs: Microphone

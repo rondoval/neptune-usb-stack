@@ -128,7 +128,7 @@ sequenceDiagram
 
     CORE->>DISP: UCM_AttemptDeviceBinding (device class is HUB)
     DISP->>T: spawn, then wait (borrowing the caller's locks)
-    T->>T: pick interface (multi-TT preferred), open EP0/EP1, read hub descriptor
+    T->>T: pick interface (multi-TT preferred; single TT if the switch fails), open EP0/EP1, read hub descriptor
     T->>T: publish hub facts (ports, multi-TT, think time), power ports
     T-->>DISP: ready (success = task is running)
     DISP-->>CORE: binding
@@ -137,7 +137,10 @@ sequenceDiagram
 
 Waiting with `psdBorrowLocksWait` is what lets the binding task wait for a task that itself needs
 the library's locks (core doc §4.2). Publishing the hub facts in one `psdSetAttrs` matters on a
-context HCD: their arrival is what makes the library send the controller its `UPDATE_HUB`.
+context HCD: their arrival is what makes the library send the controller its `UPDATE_HUB` and then
+configure the hub's endpoints, which wait for the facts because the controller takes a hub's hub
+fields only from its first endpoint configuration (core doc §5.3). So the facts go out before the
+status endpoint is used.
 
 ### 5.2 Enumerating a port
 

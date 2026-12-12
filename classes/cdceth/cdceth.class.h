@@ -369,7 +369,7 @@ void nGUITask();
 
 
 /* ROM-safe per-instance MUI base for the config GUI (accessor reads the binding instance
-   from the GUI subtask's tc_UserData) + the MUI_NewObject fix. See classes/mui_base.h / playbook 8. */
+   from the GUI subtask's tc_UserData) + the MUI_NewObject fix. See neptune_class/mui_base.h / playbook 8. */
 #define MUI_BASE_USERDATA struct NepClassEth
 #define MUI_BASE_FIELD    ncp_MUIBase
 #include "mui_base.h"

@@ -4,6 +4,7 @@
 #include "debug.h"
 
 #include "asixeth.class.h"
+#include "sana2_query.h"
 
 DEVBASETYPEPTR devInit(DEVBASETYPEPTR base asm("d0"), BPTR seglist asm("a0"), struct ExecBase * SysBase asm("a6"))
 {
@@ -409,7 +410,8 @@ const struct Sana2DeviceQuery DeviceQueryBlock[] =
         ETHER_ADDR_SIZE * 8,
         ETHERPKT_SIZE,
         10000000,
-        S2WireType_Ethernet
+        S2WireType_Ethernet,
+        ETHERPKT_SIZE + NEP_ETHER_HEADER_SIZE
     }
 };
 
@@ -427,17 +429,12 @@ WORD cmdDeviceQuery(struct NepClassEth *ncp, struct IOSana2Req *ioreq)
         return deverror(S2ERR_BAD_ARGUMENT, S2WERR_NULL_POINTER);
     }
 
-    /* Enough space to store the info ? */
-    if(query->SizeAvailable < sizeof(struct Sana2DeviceQuery))
+    /* as much as the buffer holds, from the fields every SANA-II revision has */
+    if(!nS2DeviceQuery(query, DeviceQueryBlock))
     {
-        KPRINTF(1, ("S2_DEVICEQUERY: too small buffer supplied! (%lu / %lu)\n",
-                    query->SizeAvailable, sizeof(struct Sana2DeviceQuery)));
-
-        query->SizeSupplied = 0;
+        KPRINTF(1, ("S2_DEVICEQUERY: too small buffer supplied! (%lu)\n", query->SizeAvailable));
         return deverror(S2ERR_BAD_ARGUMENT, S2WERR_BAD_STATDATA);
     }
-
-    CopyMem(&((struct Sana2DeviceQuery *) DeviceQueryBlock)->SizeSupplied, &query->SizeSupplied, sizeof(struct Sana2DeviceQuery) - sizeof(ULONG));
 
     /* Return success */
     return RC_OK;

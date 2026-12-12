@@ -102,13 +102,13 @@ the library adds no USB state on its own (§5.1).
 | **Hardware attach** | One relay task per HCD unit; backend selection | `psdAddHardware`, `pDeviceTask`, `pCtxQueryCmdMask`, `pCtxAttach`, `psdRemHardware` |
 | **Lifecycle backends** | Device and endpoint lifecycle behind one vtable | `PsdHCDOps`, `pLegacyHCDOps`, `pContextHCDOps`, `pCtxDoOp` |
 | **Enumeration** | Root hubs and single devices: addressing, descriptors, BOS facts, quirks, configuration | `psdEnumerateHardware`, `psdEnumerateDevice`, `pGetDevConfig`, `pFixBrokenConfig`, `psdSetDeviceConfig`, `psdSetAltInterface` |
-| **Transfer path** | Pipes, submit routing, the completion funnel, dead-device scoring, pipe streams, bulk streams, RT-ISO | `PsdPipe`, `psdAllocPipe`, `pSubmitPipe`, `pDirectSubmit`, `pXferDoneHook`, `pCompletePipe`, `psdWaitPipe`, `pCtxEnsureStreams`, `psdAllocRTIsoHandlerA` |
+| **Transfer path** | Pipes, submit routing, the completion funnel, endpoint halt clears, dead-device scoring, pipe streams, bulk streams, RT-ISO | `PsdPipe`, `psdAllocPipe`, `pSubmitPipe`, `pDirectSubmit`, `pXferDoneHook`, `pCompletePipe`, `pClearHaltBeforeTransfer`, `psdWaitPipe`, `pCtxEnsureStreams`, `psdAllocRTIsoHandlerA` |
 | **Binding** | Priority-sorted class list, class scan, bind, release and claim primitives | `PsdUsbClass`, `psdAddClass`, `psdClassScan`, `psdHubClassScan`, `psdHubReleaseDevBinding`, `psdHubReleaseIfBinding`, `psdClaimAppBindingA` |
 | **Locks** | Reader/writer locks with lock borrowing | `PsdLockSem`, `pLockSemExcl`, `pLockSemShared`, `pUnlockSem`, `psdBorrowLocksWait` |
 | **Settings** | IFF tree; load, save, import, apply; class and device settings | `PsdIFFContext`, `psdLoadCfgFromDisk`, `pMigrateCfg`, `psdParseCfg`, `psdSetClsCfg`, `psdSetUsbDevCfg`, `pCheckCfgChanged` |
 | **Events** | Subscriber list and broadcast | `psdAddEventHandler`, `psdSendEvent` |
-| **Event task** | Blocking housekeeping: settings change, link power, stall recovery, idle suspend, automatic port recovery, notifier start | `pEventHandlerTask`, `pStallRecoverySweep`, `pLinkPowerSweep`, `pIdleSuspendSweep`, `pAutoRecover` |
-| **Power** | Suspend and resume, link power, power budget | `psdSuspendDevice`, `psdResumeDevice`, `psdSuspendBindings`, `psdResumeBindings`, `pLinkPowerArm`, `pSuspendRefusal`, `psdCalculatePower` |
+| **Event task** | Blocking housekeeping: settings change, link power, idle suspend, automatic port recovery, notifier start | `pEventHandlerTask`, `pLinkPowerSweep`, `pIdleSuspendSweep`, `pAutoRecover` |
+| **Power** | Suspend and resume, link power, power budget | `psdSuspendDevice`, `psdResumeDevice`, `psdSuspendBindings`, `psdResumeBindings`, `pReleaseRefusedBindings`, `pLinkPowerArm`, `pSuspendRefusal`, `psdCalculatePower` |
 | **Device services** | Reset without teardown, safe eject | `psdResetDevice`, `psdSafeEjectDevice` |
 | **Notifier** | Popups and sounds; reports the automatic port recovery | `pNotifyGUITask` (`notify.gui.c`) |
 
@@ -135,7 +135,7 @@ inactive ones hang off it.
 | Task | Count | Spawned by | Waits on | Does |
 |---|---|---|---|---|
 | **Relay task** `pDeviceTask` | one per HCD unit | `psdAddHardware` | inbound port, completion port, CTRL-C | Opens the HCD, selects the backend, forwards message-framed requests and aborts, routes their replies, flushes at shutdown |
-| **Event task** `pEventHandlerTask` | one | first `libOpen` | event port, a 500 ms timer, CTRL-C | Settings-change detection, the stall-recovery, link power and idle suspend sweeps, automatic port recovery, starting the notifier |
+| **Event task** `pEventHandlerTask` | one | first `libOpen` | event port, a 500 ms timer, CTRL-C | Settings-change detection, the link power and idle suspend sweeps, releasing bindings that refused a resume, automatic port recovery, starting the notifier |
 | **Notifier** `pNotifyGUITask` | at most one | event task | MUI, event port, timer | Popups, sounds (§5.13) |
 | **Class tasks** | any | classes, via `psdSpawnSubTask` | their own | Hub tasks, binding workers, GUIs |
 | **Caller tasks** | any | - | - | Most of the library: enumeration (in hub tasks), transfers, class scan, settings, suspend |
@@ -148,7 +148,10 @@ inactive ones hang off it.
 - **The relay carries only message-framed traffic**: legacy requests, context lifecycle and RT-ISO
   ops, bus commands and aborts. Context transfers never touch it (§5.6).
 - **The event task is the library's own worker.** When the library must do blocking wire work - a
-  link power change, a halt clear, an idle suspend - other tasks only raise a request flag (rule 13).
+  link power change, an idle suspend - other tasks only raise a request flag (rule 13). What a
+  transfer needs done first runs on the task submitting it instead: waking a suspended device
+  (§5.9) and clearing a halted endpoint (§5.8). Releasing a binding that refused that wake runs
+  here again: the submitting task may be the binding's own.
 
 ### 4.2 Locking
 
@@ -158,7 +161,8 @@ inactive ones hang off it.
 | Device lock (`pd_Lock`) | custom reader/writer, per device | bindings, configuration and alternates while they change |
 | Config lock (`ps_ConfigLock`) | custom reader/writer | the IFF tree |
 | `ps_ReentrantLock` | Exec | the event subscriber list, first-open initialisation |
-| `ps_MemPoolSem`, `ps_StallRecoverySem` | Exec, leaves | the shared memory pool; the per-device endpoint-halt masks |
+| Halt clear lock (`pd_ClearLock`) | Exec, per device | a `CLEAR_FEATURE(ENDPOINT_HALT)` on the wire, until it has completed (§5.8); never taken in completion delivery, so the halt mask itself changes under `Forbid()` |
+| `ps_MemPoolSem` | Exec, leaf | the shared memory pool |
 
 - **The custom lock** is reentrant per task, promotes a sole reader to writer, and wakes every
   waiter on every full release (rule 18). A shared request that cannot allocate its record takes
@@ -209,13 +213,16 @@ log line, and `psdParseCfg` and `psdAddHardware` refuse for any other caller
 not refused: Neptune's are `<name>.usbclass`, Poseidon's `<name>.class`, so ramlib never hands one
 stack the other's, and the class drawer scan (`include/classdir.h`) loads `*.usbclass` only. A
 class that provides an exec device does not start when a device of that name is already in the
-system (`nDevNameTaken()`, `classes/common.h`).
+system (`nDevNameTaken()`, `neptune_class/common.h`).
 
 **Apply** (`psdParseCfg`) reconciles the running stack with the settings' stack form: unlisted
 classes and controllers are removed, missing ones added (`psdAddClass`; `psdAddHardware` and
 `psdEnumerateHardware`), then a class scan binds the root hubs and the hub tasks take over. Settings
 without a hardware list remove no hardware, settings without a class list remove no class, and an
-in-use ROM class is never removed (rule 15). Before DOS it also waits out the boot delay.
+in-use ROM class is never removed (rule 15). A class listed by bare name - the form a stack started
+from ROM saves for its ROM residents - that is neither in memory nor in LIBS: is taken from the class
+drawer, so such settings still work on a boot without the USB ROM. Before DOS it also waits out the
+boot delay.
 
 **ROM boot.** The resident adds `hub.usbclass`, `hubss.usbclass`, `massstorage.usbclass` and the input classes
 (`hid.usbclass`, or the boot keyboard and mouse classes), adds and enumerates the controller, runs a
@@ -253,7 +260,7 @@ Selection is capability-driven only; there is no override.
 |---|---|---|
 | **Addressing** | The library: a slot of 1..127 in `phw_DevArray`, `GET_DESCRIPTOR(8)` at address 0, wire `SET_ADDRESS` | The HCD: `CREATE_DEVICE` with parent, port, speed and TT returns an opaque handle and an EP0 token |
 | **Topology** | Every pipe carries address, speed and split-transaction fields | Given once at `CREATE_DEVICE`; hub facts follow with `UPDATE_HUB` |
-| **Endpoints** | Implicit | `CONFIGURE_ENDPOINTS` before each wire `SET_CONFIGURATION` and `SET_INTERFACE`; returns one submit token per endpoint |
+| **Endpoints** | Implicit | `CONFIGURE_ENDPOINTS` before each wire `SET_CONFIGURATION` and `SET_INTERFACE`, a hub's after them and its hub facts (§5.3); returns one submit token per endpoint |
 | **Transfers** | `IOUsbHWReq` through the relay, or quick I/O in the caller | Direct submit in the caller's task, completion through the done hook |
 | **Optional ops** | none | `SET_SUSPEND`, `SET_LINK_POWER`, `RESET_DEVICE`, `ALLOC_STREAMS`/`FREE_STREAMS`, iso hooks - each only if the HCD lists it |
 | **SuperSpeed** | No: the legacy ABI has no SuperSpeed flag | Yes |
@@ -290,14 +297,23 @@ has allocated, placed (parent, port, speed) and reset, or in `psdEnumerateHardwa
   unconfigured device may draw only 100 mA. `psdSetDeviceConfig` builds the endpoint contexts,
   sends the wire `SET_CONFIGURATION`, arms remote wake when power saving is on, corrects the
   self-powered bit from `GET_STATUS`, and arms link power (§5.10).
+- **A hub's endpoints come last** on a context backend. The controller takes a hub's hub fields (hub
+  bit, port count, TT think time, multi-TT) only from the slot's first Configure Endpoint (xHCI
+  4.5.2), and they come from the hub descriptor, which a hub need answer only once it is configured
+  (USB 2.0 11.24.2.5). So for a device of class 09 `psdSetDeviceConfig` sends only the wire request
+  and marks the endpoints as waiting, `psdSetAltInterface` switches on the wire only, and when the hub
+  class publishes the facts (`DA_HubNumPorts`) the library sends `UPDATE_HUB`, then
+  `CONFIGURE_ENDPOINTS` for the current alternates.
 - **Robustness.** The enumeration pipe has a NAK timeout so a mute device cannot wedge the bus;
   short and babbling descriptor reads are tolerated; on the legacy backend a `SET_ADDRESS` whose
   ACK was lost is retried at the new address. A failure before the descriptor rolls the address
   flags back and returns NULL; the hub class frees the device. A device whose configuration cannot
   be parsed is still returned and bindable.
-- **Alternate settings** (`psdSetAltInterface`): the backend exchanges the endpoint sets, then
-  `SET_INTERFACE` is sent and checked with `GET_INTERFACE`. If the switch does not take, the backend
+- **Alternate settings** (`psdSetAltInterface`): the backend exchanges the endpoint sets (not while a
+  hub's endpoints wait, above), then `SET_INTERFACE` is sent and checked with `GET_INTERFACE`. If the switch does not take, the backend
   is called again with the alternates swapped back, so controller and model agree on the endpoints.
+  A `GET_INTERFACE` answered with no data leaves an acknowledged `SET_INTERFACE` standing (some hubs
+  do that); after a stalled one it counts as not switched.
 
 ### 5.4 Connect and disconnect
 
@@ -372,6 +388,12 @@ flowchart TD
   the device or interface only to the named class, with `UCM_Force*`.
 - **Probing is descriptor-only.** Classes decide from the parsed tree; the wire switches once, to
   the accepted alternate, so the probe loop walks a stable list and needs no restore.
+- **A suspended device is woken before it is offered.** A class may bind on a task of its own
+  while the scanning task waits for it, lending its locks. That task's first transfer would wake
+  the device through its hub's class, on the hub's task, which is the one waiting. So the scan
+  resumes a suspended device itself, on its own task, when the device has something to offer: no
+  interface binding yet, or an unbound interface in the pinned configuration. A device with
+  nothing to offer stays asleep.
 
 **Release is direct, claim is routed** (rules 6 and 7). The release calls run the primitives
 `psdHubReleaseDevBinding` and `psdHubReleaseIfBinding` in the caller's task: under the device write
@@ -426,7 +448,7 @@ flowchart TD
   or the HCD's abort entry for a direct submit. The completion still arrives through the funnel.
 - **Guards.** On a disconnected device `psdDoPipe` returns `UHIOERR_TIMEOUT` after a short delay
   without the HCD, and `psdSendPipe` completes the pipe with that error. A transfer on a suspended
-  device resumes it first.
+  device resumes it first, and one to a halted endpoint clears it first (§5.8).
 - **Pipe state** is the message's node type: free, in flight, replied, free again once collected.
   `psdFreePipe` aborts and waits for a pipe still in flight.
 - **Pipe streams** (`psdOpenStreamA`) buffer reads and writes over a set of pipes on one endpoint,
@@ -450,24 +472,50 @@ busy from `psdStartRTIso` to `psdStopRTIso`, or to `psdFreeRTIsoHandler` if it w
 one hold per stream (`prt_Running`) - since its data never passes a pipe that could stamp
 activity. On unplug each handler's release hook runs before the bindings are released.
 
+The hooks run once per service interval of the endpoint, which the HCD takes from the endpoint's
+`bInterval` when its alternate setting is selected. A class that knows the period better writes
+`EA_Interval` on the endpoint before it selects the alternate: an ADC 1.0 synch endpoint has a
+value every 2^`bRefresh` frames, whatever its `bInterval` says. The period has to be a power of
+two, as a `bInterval` can say no other. A context HCD is given the `bInterval` of that period, a
+classic one the period in `iouh_Interval`; a re-parse of the configuration brings the descriptor's
+value back.
+
 ### 5.8 Stall recovery
 
-Most classes never clear an endpoint halt, so the library does it for them:
+Most classes never clear an endpoint halt, so the library does it for them: once per halt, and
+before anything the class submits reaches the endpoint again.
 
 1. `pCompletePipe` marks the endpoint in the device's halt mask when a bulk or interrupt transfer on
    a connected, non-root device ends with `STALL`, or with a halt the HCD raised (`BABBLE`,
-   `XACTERROR`, `SPLITERROR`), then raises the request and signals the event task.
-2. `pStallRecoverySweep` takes one marked device per pass; a suspended, dead or gone device just
-   loses its marks.
-3. `pStallRecoverDevice` sends one `CLEAR_FEATURE(ENDPOINT_HALT)` per marked endpoint on a transient
-   EP0 pipe and logs it, quietly on a timeout (an unplug), then re-raises the request so other
-   devices follow on later passes.
+   `XACTERROR`, `SPLITERROR`).
+2. The next `psdDoPipe` or `psdSendPipe` to the marked endpoint clears it before its own transfer
+   goes out, on the submitting task, as a transfer wakes a suspended device
+   (`pClearHaltBeforeTransfer`). It takes the device's clear lock, sends one
+   `CLEAR_FEATURE(ENDPOINT_HALT)` on a transient EP0 pipe of its own and logs it: nothing on a
+   timeout (an unplug), an info line on a transaction error or on a stall from a full- or
+   low-speed device behind a high-speed hub (an unplug behind a hub, before the hub reports it;
+   the stall comes from the hub's transaction translator) (`pClearFailedByUnplug`). The mark
+   goes once the clear has completed, failed or not; a halt that still stands is marked again when
+   the next transfer completes.
+3. Another task submitting to the endpoint meanwhile sees the mark, waits on the lock, and then
+   finds nothing left to clear.
 
-The class still sees its error; the clear only resynchronises the device's toggle or sequence
-number with the host's. A context HCD holds the endpoint until the clear completes (ABI doc §11).
-A class that clears a halt itself, with `psdClearEndpointHalt` or a raw request, cancels the pending
-mark through a snoop in `pSubmitPipe` (rule 11). One device per pass keeps an endpoint that
-re-halts as fast as it is cleared from trapping the event task.
+`psdClearEndpointHalt`, a clear a protocol asks for on its own (Bulk-Only reset recovery, the bulk
+IN clear after a stalled command block), is sent under the same lock and drops the mark once it has
+completed, so the library sends no second clear; a class's clear is always sent. A raw clear request
+from a class outside the tree drops the mark as it is submitted (the snoop in `pSubmitPipe`): that
+class clears the endpoint itself, and orders its transfers around the clear itself.
+
+The class still sees its error; the clear only resynchronises the device's toggle or sequence number
+with the host's. The clear runs on the task that wants the endpoint, so it waits for no other task:
+an unplug, an abort or a binding release in the middle of a recovery finds nothing held in the
+library. Transfers queued on the endpoint before it halted are the HCD's to keep off it until the
+clear has completed: a context HCD holds them for up to 2 s (ABI doc §11). An endpoint nobody
+uses again stays marked and is never cleared, which harms nothing. `psdSendPipe` can block for one
+control transfer after a halt, as it does to wake a suspended device. A class never clears a halt
+the library reported to it (rule 11): a second clear on a running endpoint makes some devices drop
+what they had queued (a Bulk-Only stick's status block, then a NAK timeout), and a clear that lands
+under resumed traffic resets the device's toggle there.
 
 ### 5.9 Suspend and resume
 
@@ -516,8 +564,12 @@ flowchart TD
 - **Resume.** `psdResumeDevice` asks the parent hub's class to unpark the port (for a root device the
   library clears the flag first), then `psdResumeBindings` restarts the rings with
   `SET_SUSPEND(0)`, asks for a link power sweep if the policy changed meanwhile, and sends
-  `UCM_AttemptResumeDevice` to every binding. A binding that refuses is released and the device
-  rescanned for another class. A remote wake-up reaches `psdResumeBindings` from the hub class.
+  `UCM_AttemptResumeDevice` to every binding. A binding that refuses - a class that does not handle
+  the method answers 0 - is only marked (`pd_ResumeRefused`, `pif_ResumeRefused`), and the event
+  task releases it and runs a class scan (`pReleaseRefusedBindings`), which offers the device to
+  the classes again. The resume may run on the binding's own task, whose first transfer after a
+  suspend wakes the device, and a class's release stops that task and waits for it to end. A
+  remote wake-up reaches `psdResumeBindings` from the hub class.
 - **Root hub.** It has no port and no upstream link: "suspended" means its subtree is suspended and
   its own class is quiet, which is what both hub classes do for `UCM_AttemptSuspendDevice`. On a
   USB 3 controller this suspends one of the two root devices, not the controller.
@@ -537,7 +589,10 @@ on its own between transfers; suspend is a device state with a resume cost. The 
 live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-device settings.
 
 - **Arming** (`pLinkPowerArm`) needs a context HCD with `SET_LINK_POWER` and BOS facts that offer
-  something. The op lets the HCD compute exit latencies, program its own state and return the wire
+  something. USB 2 hardware L1 is never offered for a hub (device class 9): the hub's link carries
+  everything behind it, and the USB 2 half of Genesys USB 3 hubs stops answering with L1 on. The
+  HCD cannot rule a hub out itself, because it learns that a device is a hub only from the hub
+  class, after arming. The op lets the HCD compute exit latencies, program its own state and return the wire
   parameters; the library then sends `SET_SEL`, the parent port's U1/U2 timeouts, and the device's
   U1/U2 and LTM enables. Every step that took is recorded in `pd_LpmArmed`, so **disarming** takes
   back exactly that, in reverse, ending with a `SET_LINK_POWER` that withholds everything
@@ -549,9 +604,14 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
   devices whose recorded decision differs, restarting from the head after each, which also keeps
   parents ahead of children as arming requires.
 - **Idle suspend** (`pIdleSuspendSweep`, once a second with power saving on): configured, non-hub,
-  not dead, suspended, app-bound or being freed, not pinned awake, nothing in flight, idle longer
-  than `pgc_SuspendTimeout`, and every bound class supports suspend (or force applies). The
-  activity stamp is zeroed before the attempt, so a failed suspend is not retried until fresh IO.
+  not dead, suspended, app-bound or being freed, not pinned awake, bound by a class, nothing in
+  flight, idle longer than `pgc_SuspendTimeout`, and every bound class supports suspend (or force
+  applies). Idle time is measured on the E-clock, which counts from power-on: the system time jumps
+  when the clock is set during the boot, and every device would look idle for decades. The sweep
+  reads the clock once per pass, so a device stamped after that read has a negative idle time,
+  compared signed: busy, not idle. A device no class has taken stays awake: nobody would serve its wake, and some devices
+  only come back from a suspend after a power cycle, so a class loaded later could never take them.
+  The activity stamp is zeroed before the attempt, so a failed suspend is not retried until fresh IO.
   Hubs are never auto-suspended (hub doc §6, rule 7).
 - **Power budget** (`psdCalculatePower`), the electrical side: after every enumeration, free and
   power-information change, each root's supply is distributed down the tree; an overdrawn device is
@@ -559,17 +619,21 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
 
 ### 5.11 Device reset and safe eject
 
-**`psdResetDevice`** is a class's recovery of last resort (massstorage's UAS escalation): the device
-object, its bindings and its handle survive; the wire state and the HCD's endpoint contexts are
-rebuilt.
+**`psdResetDevice`** is a class's recovery of last resort (massstorage's escalation for a hung
+drive, bulk-only or UAS): the device object, its bindings and its handle survive; the wire state and
+the HCD's endpoint contexts are rebuilt.
 
 1. **Gate:** a context backend listing `RESET_DEVICE`, a live handle, a parent hub; otherwise FALSE
    with no wire traffic, and the class degrades.
-2. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task), under the device
+2. **Wake:** a suspended device is resumed first (`psdResumeDevice`, its bindings with it), as
+   Linux's `usb_reset_device` does. A suspend still under way is not waited for: the restore's
+   first transfer wakes the device once it has landed (`pTransferBegin`).
+3. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task), under the device
    read lock.
-3. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
-4. **Restore** under the device write lock: `psdSetDeviceConfig` rebuilds the contexts (new tokens,
+4. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
+5. **Restore** under the device write lock: `psdSetDeviceConfig` rebuilds the contexts (new tokens,
    stream counts cleared, link power re-armed), then `SET_INTERFACE` for each non-default alternate.
+   A hub's facts and endpoints follow those, as at enumeration (§5.3).
 
 The caller owns quiescence: whatever is in flight fails and is not replayed.
 
@@ -703,16 +767,25 @@ Each rule exists because breaking it caused, or would cause, a real failure.
     the hub class's child operations use the root's EP0 and a transfer on a flagged device resumes
     it - the resume would recurse. A failed park rolls back bindings and rings and never sets the
     flag; the rollback runs outside the device lock, because resuming can need it for writing.
-11. **One clear per stall.** A class's own clear cancels the library's pending one; a late duplicate
-    resets the data toggle under resumed traffic.
+11. **One clear per stall, the library's.** A class does not clear a halt the library reported to
+    it. The library clears it before the next transfer to the endpoint, on the submitting task and
+    under the device's clear lock, so each halt draws one clear and nothing the class submits
+    reaches the endpoint before it has completed. A clear a protocol asks for goes through
+    `psdClearEndpointHalt`, under the same lock, and stands for the library's. A late duplicate
+    resets the data toggle under resumed traffic, and a second clear makes some devices drop data
+    they had queued.
 12. **Lifecycle ops are not activity.** They never count or stamp. A rollback `SET_SUSPEND` that
     stamped would re-arm the idle sweep for a suspend it has just seen refused.
-13. **The library's blocking work runs on the event task.** `psdSetAttrs` runs on the caller's task -
-    the MUI task for Neptune USB - and only raises a request.
+13. **The library's blocking work runs on the event task**, except what a transfer needs done
+    first: waking a suspended device and clearing a halted endpoint run on the submitting task.
+    Nothing that waits for a class's task runs there: a binding that refuses the wake is released
+    by the event task.
+    `psdSetAttrs` runs on the caller's task - the MUI task for Neptune USB - and only raises a
+    request.
 14. **Blocking walks restart from the head, and progress is decided before the unlock.** PBase is
-    dropped around the blocking call; the link policy bit, the zeroed activity stamp and one device
-    per stall pass keep the restart from looping. The link power and stall sweeps skip suspended
-    devices, because any transfer would wake them; resume asks for a fresh sweep instead.
+    dropped around the blocking call; the link policy bit and the zeroed activity stamp keep the
+    restart from looping. The link power sweep skips suspended devices, because any transfer would
+    wake them; resume asks for a fresh sweep instead.
 15. **Settings never shrink what they do not mention, and their structs only grow.** No hardware
     list removes no controller (a blank prefs file must not kill the boot keyboard), no class list
     removes no class (a file saved from a class settings window carries neither), and an in-use ROM

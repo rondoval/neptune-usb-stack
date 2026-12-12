@@ -26,6 +26,10 @@ Optional extras:
 * `DEVS/nvme.device` from the driver archive, to boot from NVMe.
 * `ODFileSystem`, to boot from a CD.
 
+Leave out `gic400.library` and Emu68's other built-in modules (`devicetree.resource`,
+`mailbox.resource`, `68040.library` and so on): Emu68 starts them from its own ROM, so the
+script refuses them.
+
 ## 2. Build the Kickstart
 
 In the unpacked archive, run this as one command. Use your own file names and paths:

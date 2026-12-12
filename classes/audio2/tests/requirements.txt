@@ -1,0 +1,5 @@
+pytest==9.2.0
+hypothesis==6.170.15
+lizard==1.25.1
+gcovr==8.8
+numpy==2.5.4

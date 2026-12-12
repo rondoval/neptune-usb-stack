@@ -1,0 +1,22 @@
+external-clock by Neptune
+USB Audio 2.0, high speed, USB ID 1234:5678, release 1.00
+
+Playback
+  2 channels: Front left, Front right
+  16 bits, 48 kHz
+  Adaptive
+  Plays to: Speakers
+
+Recording
+  2 channels: Front left, Front right
+  16 bits, 48 kHz
+  Asynchronous
+  Records from: S/PDIF
+
+Clock
+  External clock 10, now 48 kHz, fixed
+
+AHI modes
+  0x0adc0000  external-clock: 16 bit stereo
+  Outputs: Speakers
+  Inputs: Channels 1-2, Channel 1, Channel 2

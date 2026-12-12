@@ -23,7 +23,7 @@
  *     existing one then cannot quietly regress the floor.
  *
  * Force-included into every MUI TU: NeptuneUSB via its CMake -include, the class drivers
- * via classes/mui_base.h, notify.gui.c directly. Order matters - <proto/muimaster.h> is
+ * via neptune_class/mui_base.h, notify.gui.c directly. Order matters - <proto/muimaster.h> is
  * pulled first, so the SDK inline exists before we shadow the name, and MUI_NewObjectA
  * binds to whatever MUIMASTER_BASE_NAME is at that point (the global MUIMasterBase for
  * NeptuneUSB, the per-instance task accessor for the classes and the notifier).

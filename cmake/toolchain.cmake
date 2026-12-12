@@ -21,7 +21,7 @@ set(M68K_CPU "68040" CACHE STRING "Target CPU model")
 set_property(CACHE M68K_CPU PROPERTY STRINGS ${M68K_CPU_TYPES})
 
 set(M68K_FPU_TYPES "soft" "hard")
-set(M68K_FPU "hard" CACHE STRING "FPU type")
+set(M68K_FPU "soft" CACHE STRING "FPU type")
 set_property(CACHE M68K_FPU PROPERTY STRINGS ${M68K_FPU_TYPES})
 
 set(M68K_CRT_TYPES "nix20" "nix13" "clib2" "ixemul" "newlib")

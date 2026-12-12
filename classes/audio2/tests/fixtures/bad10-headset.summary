@@ -1,0 +1,19 @@
+bad10-headset by Neptune
+USB Audio 1.0, full speed, USB ID 1234:5678, release 1.00
+
+Playback
+  2 channels: Front left, Front right
+  16 bits, 48 kHz
+  Synchronous
+  Plays to: Headphones
+
+Recording
+  1 channel: Front centre
+  16 bits, 48 kHz
+  Synchronous
+  Records from: Microphone
+
+AHI modes
+  0x0adc0000  bad10-headset: 16 bit stereo
+  Outputs: Headphones
+  Inputs: Microphone

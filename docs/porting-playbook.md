@@ -17,7 +17,8 @@ component, add a class driver, or touch the `.sfd`/`sfdc` flow.
 From the AROS `rom/usb/` tree (baseline SHA in `AROS-BASELINE`, extraction tagged
 `aros-extract-base`): `poseidon.library`
 (here `neptune.library`), `usbclass.library` (here `neptune_class/`: the base meta-class every
-class inherits - a headers-only cmake target, since nothing opens it), all class drivers, Trident (here Neptune USB)
+class inherits - a headers-only cmake target, since nothing opens it; the folder also holds the
+class skeleton, the class blocks and the class suites' test harness), all class drivers, Trident (here Neptune USB)
 and the CLI tools. `scripts/aros-port.sh` maps the upstream paths and file names onto this tree.
 
 **Not taken:** the AROS host-controller drivers `pciusb`/`pcixhci`/`vusbhc` - here the host
@@ -74,7 +75,7 @@ AROS_LH1(APTR, psdAllocVec, AROS_LHA(ULONG,size,D0), LIBBASETYPEPTR, ps, 5, psd)
 
 ### 1.3 Library skeleton - `*_main.c`
 
-Hand-written (templates: `neptune.library/neptune_main.c`, and `classes/class_main.c` for classes).
+Hand-written (templates: `neptune.library/neptune_main.c`, and `neptune_class/class_main.c` for classes).
 **No trampolines.**
 - `struct Resident` romtag (`RTC_MATCHWORD`, `RTF_AUTOINIT`, `NT_LIBRARY`, `residentpri`).
 - The function table = `LibOpen, LibClose, LibExpunge, LibNull,` then **the LVO functions in `.sfd`
@@ -83,7 +84,7 @@ Hand-written (templates: `neptune.library/neptune_main.c`, and `classes/class_ma
 - `initTable = { sizeof(struct <Base>), funcTable, 0, LibInit }`.
 - `LibInit/Open/Close/Expunge` wrap the component's kept `libInit/libOpen/libExpunge` hooks
   (un-`static` them so `*_main.c` can call them). `doNotExecute` is the link entry point.
-  In the class skeleton (`classes/class_main.c`) the `libExpunge` hook's result counts: TRUE =
+  In the class skeleton (`neptune_class/class_main.c`) the `libExpunge` hook's result counts: TRUE =
   torn down, and the skeleton unlinks the library node and frees the base; FALSE = cannot go
   now and nothing was torn down, so the class stays and is asked again later. A class hook
   never `Remove()`s its own library node.
@@ -153,7 +154,7 @@ Two things that look like flags but are not, and so do not break the three-level
 - **LTO** is a CMake *property*, not a flag: `nep_enable_lto(<target>)`. Never add `-flto` by hand.
   LTO's symbol table cannot see a definition that exists only inside an asm string, so the link
   fails with an undefined reference (or silently drops it). Write such code as a `.S` file, which
-  never enters LTO (`classes/massstorage/mounter/bootpoint.S`); only if it needs the C compiler
+  never enters LTO (`classes/massstorage/mounter/mount/bootpoint.S`); only if it needs the C compiler
   (`offsetof()` in `"i"` operands) keep it in C and opt the TU out with
   `nep_lto_keep_real_objects(<target> <src>)`. Nothing in the tree needs that today.
 
@@ -174,6 +175,7 @@ the release builds the same tree for 68020/68040/68060, so never assume a CPU in
 | NDK inlines typed `RET (*)()` (`SetFunction`, `RawDoFmt`, `Interrupt.is_Code`) | patches, formatters, interrupt servers | GCC 15+ defaults to **C23**, where `()` means `(void)` - a prototyped function (ours all carry `asm("dN")` register args) no longer converts implicitly and it is a hard **error**, not a warning. Cast explicitly, spelled `(ULONG (*)(void))` / `(void (*)(void))`: correct in both C11 and C23. An `APTR`-typed variable still passes silently (GCC's `void*`↔function-pointer extension) - that is why only *some* call sites break. |
 | `ADD2INIT/EXIT` linker sets | Neptune USB `locale.c` | explicit init/cleanup in `main()`. |
 | runtime debug knobs (`bootloader.resource` `usbdebug`, `PSF_KLOG`) | `libInit`, error-log path | dropped - the framework is compile-time (§6). |
+| Audio 2.0 descriptor structs `UsbAudioHeaderDesc20`, `UsbAudioInputTermDesc20`, `UsbAudio2ASGeneralDesc`, `UsbAudio2Type1FormatDesc` | `include/devices/usb_audio.h` | dropped: three carry 1.0 fields under 2.0 names (the header's `bInCollection`, a 1-byte terminal `bmControls`, the format's rate list), so a reader gets wrong values, and nothing used any of the four; `usbaudio2.usbclass` has its own layouts. Leave them out when a sync touches the header. |
 | unchecked `psdAddHardware()` / `psdRemHardware()` | `neptune.library` hardware list | **deliberate behavioural difference**, not a port artefact: both validate, where upstream leaves it to the caller - a duplicate device+unit is refused, a `phw` that is not on the list is ignored rather than followed, each logged at `RETURN_WARN`, matching the guard `psdAddClass()` has always had. Identity lives in **`include/hwmatch.h`**, which `pFindHardware()` compares through too, so library and clients cannot drift. Don't re-implement the walk in a new caller. |
 
 ---
@@ -189,7 +191,8 @@ infrastructure make most of it mechanical. No per-class `.sfd` (the 3 usbclass A
 
 1. **`dearos_lh.py --inplace`** the `<name>.class.c` *and* its `.h`; **`%p` sweep** (§1.5).
 2. **CMakeLists** via `add_neptune_class()` (§3.2): `BASETYPE`, plus `GUI` or `AMIGALIB`,
-   `SOURCES`, `DEFINES HAS_LIBOPEN`/`HAS_LIBCLOSE` as the source needs, and `DEPS` for family
+   `SOURCES`, `BLOCKS` for the shared class blocks it compiles in (`neptune_class/common/`),
+   `DEFINES HAS_LIBOPEN`/`HAS_LIBCLOSE` as the source needs, and `DEPS` for family
    headers. The class name, version and `neptune_headers` come with the helper.
 3. **GUI classes:** the class struct header ends with the `mui_base.h` block (`MUI_BASE_USERDATA` +
    `MUI_BASE_FIELD` + `#include "mui_base.h"`) - that include also pulls the `MUI_NewObject` fix (§4).
@@ -204,7 +207,8 @@ infrastructure make most of it mechanical. No per-class `.sfd` (the 3 usbclass A
 Defined and documented at the top of the root `CMakeLists.txt` (next to `generate_sfd_headers`); it
 collapses a class's ~40-line CMakeLists to ~3 lines. **Read the signature there, not here** -
 `GUI` adds `mui_headers` + `-lamiga`, `AMIGALIB` adds `-lamiga` alone, `DEPS` carries family header
-targets, `INCLUDE` overrides the default `<name>.h` struct header. The class version is global, so
+targets, `BLOCKS` names the class blocks to compile in, `INCLUDE` overrides the default `<name>.h`
+struct header. The class version is global, so
 there is nothing to state per class.
 
 Header availability for a new class: the **AHI** sub-driver headers (`libraries/ahi_sub.h`,
@@ -286,7 +290,7 @@ why it looks like an optimizer bug. `MUI_MakeObject` escapes it - `Label(x)` and
 fully parenthesised. The replacement, and why include order picks the MUI base, is documented in the
 force-included `include/mui_compat.h`.
 
-**The MUI base is a file-scope accessor, never a writable global** (ROM-safe); `classes/mui_base.h`
+**The MUI base is a file-scope accessor, never a writable global** (ROM-safe); `neptune_class/mui_base.h`
 carries it and the reasoning. A GUI class ends its struct header with:
 
 ```c
@@ -345,7 +349,7 @@ fallback.
 Three exceptions stand, each runtime-gated rather than avoided, and each documented where it lives:
 `IND_ADDEVENT` (`input.device` V47) in `hid.usbclass`, `bootkeyboard.usbclass` and `bootmouse.usbclass`,
 gated on the device's own `lib_Version >= 47` and its `NSCMD_DEVICEQUERY` answer listing the
-command (`nInputHasAddEvent()`, `classes/common.h`), with an `IND_WRITEEVENT` fallback ([hid.class-architecture.md](hid.class-architecture.md) §5.6, §6 rule 2);
+command (`nInputHasAddEvent()`, `neptune_class/common.h`), with an `IND_WRITEEVENT` fallback ([hid.class-architecture.md](hid.class-architecture.md) §5.6, §6 rule 2);
 `WBAPPMENUA_GetTitleKey`/`WBAPPMENUA_UseKey` (`workbench.library` V45) in USBEject, *probed* rather
 than version-tested, so an older library simply ignores the tag (`usbeject/USBEject.c`); and
 `SetJoyPortAttrsA`, which is a *revision* - `lowlevel.library` **V40.27** - that `OpenLibrary()`

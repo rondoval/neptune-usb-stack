@@ -1,0 +1,32 @@
+two-playback by Neptune
+USB Audio 2.0, high speed, USB ID 1234:5678, release 1.00
+
+Playback 1
+  2 channels: Front left, Front right
+  16 bits, 44.1 to 192 kHz
+  Adaptive
+  Plays to: Speakers
+
+Recording
+  2 channels: Front left, Front right
+  16 bits, 44.1 to 192 kHz
+  Asynchronous
+  Records from: Microphone
+
+Playback 2
+  2 channels: Front left, Front right
+  16 bits, 44.1 to 192 kHz
+  Adaptive
+  Plays to: Headphones
+
+Clock
+  Internal clock 9, now 192 kHz
+
+AHI modes of pair 1
+  0x0adc0000  two-playback pair 1: 16 bit stereo
+  Outputs: Speakers
+  Inputs: Channels 1-2, Channel 1, Channel 2
+
+AHI modes of pair 2
+  0x0adc0100  two-playback pair 2: 16 bit stereo
+  Outputs: Headphones

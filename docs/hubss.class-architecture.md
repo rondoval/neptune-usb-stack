@@ -95,8 +95,8 @@ As in the hub document, with two additions in `nAllocHub`:
 - the HCD check: a hub on a non-context HCD is declined with an error log;
 - after reading the SuperSpeed hub descriptor, the hub facts are published in one `psdSetAttrs`:
   port count, header-decode latency and hub delay. The port count arriving is what makes the
-  library send the controller its `UPDATE_HUB`, so the latency figures reach the driver's link
-  power management with it.
+  library send the controller its `UPDATE_HUB` and then configure the hub's endpoints (core doc
+  §5.3), so the latency figures reach the driver's link power management with it.
 
 A non-root hub is then told its tier with `SET_HUB_DEPTH`; the tier is counted up the parent
 chain, excluding the root hub. A failure is logged and is not fatal.

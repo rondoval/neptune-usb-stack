@@ -130,6 +130,7 @@ struct NepClassDFU * usbForceInterfaceBinding(struct NepDFUBase *nh, struct PsdI
                 nch->nch_DevIDString = devidstr;
                 nch->nch_IfIDString = ifidstr;
                 nch->nch_IfNum = ifnum;
+                nch->nch_IfProtocol = ifproto;
 
                 psdGetAttrs(PGA_DESCRIPTOR, pdd,
                             DDA_DescriptorData, &dfudesc,
@@ -797,49 +798,56 @@ void nFWUpload(struct NepClassDFU *nch)
 /* \\\ */
 
 /* /// "nGetStatus()" */
+/**
+ * nGetStatus() - Ask the device for its DFU status (DFU_GETSTATUS).
+ * @nch: the binding; nch_DFUStatus is set.
+ *
+ * A device that reports dfuERROR gets DFU_CLRSTATUS, which takes it back to
+ * dfuIDLE. When no status comes, nothing more is sent: the state is taken
+ * as idle on a run-time interface, which keeps the window from offering a
+ * transfer, and as failed on any other, which stops a transfer.
+ *
+ * Return: the text for the window.
+ */
 STRPTR nGetStatus(struct NepClassDFU *nch)
 {
-    STRPTR infomsg;
-    LONG ioerr;
-
     KPRINTF(1, ("GetStatus\n"));
     psdPipeSetup(nch->nch_EP0Pipe, URTF_IN|URTF_CLASS|URTF_INTERFACE,
                  UDFUR_GETSTATUS, 0, nch->nch_IfNum);
-    ioerr = psdDoPipe(nch->nch_EP0Pipe, &nch->nch_DFUStatus, sizeof(nch->nch_DFUStatus));
+    LONG ioerr = psdDoPipe(nch->nch_EP0Pipe, &nch->nch_DFUStatus, sizeof(nch->nch_DFUStatus));
+
     if(ioerr)
     {
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
                        "UDFUR_GETSTATUS failed: %s (%ld)",
                        psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-        nch->nch_DFUStatus.bState = STATE_DFU_ERROR;
+        nch->nch_DFUStatus.bState = (nch->nch_IfProtocol == FWUPGRADE_PROTO_STD) ? STATE_APP_IDLE : STATE_DFU_ERROR;
         nch->nch_DFUStatus.bStatus = STATUS_ERR_UNKNOWN;
-    } else {
-        KPRINTF(1, ("State %ld, Status %ld\n", nch->nch_DFUStatus.bState, nch->nch_DFUStatus.bStatus));
-        if(nch->nch_DFUStatus.bState > STATE_DFU_ERROR)
-        {
-            nch->nch_DFUStatus.bState = STATE_DFU_ERROR;
-        }
-        if(nch->nch_DFUStatus.bStatus > STATUS_ERR_STALLEDPKT)
-        {
-            nch->nch_DFUStatus.bStatus = STATUS_ERR_UNKNOWN;
-        }
+        return (STRPTR) "The device did not answer the status request.";
     }
-    if(nch->nch_DFUStatus.bState == STATE_DFU_ERROR)
+    KPRINTF(1, ("State %ld, Status %ld\n", nch->nch_DFUStatus.bState, nch->nch_DFUStatus.bStatus));
+    if(nch->nch_DFUStatus.bState > STATE_DFU_ERROR)
     {
-        infomsg = DFUErrors[nch->nch_DFUStatus.bStatus];
-        psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_INTERFACE,
-                     UDFUR_CLRSTATUS, 0, nch->nch_IfNum);
-        ioerr = psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
-        if(ioerr)
-        {
-            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                           "UDFUR_CLRSTATUS failed: %s (%ld)",
-                           psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-        }
-    } else {
-        infomsg = DFUStates[nch->nch_DFUStatus.bState];
+        nch->nch_DFUStatus.bState = STATE_DFU_ERROR;
     }
-    return(infomsg);
+    if(nch->nch_DFUStatus.bStatus > STATUS_ERR_STALLEDPKT)
+    {
+        nch->nch_DFUStatus.bStatus = STATUS_ERR_UNKNOWN;
+    }
+    if(nch->nch_DFUStatus.bState != STATE_DFU_ERROR)
+    {
+        return DFUStates[nch->nch_DFUStatus.bState];
+    }
+    psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_INTERFACE,
+                 UDFUR_CLRSTATUS, 0, nch->nch_IfNum);
+    ioerr = psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
+    if(ioerr)
+    {
+        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                       "UDFUR_CLRSTATUS failed: %s (%ld)",
+                       psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+    }
+    return DFUErrors[nch->nch_DFUStatus.bStatus];
 }
 /* \\\ */
 

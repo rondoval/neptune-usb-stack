@@ -63,6 +63,7 @@ int libExpunge(struct NepMidiBase * nh)
                                                SysEx cut flushing bytes held from an earlier pull */
 #define OUTBUF_SIZE 8192    /* bulk OUT buffer: 2048 event packets */
 #define INBUF_SIZE  1024    /* bulk IN buffer */
+#define IN_RETRY_MS 200     /* pause before a failed bulk IN is sent again */
 
 /* MIDI bytes carried by an event packet, indexed by its Code Index Number (low nibble of
    byte 0; USB MIDI 1.0 Table 4-1). 0 = reserved code, the packet is skipped. */
@@ -423,15 +424,59 @@ void (usbCAMDClosePort)(APTR adapter asm("a0"), struct NepMidiBase * nh asm("a6"
 #undef  ps
 #define ps nch->nch_Base
 
+/* /// "nReceive()" */
+/**
+ * nReceive() - Take the bulk IN transfers that came back, then send the next
+ * one: once per wake-up, after the port is empty. A transfer resent inside
+ * the GetMsg() loop comes straight back when its device is gone (Neptune
+ * fails it at once), so the loop would never end, and the task would never
+ * see the CTRL-C its release waits on.
+ * @nch: the binding.
+ * @buf: the bulk IN buffer.
+ */
+static void nReceive(struct NepClassMidi *nch, UBYTE *buf)
+{
+    struct PsdPipe *pp;
+    BOOL back = FALSE;
+    BOOL failed = FALSE;
+
+    while((pp = (struct PsdPipe *) GetMsg(nch->nch_TaskMsgPort)))
+    {
+        if(pp != nch->nch_EPInPipe)
+        {
+            continue;
+        }
+        back = TRUE;
+        LONG ioerr = psdGetPipeError(pp);
+
+        if(ioerr)
+        {
+            KPRINTF(10, ("Bulk IN failed %ld\n", ioerr));
+            failed = TRUE;
+        }
+        else
+        {
+            nParseMidi(nch, buf, psdGetPipeActual(pp));
+        }
+    }
+    if(failed)
+    {
+        psdDelayMS(IN_RETRY_MS);    /* don't spin on a persistent error */
+    }
+    if(back)
+    {
+        psdSendPipe(nch->nch_EPInPipe, buf, INBUF_SIZE);
+    }
+}
+/* \\\ */
+
 /* /// "nMidiTask()" */
 void nMidiTask()
 {
     struct NepClassMidi *nch;
-    struct PsdPipe *pp;
     ULONG sigmask;
     ULONG sigs;
     UBYTE *buf;
-    LONG ioerr;
 
     if((nch = nAllocMidi()))
     {
@@ -448,20 +493,7 @@ void nMidiTask()
         do
         {
             sigs = Wait(sigmask);
-            while((pp = (struct PsdPipe *) GetMsg(nch->nch_TaskMsgPort)))
-            {
-                if(pp == nch->nch_EPInPipe)
-                {
-                    if(!(ioerr = psdGetPipeError(pp)))
-                    {
-                        nParseMidi(nch, buf, psdGetPipeActual(pp));
-                    } else {
-                        KPRINTF(10, ("Bulk IN failed %ld\n", ioerr));
-                        psdDelayMS(200);    /* don't spin on a persistent error */
-                    }
-                    psdSendPipe(nch->nch_EPInPipe, buf, INBUF_SIZE);
-                }
-            }
+            nReceive(nch, buf);
             nTransmit(nch);
         } while(!(sigs & SIGBREAKF_CTRL_C));
         KPRINTF(20, ("Going down the river!\n"));

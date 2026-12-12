@@ -220,9 +220,6 @@ struct PsdBase
     BOOL                ps_CfgChangeMute; /* Don't generate config changed events */
     struct SignalSemaphore ps_ReentrantLock; /* Lock for non-reentrant stuff */
     struct SignalSemaphore ps_NotifyLock;   /* Lock for non-reentrant stuff */
-    struct SignalSemaphore ps_StallRecoverySem; /* Guards pd_EpHaltMask (every device).  Leaf-level:
-                                             held only for the mask reads/writes themselves, never
-                                             across a wire transfer or while taking another lock. */
     struct SignalSemaphore ps_MemPoolSem; /* Guards ps_MemPool and ps_MemAllocated: every task of
                                              the stack allocates there, and exec does not arbitrate
                                              a pool. Leaf-level. */
@@ -230,9 +227,8 @@ struct PsdBase
     BOOL                ps_ConfigRead;    /* Has a config been loaded? */
     BOOL                ps_CheckConfigReq; /* Set to true, to check if config changed */
     BOOL                ps_LinkPowerReq;  /* Set to true, to re-apply the link power policy */
-    BOOL                ps_StallRecoveryReq; /* Set to true, to run the endpoint-stall recovery sweep.
-                                             Plain flag, correct on one CPU; SMP needs a full fence
-                                             between the sweep's clear and its mask reads. */
+    BOOL                ps_ResumeRefusedReq; /* Set when a binding refused a resume (pd_ResumeRefused,
+                                                pif_ResumeRefused): the event task releases it */
     ULONG               ps_ConfigHash;    /* Last config hash value */
     ULONG               ps_SavedConfigHash; /* Hash sum of last saved config */
     struct PsdGlobalCfg *ps_GlobalCfg;    /* Global Config structure */
@@ -313,8 +309,9 @@ struct PsdAppBinding
    context backend (HCD-owned addressing + explicit endpoint ops) will be selected
    by UHCF_CONTEXT.
    Hooks taking a pipe run in the calling task with the device write-locked;
-   hop_UpdateHub runs in whichever task set DA_HubNumPorts (the hub facts it
-   reads are only mutated by that same hub task). Hooks returning LONG use
+   hop_UpdateHub runs in whichever task set DA_HubNumPorts, or in the one
+   resetting the device (the hub facts it reads are only mutated by the hub
+   task). Hooks returning LONG use
    the UHIOERR_* convention (0 = success).
 
    The vtable is a total contract: no slot is ever NULL (a backend with nothing
@@ -336,14 +333,19 @@ struct PsdHCDOps
     LONG (*hop_AddressDevice)(struct PsdBase *ps, struct PsdPipe *pp, struct UsbStdDevDesc *usdd);
     /* Called once pd_MaxPktSize0 has been validated from the 8-byte descriptor. */
     LONG (*hop_UpdateEp0MaxPacket)(struct PsdBase *ps, struct PsdPipe *pp);
-    /* Called before the wire SET_CONFIGURATION for cfgnum. */
+    /* Called before the wire SET_CONFIGURATION for cfgnum; for a hub on a
+       context backend after it, once the hub facts are known
+       (pEndpointsWaitForHub). Builds the current alternates' endpoints. */
     LONG (*hop_ConfigureEndpoints)(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum);
     /* Called before the wire SET_INTERFACE selecting pif in place of curif,
        the alternate of the same interface that is in force - and again with
-       the two swapped when that request fails, to take the switch back. */
+       the two swapped when that request fails, to take the switch back.
+       Not called while a hub's endpoints wait for its hub facts. */
     LONG (*hop_SetInterface)(struct PsdBase *ps, struct PsdPipe *pp, struct PsdInterface *curif, struct PsdInterface *pif);
     /* Called when a device's hub facts (port count / TT think time / multi-TT)
-       become known, i.e. when a hub class sets DA_HubNumPorts. */
+       become known, i.e. when a hub class sets DA_HubNumPorts, ahead of the
+       hub's endpoint configuration; and again before that is rebuilt after
+       a device reset. */
     void (*hop_UpdateHub)(struct PsdBase *ps, struct PsdDevice *pd);
     /* Device teardown: release backend addressing state. */
     void (*hop_DestroyDevice)(struct PsdBase *ps, struct PsdDevice *pd);
@@ -407,6 +409,7 @@ struct PsdHardware
 #define PDFF_SUSPENDED      0x0200
 #define PDFF_SUPERSPEED     0x0400
 #define PDFF_MULTITT        0x0800   /* Hub supports multiple TTs */
+#define PDFF_ENDPOINTSDEFERRED 0x1000 /* Hub: its endpoints wait for its hub facts (pEndpointsWaitForHub) */
 #define PDFF_APPBINDING     0x4000
 #define PDFF_DELEXPUNGE     0x8000
 
@@ -427,7 +430,7 @@ struct PsdHardware
                                         hold controller side state: MEL, root port PORTPMSC
                                         timeouts, USB2 hardware LPM PORTPMSC.HLE */
 
-/* pd_EpHaltMask bit encoding, in one place because five sites read or write it:
+/* pd_EpHaltMask bit encoding, in one place because several sites read or write it:
    bit n = OUT endpoint n, bit 16+n = IN endpoint n.  Bits 0 and 16 are EP0 and
    are never set - a protocol stall on EP0 self-clears.  MASKADDR takes a USB
    endpoint address (bEndpointAddress layout, URTF_IN = IN), ADDR is its inverse. */
@@ -476,16 +479,28 @@ struct PsdDevice
     UWORD               pd_IOBusyCount;   /* Busy IO: transfers in flight on pipes with pp_BusyWeight 1 (not interrupt listeners) + running RT-ISO streams */
     UBYTE               pd_Suspending;    /* psdSuspendDevice() is past its bindings' consent and not yet done (pTransferBegin) */
     UBYTE               pd_WakeWanted;    /* a transfer started while pd_Suspending: wake the device once it is parked */
+    UBYTE               pd_ResumeRefused; /* the device binding's class refused a resume: the event task releases it
+                                             (pReleaseRefusedBindings); dropped with the binding */
     ULONG               pd_EpHaltMask;    /* Endpoints owed a CLEAR_FEATURE(ENDPOINT_HALT): bit 1-15 =
                                              OUT EPn, bit 17-31 = IN EPn (PDEPHALT_* above).  Set at completion delivery
-                                             (pCompletePipe), consumed by the event task's stall
-                                             recovery sweep, cancelled when someone else clears the
-                                             halt (pSubmitPipe snoop / psdClearEndpointHalt).
-                                             Writes under ps_StallRecoverySem; reads may peek
+                                             (pCompletePipe); dropped once the endpoint's clear has
+                                             completed: the one the library sends before the next
+                                             transfer to it (pClearHaltBeforeTransfer), or a class's
+                                             (psdClearEndpointHalt; a raw request drops it as it is
+                                             submitted, the pSubmitPipe snoop).
+                                             Writes under Forbid() (pMarkStalledPipe,
+                                             pUnmarkEpHalt): completion delivery marks it and may
+                                             not wait for pd_ClearLock.  Reads may peek
                                              unlocked.  Portability: that peek assumes one CPU
                                              (an aligned ULONG load cannot tear) - SMP wants an
                                              atomic load. */
-    struct timeval      pd_LastActivity;  /* Timestamp of last IO access (start or end) */
+    struct SignalSemaphore pd_ClearLock;  /* Held while a CLEAR_FEATURE(ENDPOINT_HALT) of the library
+                                             or of psdClearEndpointHalt() is on the wire, until it has
+                                             completed: a task submitting to a marked endpoint
+                                             meanwhile waits here, then finds the mark gone.  Taken
+                                             on the submitting task, never in completion delivery,
+                                             and held only for the clear's own control transfer. */
+    ULONG               pd_LastActivity;  /* Activity clock (pActivityClock()) at the last IO start or end; 0 = none since the idle sweep last fired */
     STRPTR              pd_MnfctrStr;     /* Manufacturer string */
     STRPTR              pd_ProductStr;    /* Product string (custom?) */
     STRPTR              pd_OldProductStr; /* Original product string */
@@ -558,6 +573,9 @@ struct PsdInterface
     struct PsdInterface *pif_ParentIf;    /* If interface is an alternate, uplink */
     struct List         pif_AlterIfs;     /* List of alternate interface not in use */
     struct List         pif_EPs;          /* List of endpoints */
+    UBYTE               pif_ResumeRefused; /* this interface binding's class refused a resume: the event
+                                              task releases it (pReleaseRefusedBindings); dropped with
+                                              the binding, moved with it to another alternate setting */
 };
 
 struct PsdEndpoint
@@ -570,7 +588,8 @@ struct PsdEndpoint
     UWORD               pep_MaxPktSize;   /* Maximum packet size for EP */
     UWORD               pep_NumTransMuFr; /* Number of transactions per microframe */
     UWORD               pep_Interval;     /* Interval for polling in ms */
-    UWORD               pep_IntervalRaw;  /* bInterval exactly as in the descriptor (context HCDs re-encode per xHCI rules) */
+    UWORD               pep_IntervalRaw;  /* bInterval as in the descriptor, or that of the period a class set
+                                             (EA_Interval); context HCDs re-encode per xHCI rules */
     UWORD               pep_SyncType;     /* Iso Synchronization Type */
     UWORD               pep_UsageType;    /* Iso Usage Type */
     UWORD               pep_MaxBurst;     /* Superspeed companion: bursts per service interval */
@@ -586,6 +605,9 @@ struct PsdEndpoint
 #define PFF_INPLACE     0x0001            /* streams: buffer is in place, needs no copying */
 #define PFF_ACTIVITY    0x0002            /* pActivityBegin() counted this transfer; consumed by the
                                              pActivityEnd() at completion delivery (pCompletePipe) */
+#define PFF_HALTCLEAR   0x0004            /* a CLEAR_FEATURE(ENDPOINT_HALT) sent under pd_ClearLock,
+                                             which drops the endpoint's mark once it has completed:
+                                             the pSubmitPipe snoop leaves it alone */
 
 struct PsdPipe
 {

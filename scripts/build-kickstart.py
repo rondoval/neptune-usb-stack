@@ -80,6 +80,23 @@ KICK_ANCHORS = {
 
 ROM_CLASSES = ("hubss", "hub", "massstorage", "bootmouse", "bootkeyboard")
 
+# The modules Emu68 carries in its own board ROM (Emu68 src/boards/emu68rom.c) and starts
+# at romboot (-40). A copy in the Kickstart is a second one: at its own priority it runs
+# before the device tree exists and fails; moved into the band it runs after Emu68's and
+# either takes the hardware a second time or refuses to start (gic400.library 1.11 does).
+# Neither does anything useful, so the script refuses them.
+EMU68_BOARD_MODULES = (
+    "devicetree.resource",
+    "unicam.resource",
+    "brcm-sdhc.device",
+    "brcm-emmc.device",
+    "68040.library",
+    "mailbox.resource",
+    "powerpc.library",
+    "gic400.library",
+    "cma.resource",
+)
+
 
 def die(msg):
     sys.exit(f"build-kickstart: {msg}")
@@ -467,6 +484,12 @@ def main():
     print("== Residents in the banks (exec initialises these high priority first)")
     for r in residents:
         print(f"   {r.pri:<5} {NODE_TYPES.get(r.node_type, r.node_type):<12} {r.name:<24} {r.id_string}")
+
+    builtin = [r for r in residents if r.name in EMU68_BOARD_MODULES]
+    if builtin:
+        die("these modules come with Emu68, which starts its own copy from its ROM:\n"
+            + "".join(f"   {r.name}\n" for r in builtin)
+            + "   A second copy in the Kickstart does nothing useful - leave it out.")
 
     # Below the band is always wrong: bootmenu (-50) has already listed the boot volumes
     # by then, so a module that mounts one down there has missed it, and strap is right

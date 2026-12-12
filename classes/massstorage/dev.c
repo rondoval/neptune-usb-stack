@@ -168,6 +168,37 @@ DEVBASETYPEPTR (devReserved)(struct NepMSDevBase * base asm("a6"))
     return NULL;
 }
 
+/* The write fence: a virtual drive's blocks belong to usbscsivd.device, and on
+   our own unit they are read-only to everyone else (mounter/vdrive/vdrive.h). Returns
+   0, or the error that completes the request. */
+static WORD nVDriveFence(struct NepClassMS *unit, struct IOStdReq *ioreq)
+{
+    struct VDriveParent *parent = unit->ncm_VDriveParent;
+    uint64_t offset = ioreq->io_Offset;
+
+    switch(ioreq->io_Command)
+    {
+        case HD_SCSICMD:
+            /* refused: the CHECK CONDITION and its sense are already in place */
+            return VDriveScsiAllowed(parent, (struct IORequest *) ioreq,
+                                     (struct SCSICmd *) ioreq->io_Data) ? 0 : HFERR_BadStatus;
+
+        case TD_WRITE64:
+        case TD_FORMAT64:
+        case NSCMD_TD_WRITE64:
+        case NSCMD_TD_FORMAT64:
+            offset |= (uint64_t) ioreq->io_Actual << 32;
+            /* fall through */
+        case CMD_WRITE:
+        case TD_FORMAT:
+            return VDriveWriteAllowed(parent, (struct IORequest *) ioreq, offset,
+                                      ioreq->io_Length) ? 0 : TDERR_WriteProt;
+
+        default:
+            return 0;
+    }
+}
+
 void (devBeginIO)(struct IOStdReq * ioreq asm("a1"), struct NepMSDevBase * base asm("a6"))
 {
     
@@ -231,7 +262,7 @@ void (devBeginIO)(struct IOStdReq * ioreq asm("a1"), struct NepMSDevBase * base 
                 if(unit->ncm_DenyRequests)
                 {
                     ret = TDERR_DiskChanged;
-                } else {
+                } else if((ret = nVDriveFence(unit, ioreq)) == 0) {
                     ioreq->io_Flags &= ~IOF_QUICK;
                     ret = RC_DONTREPLY;
                     PutMsg(&unit->ncm_Unit.unit_MsgPort, (struct Message *) ioreq);
@@ -263,7 +294,7 @@ void (devBeginIO)(struct IOStdReq * ioreq asm("a1"), struct NepMSDevBase * base 
                 if(unit->ncm_DenyRequests)
                 {
                     ret = IOERR_ABORTED;
-                } else {
+                } else if((ret = nVDriveFence(unit, ioreq)) == 0) {
                     ioreq->io_Flags &= ~IOF_QUICK;
                     ret = RC_DONTREPLY;
                     PutMsg(&unit->ncm_Unit.unit_MsgPort, (struct Message *) ioreq);
@@ -290,11 +321,33 @@ void (devBeginIO)(struct IOStdReq * ioreq asm("a1"), struct NepMSDevBase * base 
     
 }
 
+/**
+ * nUnqueue() - Take a request off a list it may be waiting on.
+ * @list: the unit port's mp_MsgList or ncm_XFerQueue.
+ * @ioreq: the request to find.
+ *
+ * The caller holds Forbid(): the unit task moves requests between the two
+ * lists under it.
+ *
+ * Return: TRUE if @ioreq was on @list and has been removed.
+ */
+static BOOL nUnqueue(struct List *list, struct IOStdReq *ioreq)
+{
+    for(struct Node *node = list->lh_Head; node->ln_Succ; node = node->ln_Succ)
+    {
+        if(node == &ioreq->io_Message.mn_Node)
+        {
+            Remove(node);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
 LONG (devAbortIO)(struct IOStdReq * ioreq asm("a1"), struct NepMSDevBase * base asm("a6"))
 {
 
     struct NepClassMS *unit = (struct NepClassMS *) ioreq->io_Unit;
-    struct IOStdReq *iocmp;
 
     KPRINTF(5, ("devAbortIO ioreq: 0x%08lx\n", ioreq));
 
@@ -302,19 +355,16 @@ LONG (devAbortIO)(struct IOStdReq * ioreq asm("a1"), struct NepMSDevBase * base 
     if(ioreq->io_Message.mn_Node.ln_Type == NT_MESSAGE)
     {
         Forbid(); /* the unit task owns these structures */
-        /* Still queued? Pull it out and reply it ourselves. */
-        iocmp = (struct IOStdReq *) unit->ncm_XFerQueue.lh_Head;
-        while(iocmp->io_Message.mn_Node.ln_Succ)
+        /* Not started yet? Pull it out and reply it ourselves. A request
+           stays on the unit port until the task next wakes, which on BOT is
+           only after the command it is executing completes. */
+        if(nUnqueue(&unit->ncm_Unit.unit_MsgPort.mp_MsgList, ioreq) ||
+           nUnqueue(&unit->ncm_XFerQueue, ioreq))
         {
-            if(iocmp == ioreq)
-            {
-                Remove((struct Node *) ioreq);
-                ioreq->io_Error = IOERR_ABORTED;
-                ReplyMsg(&ioreq->io_Message);
-                Permit();
-                return(0);
-            }
-            iocmp = (struct IOStdReq *) iocmp->io_Message.mn_Node.ln_Succ;
+            ioreq->io_Error = IOERR_ABORTED;
+            nReplyIO(base->np_ClsBase, ioreq);
+            Permit();
+            return(0);
         }
         /* In flight on a UAS tag? Flag it and poke the task - the pipes are
            aborted in the task's own context and the request completes with
@@ -414,6 +464,6 @@ void TermIO(struct IOStdReq *ioreq,
     /* If not quick I/O, reply the message */
     if(!(ioreq->io_Flags & IOF_QUICK))
     {
-        ReplyMsg(&ioreq->io_Message);
+        nReplyIO(base->np_ClsBase, ioreq);
     }
 }

@@ -1,0 +1,53 @@
+function
+  product not-streamable ids 1234:5678 bcd 1.00 speed high
+  adc 2.00 protocol 20 category 08 interfaces 0 1 2 control 0 status 00 0
+  fault none, open clock first
+  request pause 0 ms
+  interface pause 0 ms
+  rate limits 0
+  rate rules 0
+  control fixes 0
+  status remaps 0
+  model 1128 bytes
+dropped
+  none
+entities
+  9 clock source attributes 03 string 0
+  1 input terminal type 0101 clock 9 channels 2 (FL FR) names 0 string 0
+  2 feature unit sources 1 string 0
+  3 output terminal type 0301 sources 2 clock 9 string 0
+  4 input terminal type 0201 clock 9 channels 2 (FL FR) names 0 string 0
+  5 feature unit sources 4 string 0
+  6 output terminal type 0101 sources 5 clock 9 string 0
+clocks
+  source 9 path programmable current 192000 validity not read
+    rates 44100 48000 96000 192000
+  terminal 1 domain 1
+  terminal 6 domain 1
+  table 136 bytes
+streams
+  interface 1 playback terminal 1 zero 0 active 0 valid 0
+    alternate 1: not PCM formats 00000002 bits 16 subslot 2 channels 2 (FL FR) names 0
+      data 01 sync adaptive usage data payload 200 every 1 x 125 us
+      lock 0 none flags 02 pitch 0 rates 0 to 0
+  interface 2 capture terminal 6 zero 0 active 0 valid 0
+    alternate 1: not protocol 20 formats 00000001 bits 16 subslot 2 channels 2 (FL FR) names 0
+      data 82 sync async usage data payload 200 every 1 x 125 us
+      lock 0 none flags 02 pitch 0 rates 0 to 0
+controls
+  entity 9 frequency channel 0 rw owner class not read
+  entity 9 validity channel 0 r owner nobody not read
+  entity 2 mute channel 0 rw owner user not read
+  entity 2 volume channel 0 rw owner user not read
+  entity 5 mute channel 0 rw owner user not read
+  entity 5 volume channel 0 rw owner user not read
+port map
+states
+  binding ready
+  requests 4 failed 1 retries 0 timeouts 0
+  set interface 0 retries 0
+  controls reads 0 writes 0 failed 0
+  stored values applied 0 skipped 0 failed 0
+  status none
+  lost 0 strings and replies
+open pairs

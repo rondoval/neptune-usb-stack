@@ -1164,8 +1164,27 @@ struct NepClassHub * nAllocHub(void)
                                 PPA_NakTimeout, TRUE,
                                 PPA_NakTimeoutTime, 1000,
                                 TAG_END);
-                    psdSetAltInterface(nch->nch_EP0Pipe, nch->nch_Interface);
-                    if((nch->nch_EP1Pipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, nch->nch_EP1)))
+                    if(!psdSetAltInterface(nch->nch_EP0Pipe, nch->nch_Interface))
+                    {
+                        /* The multi-TT alternate did not take: the hub stays on the
+                           current one, single TT, with that one's status endpoint -
+                           the other's token is gone with the switch back. */
+                        nch->nch_Interface = psdFindInterface(nch->nch_Device, NULL,
+                                                              IFA_Class, HUB_CLASSCODE,
+                                                              TAG_END);
+                        nch->nch_EP1 = nch->nch_Interface ?
+                                       psdFindEndpoint(nch->nch_Interface, NULL,
+                                                       EA_IsIn, TRUE,
+                                                       EA_TransferType, USEAF_INTERRUPT,
+                                                       TAG_END) : NULL;
+                        if(!nch->nch_EP1)
+                        {
+                            psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname,
+                                           "No endpoints defined on the current alternate.");
+                        }
+                    }
+                    if(nch->nch_EP1 &&
+                       (nch->nch_EP1Pipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, nch->nch_EP1)))
                     {
                         psdSetAttrs(PGA_PIPE, nch->nch_EP1Pipe,
                                     PPA_AllowRuntPackets, TRUE,
@@ -1201,9 +1220,12 @@ struct NepClassHub * nAllocHub(void)
                                     nch->nch_HubCurrent = uhd->bHubContrCurrent;
                                     nch->nch_Removable = 0;
                                     /* publish the hub facts; DA_HubNumPorts triggers the
-                                       HCD update-hub op on context backends, so set the
-                                       whole set in one call. Multi-TT is active iff the
-                                       protocol-2 alternate was selected above. */
+                                       HCD update-hub op on context backends, and then
+                                       the configuration of this hub's endpoints, which
+                                       waited for the facts: set the whole set in one
+                                       call, before the status endpoint is used.
+                                       Multi-TT is active iff the protocol-2 alternate
+                                       was selected above. */
                                     psdGetAttrs(PGA_INTERFACE, nch->nch_Interface,
                                                 IFA_Protocol, &ifproto,
                                                 TAG_END);
@@ -1515,7 +1537,9 @@ struct PsdDevice * nConfigurePort(struct NepClassHub *nch, UWORD port)
                                psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                 KPRINTF(1, ("CLEAR_PORT_ENABLE failed %ld.\n", ioerr));
             } else {
-                psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                /* a port found already enabled is routine: the reset below
+                   enables it again */
+                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                                "Disabling port %ld.", port);
             }
         }

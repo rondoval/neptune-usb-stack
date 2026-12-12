@@ -85,7 +85,7 @@ struct NepHidBase
 };
 
 /* ROM-safe MUI base: the GUI subtask (nGUITask) carries the instance `nch` in
-   tc_UserData; the shared accessor reaches nch_MUIBase through it. See classes/mui_base.h. */
+   tc_UserData; the shared accessor reaches nch_MUIBase through it. See neptune_class/mui_base.h. */
 #define MUI_BASE_USERDATA struct NepClassHid
 #define MUI_BASE_FIELD    nch_MUIBase
 #include "mui_base.h"

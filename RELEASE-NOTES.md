@@ -1,3 +1,200 @@
+# Release notes - Neptune 6.4
+
+Everything in this archive reports version **6.4**, followed by the CPU it was built for.
+
+**Upgrading from 6.3:** run the installer, then open Neptune USB once and save. It loads this
+release's new classes, `usbaudio2.usbclass` and `bthci.usbclass`, by itself, and saving makes
+them load at every start.
+
+## USB Audio devices: a new class
+
+* **New class, `usbaudio2.usbclass`:** audio interfaces, DACs and headsets built to USB Audio
+  2.0 appear as AHI modes named after the device, such as "UMC204HD 192k: HiFi stereo". They
+  play, record, or both at once, at the rates the device offers (tested up to 192 kHz), in 16
+  or 24 bits.
+* **USB Audio 1.0 devices can use the new class too. Please try yours:** a later release will
+  remove `usbaudio.usbclass`, and a device that fails on the new class can only be fixed if it is
+  reported (see *To report a device* below). For now `usbaudio.usbclass` still takes these
+  devices unless you choose otherwise. To move one: in Neptune USB open the device's window,
+  right-click its *Audio Control* interface and pick `usbaudio2.usbclass`, then unplug the device
+  and plug it in again; save to keep the choice. AHI then lists the device under new mode names,
+  so a unit in the AHI preferences that used it has to be set again. *None* in the same menu
+  gives the device back to the old class.
+* **AHI's controls reach the device:** output volume, input gain, monitor volume, and the choice
+  of input and output.
+* **Settings per device** (Settings in Neptune USB):
+  * Device: what the class made of the device: its channels, rates, clock, AHI modes and fixes.
+  * Playback: latency, the highest rate and the clock source.
+  * Controls: the device's other controls, such as trims, mutes and phantom power.
+  * Equalizer, for a device that has one: a slider per band.
+  * Status: the jacks, the device's clock, the streams and their counters.
+  * Fixes: the device's built-in fixes, on or off.
+* **Unplugging a device while a program plays** doesn't hang the program: it plays on into
+  silence until it stops, and a recording gets silence. Plugged back in, the device's modes return.
+* **To report a device,** working or not: open its Settings, press *Save report* on the Device
+  page, and send the file it saves.
+* **Needs** a host controller driver with real-time isochronous transfers, such as
+  `xhci.device` 6.5 or later from the Emu68 driver stack.
+* **Plug the UMC204HD into a powered hub.** On a port without its own power supply it can
+  start up silent, and stays so until it is plugged in again.
+* **Devices that do not follow the standard** are listed in the README, each with the reason.
+* **Tested on two devices:** a Behringer UMC204HD (USB Audio 2.0) and a C-Media USB sound
+  dongle (USB Audio 1.0, IDs 08bb:2902). Never run on a device:
+  * synchronous devices;
+  * USB Audio 1.0 devices that have a feedback endpoint, or that report their own volume keys
+    and jacks to the computer;
+  * 5.1 and 7.1;
+  * record-only devices such as USB microphones;
+  * graphic equalizers and delay controls;
+  * the fixes for MOTU interfaces and for some TEAC devices and headsets.
+
+## Wireless adapters for Harald
+
+* **New class, `bthci.usbclass`:** a USB Bluetooth dongle becomes a unit of `bthci.device`,
+  the transport that the Harald stack uses. The class only carries packets between the dongle
+  and the stack; pairing, keyboards, mice and sound are Harald's, which is installed
+  separately.
+* **`bluetooth.usbclass` is gone.** It claimed the same dongles and had no stack behind it;
+  the installer removes it.
+* **Forcing a class on a device in Neptune USB works for a class that takes one of the device's
+  interfaces,** as `bthci.usbclass` does: the device's interfaces are offered to that class. The
+  forced binding used to fail, and no other class was asked either.
+
+## Emu68 SD cards in a USB card reader
+
+* An Emu68 SD card keeps its Amiga partitions inside *virtual drives*: partitions (MBR type
+  `0x76`, or Emu68's GPT type) that each hold a whole RDB disk. In a USB card reader, those
+  partitions now mount as they do under Emu68, with their own names. Each virtual drive is a
+  unit of `usbscsivd.device` (the reader's `usbscsi.device` unit × 10, plus 0-9), so HDToolBox
+  can partition it too: set its tooltype `SCSI_DEVICE_NAME=usbscsivd.device`.
+* Through the reader's own `usbscsi.device` unit, the virtual drives' blocks are read-only, so
+  nothing writes them by two routes.
+* Swapping the card and Eject cover the virtual drives' volumes too.
+
+## Ejecting and unplugging drives
+
+* **An eject is refused while a file or drawer on the drive is open,** Directory Opus windows
+  included, and the requester names the volume. On PFS3 volumes it used to go ahead, and the
+  program holding the file could then hang when it closed it.
+* **No "BUSY" disk icons are left behind** after an eject on desktops such as Directory Opus 5.
+* **Neptune USB's Eject button works on a sleeping drive.** With power saving on, a drive left
+  alone for half a minute sleeps, and the button was greyed out until something woke it.
+* **A drive pulled out while a file or drawer on it is open** no longer leaves the program to hang
+  when it closes the file. The volume stays listed, and comes back with its open files when the same
+  drive is plugged back in.
+
+## H.265 cameras
+
+* **Support for H.265 cameras, untested:** no H.265 camera was at hand. USB video has no H.265
+  format of its own, so such cameras name it in their own way, `H265` or `HEVC`; both are
+  listed as `H265`. `USBVideo` is built to record them into `.mkv` files
+  (`USBVideo FORMAT=H265 TO=RAM:cam`) and to show the live picture, which needs
+  `videocodec.library` 0.5 and `rpivid.codec` from the Emu68 driver stack.
+* **Key frames on request from more cameras.** After lost frames `USBVideo` asks the camera for
+  a key frame, so the picture heals sooner. Besides the request of the USB-IF *H.264 Payload
+  1.00* extension unit, which it used before, it now has the standard requests of UVC 1.1 and
+  1.5. Those are untested: no camera at hand offers them.
+* **For programmers:** `usbvideo.device` has a new command, `NSCMD_UV_KEYFRAME`, that asks the
+  camera for a key frame, and `<devices/usbvideodevice.h>` names `UVFCC_H265`.
+
+## USB drive geometry
+
+* **A USB drive's cylinders cover all of it,** on 4 KiB boundaries: a 64 GB stick is 59,153
+  cylinders × 32 heads × 64 sectors, to the last block. The old geometry could leave megabytes
+  beyond the last cylinder. `nvme.device` and the virtual drives use the same rule.
+* **Drives already partitioned are not affected:** an RDB keeps the geometry it was partitioned
+  with, and HDToolBox opens it as before; FAT, NTFS and other PC partitions (MBR or GPT) are
+  found by block number, never by geometry.
+* **A drive's own geometry is used only if it matches the drive's size exactly;** a made-up one
+  no longer switches on Simple SCSI.
+* **Fix Capacity** (for drives that report one block more than they have) is switched on only
+  when the drive cannot read its last block, no longer because its block count is odd.
+
+## ASIX network adapters
+
+* **Adapters with the ASIX AX88772A, AX88772B or AX88772C chip work,** among them the D-Link
+  DUB-E100 revisions C1 and D1 (IDs `2001:1a02`, `0b95:772a` and `0b95:772b`). Tested with a
+  DUB-E100 rev D1 (AX88772C) and Roadshow; no AX88772A was at hand. Contributed by GT76a.
+
+## Bug fixes
+
+* **USB devices no longer go to sleep when the clock is set during startup.** With power saving
+  on, every idle device fell asleep the moment the clock was set (by `SetClock` or a network time
+  sync), instead of after the idle time set in Neptune USB.
+* **A device no class has taken is no longer put to sleep** when power saving is on. Some, such
+  as the Realtek RTL8761B Bluetooth dongle, then stopped answering until they were unplugged, so
+  a class loaded later could not take them.
+* **A sleeping USB device woken by its own class could leave that class hung,** with every request
+  to the device unanswered until a reboot. Any class without power saving of its own could do
+  this. Such a class is now released, and the device offered to the classes again, a moment later.
+* **A command a USB drive refuses comes back at once, with the drive's reason,** not after 20 to
+  30 seconds with none: a stall was cleared twice, and some drives then drop their answer.
+* **With Simple SCSI on, the commands it filters out** are refused the way a drive refuses a
+  command it does not know, instead of with an error that tools took for a missing unit.
+* **A USB drive that stops answering is reset through its USB port,** as a reboot would, and the
+  command is tried again. Some drives, mostly when short of power, stop answering in the middle
+  of a copy. Before, every later request to such a drive waited a minute or more for nothing,
+  until the drive was unplugged. A drive that keeps hanging is now given up on after three
+  resets: its requests fail at once, and the log asks you to unplug it and plug it in again.
+* **Unplugging a mouse, keyboard or other device no longer logs errors,** a mouse without an
+  idle setting no longer logs a warning when it is plugged in, and Logitech mice and keyboards
+  no longer log two warnings about a Bluetooth setup they don't use. Plugging in the UMC204HD or
+  another USB Audio 2.0 device no longer logs warnings either, and neither does a port that is
+  reset before its device is set up. These lines are kept as information.
+* **A drive that reports its own power supply no longer logs a low power warning when it
+  sleeps.** Some USB SSD enclosures report one. Such a device asks the port for no power, so
+  the little a sleeping device is counted as drawing looked like too much.
+
+* **USB 3 hubs plugged straight into a Compute Module 4's USB port work.** With USB link power
+  management on, some (Genesys `05E3:0610`) stopped answering as soon as they were set up, then
+  dropped off and came back over and over, and nothing behind them worked. Hubs no longer get the
+  USB 2 light-sleep state.
+* **Some USB 2.0 hubs** (WCH `1A86:809D`, found in combo adapters) work: they answer the check
+  after the switch to their faster multi-TT mode with no data, which Neptune took for a
+  failure. A hub whose switch really fails now keeps working in its single-TT mode.
+* **A USB drive that came back while its volume was still mounted** (unmount on removal off, or
+  a hub power cycle) got a second volume, `UMSD1:` beside `UMSD0:`, one more each time; it now
+  takes the existing one back. The fix for hub power cycles was contributed by pcotter72.
+* **A program that cancels a USB disk request** (`AbortIO()`) gets it back at once if the drive
+  has not started it, instead of after the drive has done it.
+* **USB CD/DVD drives on machines with the CD filesystem only in the Kickstart:** a disc
+  inserted after boot got a CD drive that could not start.
+* **A disc or drive whose filesystem is missing** now says so in the log, naming the file
+  (such as `L:ODFileSystem`), instead of mounting nothing without a word.
+* **Filesystems stored in a USB drive's RDB load in cases that failed before:** files with
+  debug information left in, some relocation formats, and drives with 1024- or 2048-byte
+  blocks. Such a partition used to get the filesystem from ROM instead, or none.
+* **A damaged RDB is no longer used:** its own checksum is checked now, like its other blocks'.
+* **USB network adapters** (asixeth, cdceth, davicometh, ethwrap, lan78xx, moschipeth,
+  pegasuseth, rndis) answer a TCP/IP stack's device query whatever the size of its query
+  block: stacks built with the older SANA-II headers ask with a smaller one, which could be
+  refused. Stacks asking with the current size now also learn the largest raw packet.
+* **ASIX network adapters** (asixeth) no longer drop the packets that follow an odd-length one
+  in the same USB transfer; they were counted as bad data. Contributed by GT76a.
+* **Unplugging a USB MIDI device could stop all of USB** until a reboot, Neptune USB included:
+  when its last transfer had failed, `camdusbmidi.usbclass` kept resending it to the gone device
+  and never let go of it.
+* **The firmware window of a USB device** (`dfu.usbclass`, opened by Settings in Neptune USB)
+  no longer sends a request meant for devices in firmware-update mode to a device that did not
+  answer its status request, and no longer offers Download and Upgrade for a device that is not
+  in that mode. The window now says the device did not answer.
+* **The USB-in-ROM script refuses modules Emu68 already carries**, such as `gic400.library`:
+  Emu68 starts its own copy, and a second one in the Kickstart only got in the way.
+* **Settings saved while USB ran from the Kickstart now work when it runs from disk:** the hub,
+  mass storage and boot keyboard and mouse classes listed there weren't loaded, so no USB device
+  came up. A class that can't be loaded is now named in the log. Contributed by pcotter72.
+* **Neptune USB's Save button lights up when classes are added or removed** (Dir Scan, Add,
+  Remove, or `USBAddClasses` from a shell while it is open). It stayed off, as if there were
+  nothing to save.
+* **`NeptuneUSB NOGUI SAVE` no longer adds the whole class list to the saved settings again**
+  each time it runs.
+* **The 040 and 060 archives run on a 68LC040 or 68LC060** (no FPU): their programs (the CLI
+  tools, Neptune USB, USBEject) exited at once with return code 20. Contributed by erique.
+* **Installing over a running Neptune no longer stops halfway** with "Couldn't copy a file ...
+  object in use". Once the stack has played its plug-in or unplug sound, it keeps that sound
+  file open, and the installer gave up when it couldn't replace it. It now keeps the installed
+  sound and carries on.
+
 # Release notes - Neptune 6.3
 
 Everything in this archive - `neptune.library`, all 30 class drivers, Neptune USB, USBEject

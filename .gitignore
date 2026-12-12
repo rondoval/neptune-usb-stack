@@ -4,3 +4,8 @@ install/
 install-*/
 *.o
 *.sym
+
+.vscode/
+# Python: the test suites' bytecode
+__pycache__/
+*.pyc

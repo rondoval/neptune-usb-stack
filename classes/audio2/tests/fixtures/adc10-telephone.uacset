@@ -1,0 +1,33 @@
+# hand-written by harness/make_fixtures.py from the descriptor tables of ADC 1.0 Appendix C: three selector units (interface 2 numbered 2 and both endpoints isochronous, as its text says)
+uacset 1
+device 1234 5678 0100 speed full config 1 ac 0 names 1 2
+d 09 02 db 00 01 01 00 80 fa
+d 09 04 00 00 00 01 01 00 00
+d 0a 24 01 00 01 00 00 02 01 02
+d 0c 24 02 01 01 05 04 01 00 00 00 00
+d 0c 24 02 02 01 04 05 01 00 00 00 00
+d 0c 24 02 03 01 01 06 01 00 00 00 00
+d 09 24 03 04 01 05 01 07 00
+d 09 24 03 05 01 04 01 08 00
+d 09 24 03 06 01 01 03 09 00
+d 08 24 05 07 02 02 03 00
+d 08 24 05 08 02 01 03 00
+d 08 24 05 09 02 01 02 00
+d 09 04 01 00 00 01 02 00 00
+d 09 04 01 01 01 01 02 00 00
+d 07 24 01 03 01 01 00
+d 0b 24 02 01 01 02 10 01 40 1f 00
+d 09 05 01 0d 10 00 01 00 00
+d 07 25 01 00 00 00 00
+d 09 04 02 00 00 01 02 00 00
+d 09 04 02 01 01 01 02 00 00
+d 07 24 01 06 01 01 00
+d 0b 24 02 01 01 02 10 01 40 1f 00
+d 09 05 81 0d 10 00 01 00 00
+d 07 25 01 00 00 00 00
+s 1 Neptune
+s 2 adc10-telephone
+r 81 0000 0700 01
+r 81 0000 0800 01
+r 81 0000 0900 01
+end

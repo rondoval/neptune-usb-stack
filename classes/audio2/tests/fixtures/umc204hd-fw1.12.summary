@@ -1,0 +1,27 @@
+UMC204HD 192k by BEHRINGER
+USB Audio 2.0, high speed, USB ID 1397:0508, release 1.12
+
+Playback
+  4 channels: Out 1, Out 2, Out 3, Out 4
+  16 or 24 bits, 44.1 to 192 kHz
+  Asynchronous, with a feedback endpoint
+  Plays to: Speakers
+
+Recording
+  2 channels: In 1, In 2
+  24 bits, 44.1 to 192 kHz
+  Asynchronous
+  Records from: Microphone
+
+Clock
+  UMC204HD 192k Internal Clock, now 192 kHz
+
+AHI modes
+  0x0adc0000  UMC204HD 192k: 16 bit stereo
+  0x0adc0001  UMC204HD 192k: HiFi stereo
+  Outputs: Out 1-2, Out 3-4, All
+  Inputs: In 1-2, In 1, In 2
+
+Fixes
+  Partner search: built in
+  Playback first: built in
