@@ -1004,6 +1004,11 @@ static void nQuiesceDevice(struct NepMSBase *nh, struct PsdDevice *pd)
 }
 /* \\\ */
 
+/* A fixed disk mounted before DOS may have no removable task.
+   The unit owns a live library base even then. */
+#undef  ps
+#define ps ncm->ncm_Base
+
 /* /// "nSafeEjectDevice()" */
 /**
  * nSafeEjectDevice() - Unmount every volume on all of a device's units, all
@@ -1025,6 +1030,10 @@ IPTR nSafeEjectDevice(struct NepMSBase *nh, struct NepClassMS *ncm,
 {
     struct PsdDevice *pd = ncm->ncm_Device;
 
+    if(!ps)
+    {
+        return SAFEEJECT_FAIL;
+    }
     if(FindTask(NULL)->tc_Node.ln_Type != NT_PROCESS)
     {
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
@@ -1035,7 +1044,16 @@ IPTR nSafeEjectDevice(struct NepMSBase *nh, struct NepClassMS *ncm,
     {
         return SAFEEJECT_OK;   /* idempotent: all of a device's units latch together */
     }
-    if(!nOpenDOS(nh))
+    /* The unmount helpers use the removable process's library bases.
+       The pre-DOS task closes them when DOS arrives. */
+    if(!nStartRemovableTask(ps, nh))
+    {
+        return SAFEEJECT_FAIL;
+    }
+    Forbid();
+    BOOL ready = nh->nh_RemovableTask && nh->nh_RemovableTask->tc_Node.ln_Type == NT_PROCESS;
+    Permit();
+    if(!ready || !nOpenDOS(nh))
     {
         return SAFEEJECT_FAIL;
     }
