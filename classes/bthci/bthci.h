@@ -20,6 +20,8 @@
 
 #include <devices/hcitransport.h>
 
+#include "common/cls_clock.h"
+#include "common/cls_failures.h"
 #include "common/cls_task.h"
 #include "hci_frame.h"
 #include "hci_ring.h"
@@ -74,13 +76,14 @@ struct NepHciUnit
     struct HciSendQueue hu_Commands;         /* commands on their way out */
     struct HciSendQueue hu_AclOut;           /* ACL data on its way out */
     struct HciTransportStats hu_Stats;       /* the counters of HCIT_CMD_GET_STATS */
+    struct ClsClock hu_Clock;                /* the time, for the pauses between failures */
+    struct ClsFailures hu_Failures;          /* failed transfers in a row */
     ULONG hu_Number;                         /* the unit number */
     ULONG hu_EventMaxPacket;                 /* the interrupt endpoint's maximum packet size */
     ULONG hu_AclMaxPacket;                   /* the bulk IN endpoint's */
     UWORD hu_Vendor;                         /* USB idVendor */
     UWORD hu_Product;                        /* USB idProduct */
     UWORD hu_Release;                        /* USB bcdDevice */
-    UBYTE hu_Errors;                         /* failed transfers in a row */
     BOOL hu_Bound;                           /* the binding is alive */
     BOOL hu_Gone;                            /* the controller is gone: every request fails */
     BOOL hu_Receiving;                       /* the unit is open: the IN pipes are kept armed */

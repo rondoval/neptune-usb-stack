@@ -17,6 +17,8 @@
  *   take                               "take <length> <hex>", or "take 0" when the ring is empty
  *   drop                               "drop <length> <fill>"
  *   clear                              the ring emptied: "clear <fill>"
+ *   fail <second> <pause>              a failed transfer: "fail <failures in a row>"
+ *   worked                             a transfer that worked: nothing
  *
  * An empty <hex> is written "-". A line the runner can't read ends the run
  * with "error <line>". The state lives on from one run to the next.
@@ -24,6 +26,7 @@
 
 #include <string.h>
 
+#include "common/cls_failures.h"
 #include "common/cls_strbuf.h"
 #include "hci_frame.h"
 #include "hci_ring.h"
@@ -46,6 +49,7 @@ struct ScriptState
 {
     struct HciFrame ss_Frame;                    /* the frame under test */
     struct HciRing ss_Ring;                      /* the ring under test */
+    struct ClsFailures ss_Failures;              /* the row of failures under test */
     UBYTE ss_FrameBuffer[SCRIPT_FRAME_MOST];     /* the frame's buffer */
     UBYTE ss_RingStore[SCRIPT_RING_MOST];        /* the ring's storage */
     UBYTE ss_Octets[SCRIPT_FRAME_MOST];          /* a script line's octets */
@@ -474,6 +478,41 @@ static BOOL scriptClear(const char **cursor, struct ClsStrBuf *out)
     return TRUE;
 }
 
+/**
+ * scriptFail() - fail <second> <pause>: a failed transfer.
+ * @cursor: the rest of the line.
+ * @out: the output: "fail <failures in a row>".
+ *
+ * Return: FALSE when the line can't be read.
+ */
+static BOOL scriptFail(const char **cursor, struct ClsStrBuf *out)
+{
+    ULONG second = 0;
+    ULONG pause = 0;
+
+    if(!scriptNumber(scriptArgument(cursor), &second) || !scriptNumber(scriptArgument(cursor), &pause))
+    {
+        return FALSE;
+    }
+    scriptNumbers(out, "fail", clsFailuresAdd(&scriptState.ss_Failures, second, pause), 0, FALSE);
+    return TRUE;
+}
+
+/**
+ * scriptWorked() - worked: a transfer that worked.
+ * @cursor: the rest of the line: nothing.
+ * @out: the output: nothing.
+ *
+ * Return: TRUE.
+ */
+static BOOL scriptWorked(const char **cursor, struct ClsStrBuf *out)
+{
+    (void) cursor;
+    (void) out;
+    clsFailuresClear(&scriptState.ss_Failures);
+    return TRUE;
+}
+
 static const struct ScriptCommand scriptCommands[] =
 {
     { "frame", scriptFrameNew },
@@ -486,6 +525,8 @@ static const struct ScriptCommand scriptCommands[] =
     { "take", scriptTake },
     { "drop", scriptDrop },
     { "clear", scriptClear },
+    { "fail", scriptFail },
+    { "worked", scriptWorked },
 };
 
 /**

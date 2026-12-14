@@ -20,6 +20,7 @@
 #define EXEC_BASE_NAME SysBase
 
 #define HCI_ERRORS_MAX 8   /* failed transfers in a row before the controller is given up */
+#define HCI_ERRORS_GAP 10  /* seconds without one that end the row; longer than a send takes to time out */
 
 /**
  * hciGone() - The controller is gone: fail what waits, and everything after it.
@@ -53,7 +54,7 @@ static void hciTransferFailed(struct NepHciUnit *unit)
 
     unit->hu_Stats.busErrors++;
     unit->hu_Retry = TRUE;
-    if(++unit->hu_Errors >= HCI_ERRORS_MAX)
+    if(clsFailuresAdd(&unit->hu_Failures, clsClockSeconds(&unit->hu_Clock), HCI_ERRORS_GAP) >= HCI_ERRORS_MAX)
     {
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) CLASS_NAME, NEP_GIVEUP_TXT);
         hciGone(unit);
@@ -102,7 +103,7 @@ static void hciReceived(struct NepHciUnit *unit, APTR pipe, struct HciFrame *fra
         hciTransferFailed(unit);
         return;
     }
-    unit->hu_Errors = 0;
+    clsFailuresClear(&unit->hu_Failures);
     if(!hciFrameFeed(frame, transfer, psdGetPipeActual(pipe), hciSink, unit))
     {
         unit->hu_Stats.framingErrors++;
@@ -156,7 +157,7 @@ static void hciSent(struct NepHciUnit *unit, APTR pipe, struct HciSendQueue *que
     }
     else
     {
-        unit->hu_Errors = 0;
+        clsFailuresClear(&unit->hu_Failures);
         unit->hu_Stats.sent[type - 1]++;
     }
     queue->hsq_Head = (UBYTE) ((queue->hsq_Head + 1) % HCI_SEND_SLOTS);
