@@ -46,7 +46,7 @@ static struct PsdBase *LibInit(struct PsdBase *base   asm("d0"),
                                BPTR            seglist asm("a0"),
                                struct ExecBase *sysbase asm("a6"))
 {
-    (void)sysbase;
+    base->ps_SysBase = sysbase;
     base->ps_SegList = seglist;
     base->ps_Library.lib_Revision = NEPTUNE_REVISION;
 

@@ -26,7 +26,6 @@
 #include <proto/dos.h>
 #include <proto/utility.h>
 #include <proto/neptune_class.h>
-#include <proto/timer.h>
 
 #include <string.h>
 
@@ -55,8 +54,39 @@ extern const struct PsdUWStringMap usbvendorids[];
 const char libname[]     = MOD_NAME_STRING;
 
 #define UsbClsBase puc->puc_ClassBase
+
+/* A task's entry has no library base yet: these two get it one through $4 */
+
+/**
+ * pOpenOwnBase - open neptune.library for the calling task
+ *
+ * Return: the library base, NULL if it does not open (after an alert)
+ */
+static struct PsdBase * pOpenOwnBase(void)
+{
+    struct PsdBase *ps = (struct PsdBase *) OpenLibrary(NEPTUNENAME, NEPTUNE_LIB_MIN_VERSION);
+
+    if(!ps) {
+        Alert(AG_OpenLib);
+    }
+    return ps;
+}
+
+/**
+ * pTaskUserData - what psdSpawnSubTask() was given for the calling task
+ *
+ * Return: the task's tc_UserData
+ */
+static APTR pTaskUserData(void)
+{
+    return FindTask(NULL)->tc_UserData;
+}
+
+/* From here on exec comes from the library base: a read of $4 crosses the Chip
+   bus on Emu68, about 1.5 us for every exec call */
+#undef EXEC_BASE_NAME
+#define EXEC_BASE_NAME ps->ps_SysBase
 #define DOSBase ps->ps_DosBase
-#define TimerBase ps->ps_TimerIOReq.tr_node.io_Device
 
 /* LibInit */
 int libInit(struct PsdBase * ps)
@@ -65,6 +95,7 @@ int libInit(struct PsdBase * ps)
                  ps, EXEC_BASE_NAME));
 
     ps->ps_StackInit = FALSE;
+    ps->ps_ActivityClock = 1; /* 0 in pd_LastActivity means no activity */
     ps->ps_UtilityBase = (struct UtilityBase *) OpenLibrary("utility.library", 39);
 
 #define UtilityBase ps->ps_UtilityBase
@@ -613,6 +644,7 @@ static BOOL pIsLockable(struct PsdBase *ps, struct PsdLockSem *pls, struct Task 
 
 /**
  * pWaitForSem - wait until something about a semaphore has changed
+ * @ps: library base
  * @pls: the semaphore
  * @thistask: the calling task
  * @excl: TRUE if it wants an exclusive lock; those tasks are woken first
@@ -620,7 +652,7 @@ static BOOL pIsLockable(struct PsdBase *ps, struct PsdLockSem *pls, struct Task 
  * The caller looks again whether it can have its lock: another task may have
  * been quicker.
  */
-static void pWaitForSem(struct PsdLockSem *pls, struct Task *thistask, BOOL excl)
+static void pWaitForSem(struct PsdBase *ps, struct PsdLockSem *pls, struct Task *thistask, BOOL excl)
 {
     struct PsdLockWaiter plw;
 
@@ -638,9 +670,10 @@ static void pWaitForSem(struct PsdLockSem *pls, struct Task *thistask, BOOL excl
 
 /**
  * pWakeWaiters - have the tasks that wait for a semaphore look again
+ * @ps: library base
  * @pls: the semaphore
  */
-static void pWakeWaiters(struct PsdLockSem *pls)
+static void pWakeWaiters(struct PsdBase *ps, struct PsdLockSem *pls)
 {
     struct PsdLockWaiter *plw = (struct PsdLockWaiter *) pls->pls_WaitQueue.lh_Head;
     while(plw->plw_Node.ln_Succ) {
@@ -668,7 +701,7 @@ static void pLockSem(struct PsdBase *ps, struct PsdLockSem *pls, BOOL excl)
        the writer.  Without memory for the record it waits for an unlock. */
     if(!plh || (excl && !plh->plh_ExclCount)) {
         while(!pIsLockable(ps, pls, thistask, excl) || !(plh = pObtainHold(ps, pls, thistask))) {
-            pWaitForSem(pls, thistask, excl);
+            pWaitForSem(ps, pls, thistask, excl);
         }
     }
     /* a writer's shared lock is one more exclusive one: unlocks are not told apart */
@@ -733,7 +766,7 @@ void pUnlockSem(struct PsdBase * ps, struct PsdLockSem *pls)
         if(!plh->plh_SharedCount) {
             pFreeHold(ps, pls, plh);
         }
-        pWakeWaiters(pls);
+        pWakeWaiters(ps, pls);
     }
     Permit();
 }
@@ -803,7 +836,7 @@ static void pReclaimLocks(struct PsdBase *ps, struct Task *thistask)
     while(pls->pls_Node.ln_Succ) {
         struct PsdLockHold *plh = pFindHold(pls, thistask);
         if(plh && !pIsLockable(ps, pls, thistask, plh->plh_ExclCount ? TRUE : FALSE)) {
-            pWaitForSem(pls, thistask, plh->plh_ExclCount ? TRUE : FALSE);
+            pWaitForSem(ps, pls, thistask, plh->plh_ExclCount ? TRUE : FALSE);
             pls = (struct PsdLockSem *) ps->ps_LockSems.lh_Head;
         } else {
             pls = (struct PsdLockSem *) pls->pls_Node.ln_Succ;
@@ -848,7 +881,7 @@ ULONG (psdBorrowLocksWait)(struct Task * task asm("a1"), ULONG signals asm("d0")
     /* the borrower, or a task it waits for, may be waiting for one of the locks */
     struct PsdLockSem *pls = (struct PsdLockSem *) ps->ps_LockSems.lh_Head;
     while(pls->pls_Node.ln_Succ) {
-        pWakeWaiters(pls);
+        pWakeWaiters(ps, pls);
         pls = (struct PsdLockSem *) pls->pls_Node.ln_Succ;
     }
 
@@ -2163,7 +2196,7 @@ BOOL (psdSetAltInterface)(struct PsdPipe * pp asm("a1"), struct PsdInterface * p
 }
 /* \\\ */
 
-static void DumpPipe(struct PsdPipe *pp)
+static void DumpPipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct PsdDevice   *pd  = pp ? pp->pp_Device   : NULL;
     struct PsdEndpoint *pep = pp ? pp->pp_Endpoint : NULL;
@@ -2291,14 +2324,12 @@ static void DumpPipe(struct PsdPipe *pp)
 }
 
 
-static void pLogPipe(struct PsdPipe *pp)
+static void pLogPipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
     Disable();
     if (pp) {
         struct PsdDevice   *pd  = pp->pp_Device;
         struct PsdEndpoint *pep = pp->pp_Endpoint;
-
-        struct PsdBase * ps = pd->pd_Hardware->phw_Base;
 
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
 	                   "Pipe %lu flags %04lx",
@@ -2348,7 +2379,7 @@ static void pLogPipe(struct PsdPipe *pp)
  * Map BOS-derived capabilities into Neptune's device structure.
   */
 static void
-pApplyDeviceBosCapabilities(struct PsdDevice *pd, const struct PsdBosCaps *caps)
+pApplyDeviceBosCapabilities(struct PsdBase *ps, struct PsdDevice *pd, const struct PsdBosCaps *caps)
 {
     if (!pd || !caps || !caps->hasBos)
         return;
@@ -2390,7 +2421,7 @@ pApplyDeviceBosCapabilities(struct PsdDevice *pd, const struct PsdBosCaps *caps)
 }
 
 static BOOL
-pParseBosDescriptor(const UBYTE *bosbuf, UWORD bosbuflen,
+pParseBosDescriptor(struct PsdBase *ps, const UBYTE *bosbuf, UWORD bosbuflen,
                     struct PsdBosCaps *boscaps)
 {
     const struct UsbStdBOSDesc *bosHdr;
@@ -2570,7 +2601,7 @@ pFetchBosCaps(struct PsdPipe *pp, struct PsdBosCaps *boscaps)
     /* Ensure header is at the front of the buffer */
     memcpy(bosbuf, &bosHdr, sizeof(struct UsbStdBOSDesc));
 
-    return pParseBosDescriptor(bosbuf, toRead, boscaps);
+    return pParseBosDescriptor(ps, bosbuf, toRead, boscaps);
 }
 
 static UWORD
@@ -2664,8 +2695,8 @@ static LONG pLegacyAddressDevice(struct PsdBase *ps, struct PsdPipe *pp, struct 
                        psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
         KPRINTF(15, ("%s/%ld GET_DESCRIPTOR (8) failed %ld!\n",
                      pd->pd_Hardware->phw_DevName, pd->pd_Hardware->phw_Unit, ioerr));
-        pLogPipe(pp);
-        DumpPipe(pp);
+        pLogPipe(pp, ps);
+        DumpPipe(pp, ps);
 
         /*
          * Do not continue: usdd may be incomplete/invalid, and using it to
@@ -2694,7 +2725,7 @@ static LONG pLegacyAddressDevice(struct PsdBase *ps, struct PsdPipe *pp, struct 
                        "SET_ADDRESS(%ld) failed: %s (%ld)",
                        pd->pd_DevAddr, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
         KPRINTF(15, ("SET_ADDRESS(%ld) failed %ld!\n", pd->pd_DevAddr, ioerr));
-        DumpPipe(pp);
+        DumpPipe(pp, ps);
         return(ioerr);
     }
 
@@ -2767,7 +2798,7 @@ static const struct PsdHCDOps pLegacyHCDOps =
  */
 
 static void pSubmitPipeReq(struct PsdPipe *pp, struct IORequest *ioreq, struct PsdBase *ps);
-static void pCompletePipe(struct PsdPipe *pp);
+static void pCompletePipe(struct PsdPipe *pp, struct PsdBase *ps);
 
 static LONG pCtxDoOp(struct PsdBase *ps, struct PsdPipe *pp, UWORD cmd, APTR op, ULONG len)
 {
@@ -2901,8 +2932,8 @@ static LONG pContextAddressDevice(struct PsdBase *ps, struct PsdPipe *pp, struct
                        "%s/%ld GET_DESCRIPTOR (8) failed: %s (%ld)",
                        pd->pd_Hardware->phw_DevName, pd->pd_Hardware->phw_Unit,
                        psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-        pLogPipe(pp);
-        DumpPipe(pp);
+        pLogPipe(pp, ps);
+        DumpPipe(pp, ps);
         /* keep pd_Handle: hop_DestroyDevice releases the slot when the
            device is torn down */
         return(ioerr);
@@ -2968,7 +2999,9 @@ static void pXferDoneHook(struct Hook *hook asm("a0"), APTR obj asm("a2"), struc
     pp->pp_IOReq.iouh_Actual = uxd->uxd_Actual;
     pp->pp_IOReq.iouh_ExtError = uxd->uxd_ExtError;
     pp->pp_IOReq.iouh_Req.io_Error = (BYTE) uxd->uxd_Error;
-    pCompletePipe(pp);
+    struct PsdBase *ps = pp->pp_Device->pd_Hardware->phw_Base;
+
+    pCompletePipe(pp, ps);
 }
 
 static LONG pContextConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum)
@@ -3655,7 +3688,7 @@ static STRPTR pStallOwnerName(struct PsdDevice *pd, UWORD epnum, UWORD isin)
    endpoint halts again, completion delivery marks it again.  Under Forbid(),
    as the marking in pMarkStalledPipe(): the endpoints share the mask, and
    neither the marking nor the snoop holds pd_ClearLock. */
-static void pUnmarkEpHalt(struct PsdDevice *pd, ULONG mask)
+static void pUnmarkEpHalt(struct PsdBase *ps, struct PsdDevice *pd, ULONG mask)
 {
     Forbid();
     pd->pd_EpHaltMask &= ~mask;
@@ -3679,7 +3712,7 @@ static LONG pSendHaltClear(struct PsdBase *ps, struct PsdPipe *pp, ULONG epaddr)
     LONG ioerr = psdDoPipe(pp, NULL, 0);
 
     pp->pp_Flags &= ~PFF_HALTCLEAR;
-    pUnmarkEpHalt(pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
+    pUnmarkEpHalt(ps, pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
     return(ioerr);
 }
 
@@ -3717,7 +3750,7 @@ static void pClearEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
         ioerr = pSendHaltClear(ps, pp, PDEPHALT_ADDR(bit));
         psdFreePipe(pp);
     } else {
-        pUnmarkEpHalt(pd, 1UL << bit);
+        pUnmarkEpHalt(ps, pd, 1UL << bit);
     }
     if(mp) {
         DeleteMsgPort(mp);
@@ -4667,7 +4700,7 @@ struct PsdDevice * (psdEnumerateDevice)(struct PsdPipe * pp asm("a1"), struct Ps
     if (pd->pd_USBVers > 0x0200) {
         struct PsdBosCaps boscaps;
         if (pFetchBosCaps(pp, &boscaps)) {
-            pApplyDeviceBosCapabilities(pd, &boscaps);
+            pApplyDeviceBosCapabilities(ps, pd, &boscaps);
         }
     }
 
@@ -6478,24 +6511,9 @@ static struct IORequest * pCtxMarshalIsoHooks(struct PsdPipe *pp)
    housekeeping (the context lifecycle ops, pCtxDoOp) never calls Begin, so it can
    never End: a SET_SUSPEND or SET_LINK_POWER never counts as activity.
    pd_LastActivity is what the idle sweep reads, and the rollback of a refused
-   suspend must not re-arm the next attempt. */
-
-/* E-clock ticks per activity clock unit as a shift: 2^10 ticks, about 1.4 ms on
-   a PAL or NTSC Amiga, so the clock wraps after about 71 days */
-#define ACTIVITY_CLOCK_SHIFT 10
-
-static inline ULONG pActivityClockOf(const struct EClockVal *eclock)
-{
-    return (eclock->ev_hi << (32 - ACTIVITY_CLOCK_SHIFT)) | (eclock->ev_lo >> ACTIVITY_CLOCK_SHIFT);
-}
-
-static inline ULONG pActivityClock(struct PsdBase *ps)
-{
-    struct EClockVal now;
-
-    ReadEClock(&now);   /* TimerBase resolves through ps */
-    return pActivityClockOf(&now);
-}
+   suspend must not re-arm the next attempt.  Its clock is the event handler
+   task's count of seconds (ps_ActivityClock), not a timer.device call: this runs
+   twice per transfer. */
 
 static inline void pActivityBegin(struct PsdPipe *pp, struct PsdBase *ps)
 {
@@ -6503,7 +6521,7 @@ static inline void pActivityBegin(struct PsdPipe *pp, struct PsdBase *ps)
 
     pd->pd_IOBusyCount += pp->pp_BusyWeight;
     pp->pp_Flags |= PFF_ACTIVITY;
-    pd->pd_LastActivity = pActivityClock(ps);
+    pd->pd_LastActivity = ps->ps_ActivityClock;
 }
 
 static inline void pActivityEnd(struct PsdPipe *pp, struct PsdBase *ps)
@@ -6511,7 +6529,7 @@ static inline void pActivityEnd(struct PsdPipe *pp, struct PsdBase *ps)
     struct PsdDevice *pd = pp->pp_Device;
 
     pd->pd_IOBusyCount -= pp->pp_BusyWeight;
-    pd->pd_LastActivity = pActivityClock(ps);
+    pd->pd_LastActivity = ps->ps_ActivityClock;
 }
 /* \\\ */
 
@@ -6650,7 +6668,7 @@ static void pClearHaltBeforeTransfer(struct PsdPipe *pp, struct PsdBase *ps)
  * clear themselves on the next SETUP and iso endpoints have no halt state, so
  * both stay out; so do root hubs (HCD-emulated endpoints).
  * Non-blocking: runs on whatever task delivers the completion. */
-static void pMarkStalledPipe(struct PsdPipe *pp)
+static void pMarkStalledPipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct PsdEndpoint *pep = pp->pp_Endpoint;
     struct PsdDevice *pd = pp->pp_Device;
@@ -6686,7 +6704,7 @@ static void pMarkStalledPipe(struct PsdPipe *pp)
  * accounting begun at submission, notes a stalled endpoint for the recovery
  * sweep, and replies the message.  Runs on whatever task delivers the
  * completion (HCD unit task, relay task, or the caller): it must never block. */
-static void pCompletePipe(struct PsdPipe *pp)
+static void pCompletePipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct IORequest *ioreq = pp->pp_WireReq;
 
@@ -6698,10 +6716,10 @@ static void pCompletePipe(struct PsdPipe *pp)
 
     if(pp->pp_Flags & PFF_ACTIVITY) {
         pp->pp_Flags &= ~PFF_ACTIVITY;
-        pActivityEnd(pp, pp->pp_Device->pd_Hardware->phw_Base);
+        pActivityEnd(pp, ps);
     }
 
-    pMarkStalledPipe(pp);
+    pMarkStalledPipe(pp, ps);
 
     ReplyMsg(&pp->pp_Msg);
 }
@@ -6744,7 +6762,7 @@ static void pSubmitPipeReq(struct PsdPipe *pp, struct IORequest *ioreq, struct P
         ioreq->io_Flags |= IOF_QUICK;
         BeginIO(ioreq);
         if(ioreq->io_Flags & IOF_QUICK) {
-            pCompletePipe(pp);                          /* synchronous completion */
+            pCompletePipe(pp, ps);                      /* synchronous completion */
         } else {
             Forbid();
             phw->phw_MsgCount++;                        /* deferred -> relay will reply */
@@ -6761,7 +6779,7 @@ static void pSubmitPipeReq(struct PsdPipe *pp, struct IORequest *ioreq, struct P
    path.  The endpoint token is re-read on every submit - the enumeration
    EP0 pipe exists before CREATE_DEVICE delivers pd_Ep0Token, and endpoint
    tokens change with every CONFIGURE_ENDPOINTS/SET_INTERFACE. */
-static void pDirectSubmit(struct PsdPipe *pp)
+static void pDirectSubmit(struct PsdPipe *pp, struct PsdBase *ps)
 {
     struct PsdHardware *phw = pp->pp_Device->pd_Hardware;
     struct IOUsbHWReq *ior = &pp->pp_IOReq;
@@ -6795,7 +6813,7 @@ static void pDirectSubmit(struct PsdPipe *pp)
     if(ioerr) {
         /* synchronous rejection: complete the pipe here (mirrors quick I/O) */
         ior->iouh_Req.io_Error = (BYTE) ioerr;
-        pCompletePipe(pp);
+        pCompletePipe(pp, ps);
     }
 }
 
@@ -6815,7 +6833,7 @@ static void pSubmitPipe(struct PsdPipe *pp, struct PsdBase *ps)
            (usd->bRequest == USR_CLEAR_FEATURE) &&
            (usd->wValue == AROS_WORD2LE(UFS_ENDPOINT_HALT))) {
             UWORD epaddr = AROS_WORD2LE(usd->wIndex);
-            pUnmarkEpHalt(pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
+            pUnmarkEpHalt(ps, pp->pp_Device, PDEPHALT_MASKADDR(epaddr));
         }
     }
 
@@ -6825,7 +6843,7 @@ static void pSubmitPipe(struct PsdPipe *pp, struct PsdBase *ps)
         case UHCMD_BULKXFER:
         case UHCMD_INTXFER:
         case UHCMD_ISOXFER:
-            pDirectSubmit(pp);
+            pDirectSubmit(pp, ps);
             return;
         case UHCMD_ADDISOHANDLER:
         case UHCMD_REMISOHANDLER:
@@ -6904,7 +6922,7 @@ void (psdSendPipe)(struct PsdPipe * pp asm("a1"), APTR data asm("a0"), ULONG len
         pp->pp_IOReq.iouh_Actual = 0;
         pp->pp_IOReq.iouh_Req.io_Error = UHIOERR_TIMEOUT;
         pp->pp_WireReq = (struct IORequest *) &pp->pp_IOReq; /* nothing framed: complete in place */
-        pCompletePipe(pp);
+        pCompletePipe(pp, ps);
     }
 }
 /* \\\ */
@@ -6913,7 +6931,7 @@ void (psdSendPipe)(struct PsdPipe * pp asm("a1"), APTR data asm("a0"), ULONG len
 /* Wait for one pipe's reply and dequeue it; returns its io_Error. No dead
    scoring: psdAbortPipe() collects its shadow message here, whose success
    says nothing about the device. */
-static LONG pWaitPipeUnscored(struct PsdPipe *pp)
+static LONG pWaitPipeUnscored(struct PsdPipe *pp, struct PsdBase *ps)
 {
     ULONG sigs = 0;
     KPRINTF(5, ("pWaitPipeUnscored(0x%08lx)\n", pp));
@@ -6975,7 +6993,7 @@ void (psdAbortPipe)(struct PsdPipe * pp asm("a1"), struct PsdBase * ps asm("a6")
 
         npp->pp_AbortPipe = pp;
         PutMsg(&pp->pp_Device->pd_Hardware->phw_TaskMsgPort, &npp->pp_Msg);
-        pWaitPipeUnscored(npp);   /* not psdWaitPipe(): the shadow must not score */
+        pWaitPipeUnscored(npp, ps);   /* not psdWaitPipe(): the shadow must not score */
         psdFreeVec(npp);
     }
 }
@@ -6989,7 +7007,7 @@ void (psdAbortPipe)(struct PsdPipe * pp asm("a1"), struct PsdBase * ps asm("a6")
 LONG (psdWaitPipe)(struct PsdPipe * pp asm("a1"), struct PsdBase * ps asm("a6"))
 {
     struct PsdDevice *pd = pp->pp_Device;
-    LONG ioerr = pWaitPipeUnscored(pp);
+    LONG ioerr = pWaitPipeUnscored(pp, ps);
 
     switch(ioerr) {
     case UHIOERR_TIMEOUT:
@@ -11515,8 +11533,7 @@ void pDeviceTask()
     ULONG  dmaalign = 0;
     ULONG cnt;
 
-    if(!(ps = (struct PsdBase *) OpenLibrary(NEPTUNENAME, NEPTUNE_LIB_MIN_VERSION))) {
-        Alert(AG_OpenLib);
+    if(!(ps = pOpenOwnBase())) {
         return;
     }
 
@@ -11685,7 +11702,7 @@ void pDeviceTask()
                 while((ioreq = (struct IOUsbHWReq *) GetMsg(&phw->phw_DevMsgPort))) {
                     struct PsdPipe *dpp = pWireReqPipe(ioreq);
                     KPRINTF(1, ("Replying pipe 0x%08lx\n", dpp));
-                    pCompletePipe(dpp);
+                    pCompletePipe(dpp, ps);
                     --phw->phw_MsgCount;
                 }
                 sigs = Wait(sigmask);
@@ -11713,7 +11730,7 @@ void pDeviceTask()
                 while((ioreq = (struct IOUsbHWReq *) GetMsg(&phw->phw_DevMsgPort))) {
                     struct PsdPipe *dpp = pWireReqPipe(ioreq);
                     KPRINTF(1, ("Replying pipe 0x%08lx\n", dpp));
-                    pCompletePipe(dpp);
+                    pCompletePipe(dpp, ps);
                     --phw->phw_MsgCount;
                 }
             }
@@ -11906,16 +11923,13 @@ static void pReleaseRefusedBindings(struct PsdBase *ps)
    before the lock is dropped, and a zero stamp is never eligible again until
    fresh IO restamps it.  That also makes a refused attempt fire once: its
    rollback (SET_SUSPEND(0), the resume methods) is housekeeping that never
-   calls pActivityBegin(), so it leaves the stamp alone. */
+   calls pActivityBegin(), so it leaves the stamp alone.
+
+   Only this task advances ps_ActivityClock, so the clock stands still during
+   the walk and no stamp is ever ahead of it.  It falls behind real time while
+   the task is busy elsewhere, which only suspends a device later. */
 static void pIdleSuspendSweep(struct PsdBase *ps)
 {
-    struct EClockVal now;
-    ULONG eclockHz = ReadEClock(&now);
-    ULONG clockNow = pActivityClockOf(&now);
-    /* the timeout in activity clock units: seconds times ticks per second
-       passes 32 bits from about 100 minutes on */
-    ULONG idleUnits = (ULONG) (((unsigned long long) ps->ps_GlobalCfg->pgc_SuspendTimeout * eclockHz)
-                               >> ACTIVITY_CLOCK_SHIFT);
     BOOL restart;
 
     psdLockReadPBase();
@@ -11948,11 +11962,8 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             if(pd->pd_IOBusyCount) {
                 continue;
             }
-            /* signed: clockNow is read once, before the lock, so a transfer can
-               stamp the device after it; that stamp is newer than clockNow,
-               the difference negative, and the device busy, not idle */
-            LONG idleFor = (LONG) (clockNow - pd->pd_LastActivity);
-            if((!pd->pd_LastActivity) || (idleFor <= (LONG) idleUnits)) {
+            if((!pd->pd_LastActivity) ||
+               ((ps->ps_ActivityClock - pd->pd_LastActivity) <= ps->ps_GlobalCfg->pgc_SuspendTimeout)) {
                 continue;
             }
             if(!((pd->pd_CurrentConfig->pc_Attr & USCAF_REMOTE_WAKEUP) && ps->ps_GlobalCfg->pgc_ForceSuspend)) {
@@ -12109,8 +12120,8 @@ void pEventHandlerTask()
     ULONG counter;
     ULONG cfgchanged;
 
+    ps = pTaskUserData();
     thistask = FindTask(NULL);
-    ps = thistask->tc_UserData;
     ph = &ps->ps_EventHandler;
     SetTaskPri(thistask, 0);
 
@@ -12205,9 +12216,12 @@ void pEventHandlerTask()
                                     psdUnlockPBase();
                                     cfgchanged = 0;
                                 }
-                                // power saving stuff, check every second
-                                if((counter & 1) && ps->ps_GlobalCfg->pgc_PowerSaving) {
-                                    pIdleSuspendSweep(ps);
+                                // every second: the activity clock, and the power saving check on it
+                                if(counter & 1) {
+                                    ps->ps_ActivityClock++;
+                                    if(ps->ps_GlobalCfg->pgc_PowerSaving) {
+                                        pIdleSuspendSweep(ps);
+                                    }
                                 }
                             }
                             sigs = Wait(sigmask);

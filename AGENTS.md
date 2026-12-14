@@ -99,8 +99,11 @@ Open work lives in `docs/implementation-plan.md` only.
   `ps` (`NEPTUNE_BASE_NAME=ps`).
 - **New public functions:** append to `neptune.sfd` *and* `neptune_funcs.inc`, same order.
 - **RawDoFmt:** no `%p` (use `0x%08lx`); always `l`-size (`%ld`/`%lu`/`%lx`).
-- **ROM-clean:** `__NOLIBBASE__`, `SysBase` from `$4`, no writable data (string tables `const`,
-  pointer tables as locals).
+- **ROM-clean:** `__NOLIBBASE__`, no writable data (string tables `const`, pointer tables as locals).
+- **Exec's base:** a read of `$4` costs about 1.5 us on Emu68, so hot code never takes it from there.
+  In `neptune.library.c` exec calls go through `ps->ps_SysBase`: a helper that calls exec takes `ps`.
+  `usbaudio2`, `bthci` and the class blocks (`cls_*`) use a local `SysBase`; the other classes still
+  read `$4`.
 - **MUI:** `include/mui_compat.h` is force-included; don't use the SDK's inline `MUI_NewObject`.
 - Declare variables at first use; comments technical and terse.
 

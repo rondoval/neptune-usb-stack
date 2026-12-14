@@ -204,6 +204,7 @@ struct PsdBase
     struct Library      ps_Library;       /* standard */
     BPTR                ps_SegList;       /* our load seglist (for expunge) */
     UWORD               ps_Flags;         /* various flags */
+    struct ExecBase    *ps_SysBase;       /* exec, kept at init: a read of $4 crosses the Chip bus on Emu68 */
     struct UtilityBase *ps_UtilityBase;   /* for tags etc */
     struct Library     *ps_DosBase;       /* for dos stuff */
     BOOL                ps_StackInit;     /* Did we initialize the stack yet? */
@@ -242,6 +243,8 @@ struct PsdBase
     ULONG               ps_OSVersion;     /* Internal OS Version descriptor */
     BOOL                ps_StartedAsTask; /* Did we start in Task Mode before DOS was available? */
     struct PsdHandlerTask ps_EventHandler; /* Event handler */
+    ULONG               ps_ActivityClock; /* Seconds counted by the event handler task, from 1:
+                                             the clock of pd_LastActivity */
 };
 
 struct PsdEventHook
@@ -508,7 +511,7 @@ struct PsdDevice
                                              meanwhile waits here, then finds the mark gone.  Taken
                                              on the submitting task, never in completion delivery,
                                              and held only for the clear's own control transfer. */
-    ULONG               pd_LastActivity;  /* Activity clock (pActivityClock()) at the last IO start or end; 0 = none since the idle sweep last fired */
+    ULONG               pd_LastActivity;  /* ps_ActivityClock at the last IO start or end; 0 = none since the idle sweep last fired */
     STRPTR              pd_MnfctrStr;     /* Manufacturer string */
     STRPTR              pd_ProductStr;    /* Product string (custom?) */
     STRPTR              pd_OldProductStr; /* Original product string */

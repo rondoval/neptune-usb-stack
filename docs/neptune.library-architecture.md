@@ -461,9 +461,10 @@ flowchart TD
   fake completion on a disconnected device - goes through `pCompletePipe`. It copies a marshalled
   request's error back, ends the activity accounting, marks a halted endpoint (§5.8) and replies.
   It runs on whichever task delivers, and never blocks.
-- **Activity.** A submit adds the pipe's weight to `pd_IOBusyCount` and stamps `pd_LastActivity`;
-  the completion takes the weight back. Interrupt pipes weigh nothing, so a pending listener is not
-  "busy". Lifecycle ops never count (rule 12). The idle sweep reads both (§5.10).
+- **Activity.** A submit adds the pipe's weight to `pd_IOBusyCount`, the completion takes it back, and
+  both stamp `pd_LastActivity` from a counter in the library base, with no system call. Interrupt pipes
+  weigh nothing, so a pending listener is not "busy". Lifecycle ops never count (rule 12). The idle
+  sweep reads both (§5.10).
 - **Dead-device scoring.** `psdWaitPipe` scores each result into `pd_DeadCount`: timeouts weigh
   most, NAK timeouts less, CRC, transaction and split errors least, anything else halves the count.
   Past a threshold - lower once the device has an address or descriptor - the device is flagged
@@ -660,11 +661,14 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
   not dead, suspended, app-bound or being freed, not pinned awake, bound by a class, no class
   letting go of it (that holds its lock, for as long as a program keeps a sound mode open), nothing in
   flight, idle longer than `pgc_SuspendTimeout`, and every bound class supports suspend (or force
-  applies). Idle time is measured on the E-clock, which counts from power-on: the system time jumps
-  when the clock is set during the boot, and every device would look idle for decades. The sweep
-  reads the clock once per pass, so a device stamped after that read has a negative idle time,
-  compared signed: busy, not idle. A device no class has taken stays awake: nobody would serve its wake, and some devices
-  only come back from a suspend after a power cycle, so a class loaded later could never take them.
+  applies). Idle time is measured on `ps_ActivityClock`, seconds the event task counts on its own tick,
+  starting at 1 (a zero stamp means no activity). Not on the system time, which jumps when the clock
+  is set during the boot, so that every device would look idle for decades; and not on a timer.device
+  call, which every transfer would pay for twice. Only the event task advances the counter, so it
+  stands still during a sweep; it falls behind while the task is busy elsewhere, which only suspends
+  a device later. A device no class has taken stays awake: nobody would serve its wake, and some
+  devices only come back from a suspend after a power cycle, so a class loaded later could never take
+  them.
   The activity stamp is zeroed before the attempt, so a failed suspend is not retried until fresh IO.
   Hubs are never auto-suspended (hub doc §6, rule 7).
 - **Power budget** (`psdCalculatePower`), the electrical side: after every enumeration, free and

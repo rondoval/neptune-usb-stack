@@ -88,7 +88,7 @@ Hand-written (templates: `neptune.library/neptune_main.c`, and `neptune_class/cl
   torn down, and the skeleton unlinks the library node and frees the base; FALSE = cannot go
   now and nothing was torn down, so the class stays and is asked again later. A class hook
   never `Remove()`s its own library node.
-- **`SysBase`** defined here (the converted `.c` references it `extern`).
+- **`SysBase`**: `LibInit` gets it in A6 and keeps it in the libbase (`ps_SysBase`).
 - The end of the module for `RT_ENDSKIP` (`_endOfCode`) comes from the linker script (§1.6); no
   end-marker source file is needed.
 - **Seglist lives in the libbase struct** (e.g. add `BPTR ps_SegList;`), **never a `static`** - a
@@ -100,7 +100,8 @@ Compile every component `-D__NOLIBBASE__` so no proto auto-declares a base globa
 supplies each base itself:
 - **Its own API** (internal calls): `#define <M>_BASE_NAME ps` before `<inline/<m>.h>` - `ps` is the
   libbase parameter present in every LVO function. So `psdAllocVec(size)` → LVO via `a6 = ps`.
-- **System libs** it opens: `#define DOSBase ps->ps_DosBase` etc.; `SysBase` is the real global.
+- **System libs** it opens: `#define DOSBase ps->ps_DosBase` etc., and exec the same way:
+  `#define EXEC_BASE_NAME ps->ps_SysBase`.
 - **Other stack libs** it calls (usbclass): the existing `#define UsbClsBase puc->puc_ClassBase`
   satisfies `USBCLASS_BASE_NAME`.
 - **Clients** (classes, tools, Neptune USB) name their own base variable with
