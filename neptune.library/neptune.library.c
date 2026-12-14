@@ -832,7 +832,9 @@ ULONG (psdBorrowLocksWait)(struct Task * task asm("a1"), ULONG signals asm("d0")
     XPRINTF(10, ("Borrowing locks from 0x%08lx (%s) to 0x%08lx!\n",
                  thistask, thistask->tc_Node.ln_Name, task));
 
-    if(!task) { /* it ended while the caller was about to wait for it */
+    if(!task) {
+        /* nobody to lend to: the task ended while the caller was about to wait
+           for it, or none needs the locks right now (nWaitForAHI in usbaudio) */
         return(Wait(signals));
     }
 
@@ -5320,6 +5322,17 @@ static BOOL pIsHubReleased(struct PsdDevice *pd)
 /* \\\ */
 
 /* /// "psdResumeBindings()" */
+/**
+ * psdResumeBindings - have a device's bindings go on after it was woken
+ * @pd: the device, its link back in U0, write-locked by the caller (A0)
+ * @ps: library base (A6)
+ *
+ * Restarts the endpoint rings, then sends UCM_AttemptResumeDevice to the class
+ * of every binding; an application's binding is not told.  A binding that
+ * refuses is released by the event task later on (pReleaseRefusedBindings).
+ *
+ * Return: TRUE, also when a binding refused
+ */
 BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
     struct PsdUsbClass *puc;
@@ -8214,6 +8227,17 @@ static void pReleaseAfterDOSBindings(struct PsdBase *ps)
 /* \\\ */
 
 /* /// "psdClassScan()" */
+/**
+ * psdClassScan - offer every device that is not bound yet to the classes
+ * @ps: library base (A6)
+ *
+ * Scans the root devices itself; each hub's task scans the devices behind its
+ * hub, and may still be at it when this returns.  The first scan by a process,
+ * of a stack that was started before DOS, has the boot classes hand over to the
+ * full ones first (pReleaseAfterDOSBindings).
+ *
+ * The caller must not hold PBase, as the scan waits for the devices' locks.
+ */
 void (psdClassScan)(struct PsdBase * ps asm("a6"))
 {
     struct PsdDevice *pd;
@@ -8563,6 +8587,23 @@ static void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd)
 /* \\\ */
 
 /* /// "psdHubClassScan()" */
+/**
+ * psdHubClassScan - offer a device to the classes
+ * @pd: the device (A0)
+ * @ps: library base (A6)
+ *
+ * In this order: the class the user forced on the device, then every unbound
+ * interface to the classes by priority, its alternates included, and last the
+ * device as a whole if no interface is bound.  With an interface bound already,
+ * the configuration stays, and only its other interfaces are offered.  A
+ * sleeping device is woken first if it has something to offer.  If a hub is
+ * bound, its class is told to scan the devices behind it.
+ *
+ * The device is write-locked and PBase read-locked while the classes are asked:
+ * one that waits for a task of its own does so with psdBorrowLocksWait().
+ *
+ * The caller must not hold PBase, as this waits for the device's lock.
+ */
 void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
     struct PsdUsbClass *puc;
