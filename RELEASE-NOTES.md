@@ -16,6 +16,9 @@ Neptune in it, build the ROM again with this release.
   adapter is plugged back in.
 * **USB could hang when a sleeping device was used, released or unplugged** just as Neptune was
   putting it to sleep or waking it. Neptune and its classes no longer wait for each other there.
+* **Network adapters no longer stop after 21 receive errors.** Neptune counted all errors since the
+  adapter was plugged in, even with good packets in between. This concerns `asixeth`, `cdceth`,
+  `ethwrap`, `moschipeth` and `rndis.usbclass`.
 
 ## For class authors
 

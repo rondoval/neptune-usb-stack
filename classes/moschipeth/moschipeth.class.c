@@ -683,6 +683,7 @@ void nEthTask()
                             psdDelayMS(50);
                             break;
                         } else {
+                            lastioerr = 0;
                             KPRINTF(1, ("Pkt %ld received\n", pktlen));
                             DB(dumpmem(pktptr, pktlen));
                             nReadPacket(ncp, pktptr, pktlen);
