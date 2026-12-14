@@ -108,6 +108,6 @@ void uacSettingsChanged(struct NepAudio2Base *base);
 
 BOOL uacGuiOpenDevice(struct NepAudio2Base *base, struct UacUnit *unit);
 BOOL uacGuiOpenClass(struct NepAudio2Base *base);
-void uacGuiCloseDevice(struct UacUnit *unit);
+void uacGuiCloseDevice(struct UacUnit *unit, struct Library *ps);
 
 #endif /* USBAUDIO2_H */

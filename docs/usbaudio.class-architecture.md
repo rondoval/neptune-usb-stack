@@ -95,8 +95,8 @@ flowchart TB
 | Context | Runs | Waits on |
 |---|---|---|
 | Library caller (bind, release) | `usbForceInterfaceBinding`, `usbReleaseInterfaceBinding` | the binding task's ready signal; its exit |
-| **Binding task**, one per binding | `nAudioTask`: allocation and parsing, then the control loop | its EP0 port signal (pending controls), CTRL-C |
-| AHI caller (the program, via ahi.device) | the `subLib*` vectors | synchronous EP0 requests on the mode's own pipe, in open and close |
+| **Binding task**, one per binding | `nAudioTask`: allocation and parsing, then the control loop | its EP0 port signal (pending controls, a program entering or leaving the driver), CTRL-C |
+| AHI caller (the program, via ahi.device) | the `subLib*` vectors | synchronous EP0 requests on the mode's own pipe and the device's lock, in open and close |
 | HCD completion context | `nOutReqHook`, `nInReqHook`, `nInDoneHook` | nothing - must not block |
 | **Player soft interrupt**, per open mode | `subLibPlayerIntV4`/`V6` (USB clock), `subLibPlayerIntDummy` (timer clock) | `Cause` from `nOutReqHook`, or a timer reply on a `PA_SOFTINT` port |
 | Library, on unplug | `nReleaseHook`, from `psdFreeDevice`, before the binding is released | - |
@@ -298,16 +298,22 @@ until it stops.
 ### 5.7 Release, suspend and settings
 
 - **Release.** `usbReleaseInterfaceBinding` (for example from the hub task in `psdFreeDevice`) sets
-  `nch_DenyRequests`, sends CTRL-C to the binding task and waits for it to exit. The task first
-  waits, polling, until AHI has closed the open mode (rule 8); then `nFreeAudio` removes the AHI
-  modes, frees the unit graph and pipe, and closes ahi.device. The release then unlinks the binding
-  from `nh_Units` and frees it with its modes (`nFreeBinding`).
+  `nch_DenyRequests` and `nch_Releasing`, sends CTRL-C to the binding task and waits for it to exit.
+  From then on `nClaimMode` refuses every open. The task first waits until AHI has closed the open
+  mode (rule 8, `nWaitForAHI`); then `nFreeAudio` removes the AHI modes, frees the unit graph and
+  pipe, and closes ahi.device. The release then unlinks the binding from `nh_Units` and frees it
+  with its modes (`nFreeBinding`).
+- **The locks are lent on.** neptune.library releases a binding with the device's write lock held,
+  and the hub task adds its own locks to that. The releaser lends them to the binding task
+  (`psdBorrowLocksWait`). But the program that has the mode open needs the device's lock as well, to
+  switch the alternate setting as it opens or closes the mode. So while a program is inside
+  `subLibAllocAudio` or `subLibFreeAudio` (`nch_Client`), `nWaitForAHI` lends the locks on to it;
+  the program signals the task's port as it enters and leaves. Without that the two wait for each
+  other for ever, and the hub with them. A device that is gone gets no alternate setting any more
+  (`nZeroBandwidth`).
 - **A binding lives from bind to release.** Every bind allocates and parses afresh; a bind whose
   task fails is freed at once. A unit number is the lowest one not in `nh_Units`, so a replugged
-  device gets its old number and AHI mode IDs back. The one exception: if AHI opened a mode in the
-  instant between the task's last check and `nFreeAudio` taking the modes out of AHI, the release
-  leaves the binding listed, and `libExpunge` - which runs only once AHI has closed the
-  sub-driver - frees it.
+  device gets its old number and AHI mode IDs back.
 - **Suspend.** `UCM_AttemptSuspendDevice` is refused while a mode is open. The idle sweep does not
   ask while a stream runs anyway: `psdStartRTIso` holds the device busy (core doc §5.7, §5.10).
   `UCM_AttemptResumeDevice` only signals the binding task.
@@ -346,9 +352,10 @@ Each rule exists because breaking it caused, or would cause, a real failure.
    synchronously, so the request is back in the port on return: `subLibStop` leaves it there,
    `subLibStart` lets the player take it, `subLibFreeAudio` takes it with `WaitIO`. Aborting a
    never-sent request, or removing a reply twice, corrupts the port.
-8. **Release waits for AHI.** Nothing is freed while a mode is open: the hooks, soft interrupt and
-   pipes would go from under a live audio control. The cost is that the releasing task blocks until
-   the program closes the mode.
+8. **Release waits for AHI, and lends its locks on.** Nothing is freed while a mode is open: the
+   hooks, soft interrupt and pipes would go from under a live audio control. The cost is that the
+   releasing task blocks until the program closes the mode. Whatever the program needs for that, the
+   task that waits must lend it (§5.7).
 9. **No suspend while a mode is open.** Parking the device mid-stream would leave its alternate
    setting and handler allocated against a link that is down.
 10. **Device facts are normalised before use.** The rate is chosen before the alternate setting:

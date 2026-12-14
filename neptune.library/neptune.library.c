@@ -80,14 +80,15 @@ int libInit(struct PsdBase * ps)
         NewList(&ps->ps_ConfigRoot);
         NewList(&ps->ps_AlienConfigs);
 
-        NewList(&ps->ps_DeadlockDebug);
+        NewList(&ps->ps_LockSems);
+        NewList(&ps->ps_LockLends);
 
         InitSemaphore(&ps->ps_ReentrantLock);
         InitSemaphore(&ps->ps_NotifyLock);
         InitSemaphore(&ps->ps_MemPoolSem);
 
         if((ps->ps_MemPool = CreatePool(MEMF_CLEAR|MEMF_PUBLIC, 16384, 1024))) {
-            if((ps->ps_SemaMemPool = CreatePool(MEMF_CLEAR|MEMF_PUBLIC, 16*sizeof(struct PsdReadLock), sizeof(struct PsdBorrowLock)))) {
+            if((ps->ps_SemaMemPool = CreatePool(MEMF_CLEAR|MEMF_PUBLIC, 16*sizeof(struct PsdLockHold), sizeof(struct PsdLockHold)))) {
                 pInitSem(ps, &ps->ps_Lock, "PBase");
                 pInitSem(ps, &ps->ps_ConfigLock, "ConfigLock");
                 KPRINTF(20, ("libInit: Done!\n"));
@@ -368,287 +369,395 @@ void (psdFreeVec)(APTR pmem asm("a1"), struct PsdBase * ps asm("a6"))
 /* *** PBase *** */
 
 /* /// "pDebugSemaInfo()" */
-void pDebugSemaInfo(struct PsdBase * ps, struct PsdSemaInfo *psi)
+/**
+ * pDebugSemaInfo - log who waits for a semaphore and who has locks on it
+ * @ps: library base
+ * @pls: the semaphore
+ *
+ * Call under Forbid(), which keeps the tasks and the two lists.
+ */
+void pDebugSemaInfo(struct PsdBase * ps, struct PsdLockSem *pls)
 {
-    struct PsdReadLock *prl;
+    struct PsdLockHold *plh;
+    struct PsdLockWaiter *plw;
     psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                   "Semaphore 0x%08lx %s (Excl/SharedLockCount %ld/%ld) (Owner: %s):",
-                   psi->psi_LockSem,
-                   psi->psi_LockSem->pls_Node.ln_Name,
-                   psi->psi_LockSem->pls_ExclLockCount,
-                   psi->psi_LockSem->pls_SharedLockCount,
-                   psi->psi_LockSem->pls_Owner ? (STRPTR)psi->psi_LockSem->pls_Owner->tc_Node.ln_Name : (STRPTR)"None");
+                   "Semaphore 0x%08lx %s:",
+                   pls, pls->pls_Node.ln_Name);
 
-    prl = (struct PsdReadLock *) psi->psi_LockSem->pls_WaitQueue.lh_Head;
-    while(prl->prl_Node.ln_Succ) {
+    plw = (struct PsdLockWaiter *) pls->pls_WaitQueue.lh_Head;
+    while(plw->plw_Node.ln_Succ) {
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                        "  Waiting Task: 0x%08lx (%s) %s",
-                       prl->prl_Task, prl->prl_Task->tc_Node.ln_Name,
-                       prl->prl_IsExcl ? "Excl" : "Shared");
-        prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ;
+                       plw->plw_Task, plw->plw_Task->tc_Node.ln_Name,
+                       plw->plw_IsExcl ? "Excl" : "Shared");
+        plw = (struct PsdLockWaiter *) plw->plw_Node.ln_Succ;
     }
-    prl = (struct PsdReadLock *) psi->psi_LockSem->pls_ReadLocks.lh_Head;
-    while(prl->prl_Node.ln_Succ) {
+    plh = (struct PsdLockHold *) pls->pls_Holds.lh_Head;
+    while(plh->plh_Node.ln_Succ) {
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                       "  Readlock Task: 0x%08lx (%s), Count %ld",
-                       prl->prl_Task, prl->prl_Task->tc_Node.ln_Name,
-                       prl->prl_Count);
-        prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ;
+                       "  Locked by Task: 0x%08lx (%s), Excl/SharedCount %ld/%ld",
+                       plh->plh_Task, plh->plh_Task->tc_Node.ln_Name,
+                       plh->plh_ExclCount, plh->plh_SharedCount);
+        plh = (struct PsdLockHold *) plh->plh_Node.ln_Succ;
     }
 }
 /* \\\ */
 
 /* /// "pInitSem()" */
+/**
+ * pInitSem - set up a semaphore, unlocked, and enter it in ps_LockSems
+ * @ps: library base
+ * @pls: the semaphore, its memory cleared
+ * @name: its name for the log; not copied
+ */
 void pInitSem(struct PsdBase * ps, struct PsdLockSem *pls, STRPTR name)
 {
-    struct PsdSemaInfo *psi = NULL;
     NewList(&pls->pls_WaitQueue);
-    NewList(&pls->pls_ReadLocks);
+    NewList(&pls->pls_Holds);
     pls->pls_Node.ln_Name = name;
     // struct should be nulled anyway
-    pls->pls_Owner = NULL;
-    pls->pls_ExclLockCount = 0;
-    pls->pls_SharedLockCount = 0;
+    pls->pls_FirstHold.plh_Task = NULL;
     pls->pls_Dead = FALSE;
 
     Forbid();
-    psi = (struct PsdSemaInfo *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdSemaInfo));
-    if(!psi) {
-        Permit();
-        return;
-    }
-    psi->psi_LockSem = pls;
-    AddTail(&ps->ps_DeadlockDebug, &psi->psi_Node);
+    AddTail(&ps->ps_LockSems, &pls->pls_Node);
     Permit();
 }
 /* \\\ */
 
 /* /// "pDeleteSem()" */
+/**
+ * pDeleteSem - wait until a semaphore is free and take it off ps_LockSems
+ * @ps: library base
+ * @pls: the semaphore; a second call for it changes nothing
+ *
+ * The wait is for a task that locked it just before the caller took what it
+ * belongs to off the lists.
+ */
 void pDeleteSem(struct PsdBase * ps, struct PsdLockSem *pls)
 {
-    struct PsdSemaInfo *psi;
+    pLockSemExcl(ps, pls);
     Forbid();
-    pls->pls_Dead = TRUE;
-    psi = (struct PsdSemaInfo *) ps->ps_DeadlockDebug.lh_Head;
-    while(psi->psi_Node.ln_Succ) {
-        if(psi->psi_LockSem == pls) {
-            if(pls->pls_SharedLockCount + pls->pls_ExclLockCount) {
-                psdAddErrorMsg0(RETURN_ERROR, (STRPTR) libname, "Semaphore still locked when attempting to delete it!\n");
-                pDebugSemaInfo(ps, psi);
-            } else {
-                Remove(&psi->psi_Node);
-                FreePooled(ps->ps_SemaMemPool, psi, sizeof(struct PsdSemaInfo));
-            }
-            break;
+    if(!pls->pls_Dead) {
+        pls->pls_Dead = TRUE;
+        Remove(&pls->pls_Node);
+    }
+    Permit();
+    pUnlockSem(ps, pls);
+}
+/* \\\ */
+
+/* /// "Custom locks" */
+/*
+ * Reader/writer semaphores: any number of tasks can have a shared lock on one,
+ * to read, or one task an exclusive lock, to write.  A task can nest its locks.
+ * One thing exec's semaphores have not: a task that waits for another one can
+ * lend it its locks for that time (psdBorrowLocksWait).
+ *
+ *   hold      one task's locks on one semaphore (PsdLockHold), recorded from its
+ *             first lock to its last unlock, lent or not
+ *   lender    the task that has the locks and waits: it is the one that calls
+ *             psdBorrowLocksWait, despite the name of that call
+ *   borrower  the task the lender waits for, which can take those locks meanwhile
+ *
+ * For example, a hub's task releases a binding with the device locked, and waits
+ * for the class's task to end.  That one is still switching an alternate
+ * setting, which needs the device's lock.  The hub's task is the lender, the
+ * class's task the borrower; without the loan each would wait for the other.
+ *
+ * Lending moves nothing: it notes which task waits for which (PsdLockLend).  The
+ * locks of a lender are not in the way of its borrower, nor of a task that the
+ * borrower lends its own to in turn.  They stay in everybody else's way.  So a
+ * lender's wait can end at any time, also with its locks lent on, or lent back
+ * to itself: there is nothing to sort out, it only waits until the locks others
+ * have taken meanwhile are no longer in its own way.
+ *
+ * All of it runs under Forbid(), which the helpers expect to be called with and
+ * which a Wait() gives up for as long as it lasts.  SIGF_SINGLE wakes a waiting
+ * task, which then looks again.
+ */
+
+/**
+ * pFindHold - find a task's locks on a semaphore
+ * @pls: the semaphore
+ * @task: the task
+ *
+ * Return: the record, or NULL if the task has no lock on it
+ */
+static struct PsdLockHold * pFindHold(struct PsdLockSem *pls, struct Task *task)
+{
+    struct PsdLockHold *plh = (struct PsdLockHold *) pls->pls_Holds.lh_Head;
+    while(plh->plh_Node.ln_Succ) {
+        if(plh->plh_Task == task) {
+            return plh;
         }
-        psi = (struct PsdSemaInfo *) psi->psi_Node.ln_Succ;
+        plh = (struct PsdLockHold *) plh->plh_Node.ln_Succ;
+    }
+    return NULL;
+}
+
+/**
+ * pObtainHold - find a task's locks on a semaphore, or start a record of them
+ * @ps: library base
+ * @pls: the semaphore
+ * @task: the task
+ *
+ * A new record is pls_FirstHold if no task uses that, so a free semaphore can be
+ * locked without memory.  Otherwise pLockSem(), which waits for an unlock when
+ * there is no memory for the record, would wait for one that never comes.
+ *
+ * Return: the record, both counts 0 if it is new, or NULL without memory
+ */
+static struct PsdLockHold * pObtainHold(struct PsdBase *ps, struct PsdLockSem *pls, struct Task *task)
+{
+    struct PsdLockHold *plh = pFindHold(pls, task);
+    if(!plh) {
+        plh = &pls->pls_FirstHold;
+        if(plh->plh_Task &&
+           !(plh = (struct PsdLockHold *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdLockHold)))) {
+            return NULL;
+        }
+        plh->plh_Task = task;
+        plh->plh_ExclCount = 0;
+        plh->plh_SharedCount = 0;
+        AddTail(&pls->pls_Holds, &plh->plh_Node);
+    }
+    return plh;
+}
+
+/**
+ * pFreeHold - drop the record of a task that has no lock left
+ * @ps: library base
+ * @pls: the semaphore
+ * @plh: the record
+ */
+static void pFreeHold(struct PsdBase *ps, struct PsdLockSem *pls, struct PsdLockHold *plh)
+{
+    Remove(&plh->plh_Node);
+    if(plh == &pls->pls_FirstHold) {
+        plh->plh_Task = NULL;
+    } else {
+        FreePooled(ps->ps_SemaMemPool, plh, sizeof(struct PsdLockHold));
+    }
+}
+
+/**
+ * pBorrowerOf - find the task another one lends its locks to
+ * @ps: library base
+ * @lender: the task that may be lending
+ *
+ * Return: the borrower, or NULL if the task lends nothing
+ */
+static struct Task * pBorrowerOf(struct PsdBase *ps, struct Task *lender)
+{
+    struct PsdLockLend *pln = (struct PsdLockLend *) ps->ps_LockLends.lh_Head;
+    while(pln->pln_Node.ln_Succ) {
+        if(pln->pln_Lender == lender) {
+            return pln->pln_Borrower;
+        }
+        pln = (struct PsdLockLend *) pln->pln_Node.ln_Succ;
+    }
+    return NULL;
+}
+
+/**
+ * pLendsTo - test whether a task's locks are lent to another one
+ * @ps: library base
+ * @holder: the task that has the locks
+ * @task: the task that wants one
+ *
+ * Directly, or from borrower to borrower.  Two tasks can lend to each other
+ * while the first one's signal is on its way, so the number of steps is bounded.
+ *
+ * Return: TRUE if the holder waits for the task
+ */
+static BOOL pLendsTo(struct PsdBase *ps, struct Task *holder, struct Task *task)
+{
+    UWORD steps = ps->ps_NumLockLends;
+    while(steps--) {
+        holder = pBorrowerOf(ps, holder);
+        if(holder == task) {
+            return TRUE;
+        }
+        if(!holder) {
+            return FALSE;
+        }
+    }
+    return FALSE;
+}
+
+/**
+ * pIsLockable - test whether the other tasks' locks leave room for one
+ * @ps: library base
+ * @pls: the semaphore
+ * @task: the task that wants the lock
+ * @excl: TRUE for an exclusive lock, FALSE for a shared one
+ *
+ * Any lock of another task is in the way of an exclusive one, and an exclusive
+ * lock in the way of any, unless it is lent to the task (pLendsTo).
+ *
+ * Return: TRUE if the task can have the lock now
+ */
+static BOOL pIsLockable(struct PsdBase *ps, struct PsdLockSem *pls, struct Task *task, BOOL excl)
+{
+    struct PsdLockHold *plh = (struct PsdLockHold *) pls->pls_Holds.lh_Head;
+    while(plh->plh_Node.ln_Succ) {
+        if((plh->plh_Task != task) && (excl || plh->plh_ExclCount) &&
+           !pLendsTo(ps, plh->plh_Task, task)) {
+            return FALSE;
+        }
+        plh = (struct PsdLockHold *) plh->plh_Node.ln_Succ;
+    }
+    return TRUE;
+}
+
+/**
+ * pWaitForSem - wait until something about a semaphore has changed
+ * @pls: the semaphore
+ * @thistask: the calling task
+ * @excl: TRUE if it wants an exclusive lock; those tasks are woken first
+ *
+ * The caller looks again whether it can have its lock: another task may have
+ * been quicker.
+ */
+static void pWaitForSem(struct PsdLockSem *pls, struct Task *thistask, BOOL excl)
+{
+    struct PsdLockWaiter plw;
+
+    plw.plw_Task = thistask;
+    plw.plw_IsExcl = excl;
+    if(excl) {
+        AddHead(&pls->pls_WaitQueue, &plw.plw_Node);
+    } else {
+        AddTail(&pls->pls_WaitQueue, &plw.plw_Node);
+    }
+    SetSignal(0, SIGF_SINGLE);
+    Wait(SIGF_SINGLE);
+    Remove(&plw.plw_Node);
+}
+
+/**
+ * pWakeWaiters - have the tasks that wait for a semaphore look again
+ * @pls: the semaphore
+ */
+static void pWakeWaiters(struct PsdLockSem *pls)
+{
+    struct PsdLockWaiter *plw = (struct PsdLockWaiter *) pls->pls_WaitQueue.lh_Head;
+    while(plw->plw_Node.ln_Succ) {
+        Signal(plw->plw_Task, SIGF_SINGLE);
+        plw = (struct PsdLockWaiter *) plw->plw_Node.ln_Succ;
+    }
+}
+
+/**
+ * pLockSem - lock a semaphore for the calling task, waiting if need be
+ * @ps: library base
+ * @pls: the semaphore
+ * @excl: TRUE for an exclusive lock, FALSE for a shared one
+ *
+ * The only reader left can become the writer.  Two readers that both want that
+ * wait for each other.
+ */
+static void pLockSem(struct PsdBase *ps, struct PsdLockSem *pls, BOOL excl)
+{
+    struct Task *thistask = FindTask(NULL);
+
+    Forbid();
+    struct PsdLockHold *plh = pFindHold(pls, thistask);
+    /* A task that has what it wants just nests; the last reader left may become
+       the writer.  Without memory for the record it waits for an unlock. */
+    if(!plh || (excl && !plh->plh_ExclCount)) {
+        while(!pIsLockable(ps, pls, thistask, excl) || !(plh = pObtainHold(ps, pls, thistask))) {
+            pWaitForSem(pls, thistask, excl);
+        }
+    }
+    /* a writer's shared lock is one more exclusive one: unlocks are not told apart */
+    if(excl || plh->plh_ExclCount) {
+        plh->plh_ExclCount++;
+    } else {
+        plh->plh_SharedCount++;
     }
     Permit();
 }
 /* \\\ */
 
 /* /// "pLockSemExcl()" */
+/**
+ * pLockSemExcl - lock a semaphore to write
+ * @ps: library base
+ * @pls: the semaphore
+ */
 void pLockSemExcl(struct PsdBase * ps, struct PsdLockSem *pls)
 {
-    struct PsdReadLock waitprl;
-    struct Task *thistask = FindTask(NULL);
-
-    waitprl.prl_Task = thistask;
-    waitprl.prl_IsExcl = TRUE;
-
-    Forbid();
-    do {
-        // it's already mine!!
-        if(thistask == pls->pls_Owner) {
-            break;
-        }
-        if(!pls->pls_ExclLockCount) {
-            // easy case: no shared locks, no exclusive locker
-            if(!pls->pls_SharedLockCount) {
-                break;
-            }
-            // sole readlock promotion case
-            if((pls->pls_SharedLockCount == 1) && ((struct PsdReadLock *) pls->pls_ReadLocks.lh_Head)->prl_Task == thistask) {
-                KPRINTF(1, ("Promoting read lock (0x%08lx) to write lock!\n", thistask));
-                break;
-            }
-        }
-
-        // okay, bad luck, we've got to wait somehow
-        AddHead(&pls->pls_WaitQueue, &waitprl.prl_Node);
-        thistask->tc_SigRecvd &= ~SIGF_SINGLE;
-
-        Wait(SIGF_SINGLE);
-
-        Remove(&waitprl.prl_Node);
-    } while(TRUE);
-    pls->pls_Owner = thistask;
-    pls->pls_ExclLockCount++;
-    Permit();
+    pLockSem(ps, pls, TRUE);
 }
 /* \\\ */
 
 /* /// "pLockSemShared()" */
+/**
+ * pLockSemShared - lock a semaphore to read
+ * @ps: library base
+ * @pls: the semaphore
+ */
 void pLockSemShared(struct PsdBase * ps, struct PsdLockSem *pls)
 {
-    struct PsdReadLock *prl;
-    struct Task *thistask = FindTask(NULL);
-
-    Forbid();
-    // is this already locked exclusively by me?
-    if(thistask == pls->pls_Owner) {
-        // yes? then just increase exclusive lock count
-        pls->pls_ExclLockCount++;
-        Permit();
-        return;
-    }
-
-    // find existing readlock
-    prl = (struct PsdReadLock *) pls->pls_ReadLocks.lh_Head;
-    while(prl->prl_Node.ln_Succ) {
-        if(prl->prl_Task == thistask) {
-            KPRINTF(1, ("Increasing ReadLock (0x%08lx) count to %ld\n", thistask, prl->prl_Count));
-            prl->prl_Count++;
-            Permit();
-            return;
-        }
-        prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ;
-    }
-
-    // this is a new readlock, generate context
-    if(!(prl = (struct PsdReadLock *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdReadLock)))) {
-        KPRINTF(20, ("No mem for shared lock! context (0x%08lx) on 0x%08lx\n", thistask, pls));
-        // try exclusive lock as fallback (needs no memory)
-        Permit();
-        pLockSemExcl(ps, pls);
-        return;
-    }
-
-    KPRINTF(1, ("New ReadLockShared context (0x%08lx) on 0x%08lx\n", thistask, pls));
-    prl->prl_Task = thistask;
-    prl->prl_Count = 0;
-    prl->prl_IsExcl = FALSE;
-
-    // if it's exclusively locked, wait for this lock to vanish
-    while(pls->pls_Owner) {
-        AddTail(&pls->pls_WaitQueue, &prl->prl_Node);
-        thistask->tc_SigRecvd &= ~SIGF_SINGLE;
-
-        Wait(SIGF_SINGLE);
-
-        Remove(&prl->prl_Node);
-    }
-
-    if(prl->prl_IsExcl) {
-        // we got promoted by BorrowLocks during the process! So we don't need the shared stuff anymore
-        FreePooled(ps->ps_SemaMemPool, prl, sizeof(struct PsdReadLock));
-        pls->pls_Owner = thistask;
-        pls->pls_ExclLockCount++;
-    } else {
-        // got the lock!
-        AddHead(&pls->pls_ReadLocks, &prl->prl_Node);
-        prl->prl_Count++;
-        pls->pls_SharedLockCount++;
-    }
-    Permit();
-    return;
+    pLockSem(ps, pls, FALSE);
 }
 /* \\\ */
 
 /* /// "pUnlockSem()" */
+/**
+ * pUnlockSem - give back the calling task's latest lock on a semaphore
+ * @ps: library base
+ * @pls: the semaphore
+ *
+ * Wakes the waiting tasks when the last exclusive or the last shared lock of the
+ * task goes.  A task without a lock on it gets a warning in the log.
+ */
 void pUnlockSem(struct PsdBase * ps, struct PsdLockSem *pls)
 {
-    struct PsdReadLock *prl;
     struct Task *thistask = FindTask(NULL);
-    BOOL gotit = FALSE;
 
     Forbid();
-    if(pls->pls_Owner) {
-        // exclusively locked, this means unlocking task must be owner
-        if(pls->pls_Owner != thistask) {
-            Permit();
-            psdDebugSemaphores();
-            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                           "Attempt to unlock exclusive semaphore 0x%08lx not owned by task %s!",
-                           pls, thistask->tc_Node.ln_Name);
-            return;
-
-        }
-        if(--pls->pls_ExclLockCount) {
-            // still locked
-            Permit();
-            return;
-        }
-        pls->pls_Owner = NULL;
-        // otherwise drop through and notify
-    } else {
-        if(!pls->pls_SharedLockCount) {
-            Permit();
-            psdDebugSemaphores();
-            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                           "Attempt to unlock (free) semaphore 0x%08lx once too often by task %s!",
-                           pls, thistask->tc_Node.ln_Name);
-            return;
-        }
-        // find readlock
-        prl = (struct PsdReadLock *) pls->pls_ReadLocks.lh_Head;
-        while(prl->prl_Node.ln_Succ) {
-            if(prl->prl_Task == thistask) {
-                if(--prl->prl_Count) {
-                    // can't be the last lock, so just reduce count and return
-                    Permit();
-                    return;
-                }
-                // remove read lock, it's no longer needed
-                KPRINTF(1, ("Removing read lock context (0x%08lx) on 0x%08lx!\n", thistask, pls));
-                Remove(&prl->prl_Node);
-                FreePooled(ps->ps_SemaMemPool, prl, sizeof(struct PsdReadLock));
-                gotit = TRUE;
-                // losing a designated lock
-                pls->pls_SharedLockCount--;
-                break;
-            }
-            prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ;
-        }
-        if(!gotit) {
-            Permit();
-            psdDebugSemaphores();
-            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                           "Attempt to unlock (shared) semaphore 0x%08lx once too often by task %s!",
-                           pls, thistask->tc_Node.ln_Name);
-            return;
-        }
-
-        // we need to notify anyway, because the waiter could already have a shared lock
-        // on the same semaphore, and if we only notified on LockCount reaching zero,
-        // the locker would wait forever.
+    struct PsdLockHold *plh = pFindHold(pls, thistask);
+    if(!plh) {
+        Permit();
+        psdDebugSemaphores();
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Attempt to unlock semaphore 0x%08lx not locked by task %s!",
+                       pls, thistask->tc_Node.ln_Name);
+        return;
     }
-
-    // notify waiting tasks
-    prl = (struct PsdReadLock *) pls->pls_WaitQueue.lh_Head;
-    while(prl->prl_Node.ln_Succ) {
-        Signal(prl->prl_Task, SIGF_SINGLE);
-        prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ;
+    UWORD *count = plh->plh_ExclCount ? &plh->plh_ExclCount : &plh->plh_SharedCount;
+    if(!--*count) {
+        if(!plh->plh_SharedCount) {
+            pFreeHold(ps, pls, plh);
+        }
+        pWakeWaiters(pls);
     }
     Permit();
 }
 /* \\\ */
 
 /* /// "psdDebugSemaphores()" */
+/**
+ * psdDebugSemaphores - log the state of every semaphore of the library
+ * @ps: library base (A6)
+ */
 void (psdDebugSemaphores)(struct PsdBase * ps asm("a6"))
 {
     struct Task *thistask = FindTask(NULL);
-    struct PsdSemaInfo *psi;
+    struct PsdLockSem *pls;
 
     psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                    "Debug Semaphores (0x%08lx)", thistask);
 
     Forbid();
     // search for context
-    psi = (struct PsdSemaInfo *) ps->ps_DeadlockDebug.lh_Head;
-    while(psi->psi_Node.ln_Succ) {
-        pDebugSemaInfo(ps, psi);
-        psi = (struct PsdSemaInfo *) psi->psi_Node.ln_Succ;
+    pls = (struct PsdLockSem *) ps->ps_LockSems.lh_Head;
+    while(pls->pls_Node.ln_Succ) {
+        pDebugSemaInfo(ps, pls);
+        pls = (struct PsdLockSem *) pls->pls_Node.ln_Succ;
     }
     Permit();
 }
@@ -678,243 +787,75 @@ void (psdUnlockPBase)(struct PsdBase * ps asm("a6"))
 }
 /* \\\ */
 
+/* /// "pReclaimLocks()" */
+/**
+ * pReclaimLocks - wait until no other task's lock is in the way of the caller's
+ * @ps: library base
+ * @thistask: the caller, its locks lent
+ *
+ * Call under Forbid() with the loan still noted: the borrower may need more of
+ * the locks to finish with those it has.  After each wait all semaphores are
+ * looked at again, so they are all free at once when this returns.
+ */
+static void pReclaimLocks(struct PsdBase *ps, struct Task *thistask)
+{
+    struct PsdLockSem *pls = (struct PsdLockSem *) ps->ps_LockSems.lh_Head;
+    while(pls->pls_Node.ln_Succ) {
+        struct PsdLockHold *plh = pFindHold(pls, thistask);
+        if(plh && !pIsLockable(ps, pls, thistask, plh->plh_ExclCount ? TRUE : FALSE)) {
+            pWaitForSem(pls, thistask, plh->plh_ExclCount ? TRUE : FALSE);
+            pls = (struct PsdLockSem *) ps->ps_LockSems.lh_Head;
+        } else {
+            pls = (struct PsdLockSem *) pls->pls_Node.ln_Succ;
+        }
+    }
+}
+/* \\\ */
+
 /* /// "psdBorrowLocksWait()" */
+/**
+ * psdBorrowLocksWait - wait for signals and lend the caller's locks meanwhile
+ * @task: the task waited for, which can take them, NULL for none (A1)
+ * @signals: the signals to wait for (D0)
+ * @ps: library base (A6)
+ *
+ * The caller is the lender, @task the borrower ("Custom locks").  Returns once a
+ * signal has come and no lock taken meanwhile is in the way of the caller's.
+ *
+ * Return: the signals that came, as Wait() does
+ */
 ULONG (psdBorrowLocksWait)(struct Task * task asm("a1"), ULONG signals asm("d0"), struct PsdBase * ps asm("a6"))
 {
     struct Task *thistask = FindTask(NULL);
-    ULONG cnt = 0;
-    ULONG sigmask;
-    struct PsdSemaInfo *psi;
-    struct PsdLockSem *pls;
-    struct PsdReadLock *prl;
-    struct PsdBorrowLock *pbl;
-    struct List borrows;
-    struct List reclaims;
-    BOOL moveowner;
 
     /* the target's name is not printed: a short-lived subtask may already be gone */
     XPRINTF(10, ("Borrowing locks from 0x%08lx (%s) to 0x%08lx!\n",
                  thistask, thistask->tc_Node.ln_Name, task));
 
-    Forbid();
-    psi = (struct PsdSemaInfo *) ps->ps_DeadlockDebug.lh_Head;
-    while(psi->psi_Node.ln_Succ) {
-        pls = psi->psi_LockSem;
-        if(pls->pls_Owner == thistask) {
-            cnt++;
-        }
-        if(pls->pls_SharedLockCount) {
-            struct PsdReadLock *prl = (struct PsdReadLock *) pls->pls_ReadLocks.lh_Head;
-            do {
-                if(prl->prl_Task == thistask) {
-                    cnt++;
-                    break;
-                }
-            } while((prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ)->prl_Node.ln_Succ);
-        }
-        psi = (struct PsdSemaInfo *) psi->psi_Node.ln_Succ;
-    }
-    if(!cnt) {
-        Permit();
-        XPRINTF(10, ("Nothing to borrow!\n"));
+    if(!task) { /* it ended while the caller was about to wait for it */
         return(Wait(signals));
     }
 
-    NewList(&borrows);
-    NewList(&reclaims);
-    XPRINTF(10, ("Borrowing %ld locks\n", cnt));
+    struct PsdLockLend pln;
+    pln.pln_Lender = thistask;
+    pln.pln_Borrower = task;
 
-    psi = (struct PsdSemaInfo *) ps->ps_DeadlockDebug.lh_Head;
-    while(psi->psi_Node.ln_Succ) {
-        moveowner = TRUE;
-        pls = psi->psi_LockSem;
-        if(pls->pls_Owner == thistask) {
-            // check if the target task is already waiting for that lock
-            // in this case, we simply remove our exclusive lock and let
-            // the other task catch it
-            prl = (struct PsdReadLock *) pls->pls_WaitQueue.lh_Head;
-            while(prl->prl_Node.ln_Succ) {
-                if(prl->prl_Task == task) {
-                    if(!prl->prl_IsExcl) {
-                        // if we hand over the excl lock, we have to make sure that the exclusiveness is kept
-                        // and no other thread may catch it while it is shared.
-                        // hence we will need set this lock exclusive aswell
-                        // this no optimal solution, but it guarantees the same
-                        // behaviour with pending lock and no pending lock
-                        prl->prl_IsExcl = TRUE;
-                        XPRINTF(10, ("Promo waiting lock to excl\n"));
-                    }
-                    // move shared lock to top of the list
-                    Remove(&prl->prl_Node);
-                    AddHead(&pls->pls_WaitQueue, &prl->prl_Node);
-                    if((pbl = (struct PsdBorrowLock *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdBorrowLock)))) {
-                        pbl->pbl_LockSem = pls;
-                        pbl->pbl_ExclLockCount = pls->pls_ExclLockCount;
-                        AddTail(&reclaims, &pbl->pbl_Node);
-
-                        // unlock exclusive lock
-                        pls->pls_ExclLockCount = 0;
-                        pls->pls_Owner = NULL;
-                        Signal(task, SIGF_SINGLE);
-                        XPRINTF(10, ("Waiting lock 0x%08lx transfer\n", pls));
-                    }
-                    moveowner = FALSE;
-                    break;
-                }
-                prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ;
-            }
-            if(moveowner) {
-                if((pbl = (struct PsdBorrowLock *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdBorrowLock)))) {
-                    pbl->pbl_LockSem = pls;
-                    pbl->pbl_ExclLockCount = pls->pls_ExclLockCount;
-                    AddTail(&borrows, &pbl->pbl_Node);
-                    pls->pls_Owner = task;
-                    XPRINTF(10, ("Lock 0x%08lx transfer\n", pls));
-                }
-            }
-        }
-        if(pls->pls_SharedLockCount) {
-            prl = (struct PsdReadLock *) pls->pls_ReadLocks.lh_Head;
-            do {
-                if(prl->prl_Task == thistask) {
-                    // check if target task is waiting for this task
-                    struct PsdReadLock *prl2 = (struct PsdReadLock *) pls->pls_WaitQueue.lh_Head;
-                    while(prl2->prl_Node.ln_Succ) {
-                        if(prl2->prl_Task == task) {
-                            // move lock to top of the list
-                            Remove(&prl2->prl_Node);
-                            AddHead(&pls->pls_WaitQueue, &prl2->prl_Node);
-                            if((pbl = (struct PsdBorrowLock *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdBorrowLock)))) {
-                                pbl->pbl_LockSem = pls;
-                                pbl->pbl_ReadLock = prl;
-                                pbl->pbl_Count = prl->prl_Count;
-                                AddHead(&reclaims, &pbl->pbl_Node);
-
-                                // unlock shared lock
-                                Remove(&prl->prl_Node);
-                                FreePooled(ps->ps_SemaMemPool, prl, sizeof(struct PsdReadLock));
-                                pls->pls_SharedLockCount--;
-                                Signal(task, SIGF_SINGLE);
-                            }
-                            moveowner = FALSE;
-                            XPRINTF(10, ("Waiting shared lock 0x%08lx transfer\n", pls));
-                            break;
-                        }
-                        prl2 = (struct PsdReadLock *) prl2->prl_Node.ln_Succ;
-                    }
-                    if(moveowner) {
-                        // check if target task already has a shared lock on this
-                        prl2 = (struct PsdReadLock *) pls->pls_ReadLocks.lh_Head;
-                        do {
-                            if(prl2->prl_Task == task) {
-                                if((pbl = (struct PsdBorrowLock *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdBorrowLock)))) {
-                                    // we redirect to this other lock
-                                    pbl->pbl_LockSem = pls;
-                                    pbl->pbl_ReadLock = prl2;
-                                    pbl->pbl_Count = prl->prl_Count; // save the old lock count
-                                    AddTail(&borrows, &pbl->pbl_Node);
-
-                                    // unlock shared lock
-                                    Remove(&prl->prl_Node);
-                                    FreePooled(ps->ps_SemaMemPool, prl, sizeof(struct PsdReadLock));
-                                    pls->pls_SharedLockCount--;
-                                    // just increase lockcount, so a split occurs automatically
-                                    prl2->prl_Count += pbl->pbl_Count;
-                                }
-                                XPRINTF(10, ("Already locked 0x%08lx transfer\n", pls));
-                                moveowner = FALSE;
-                                break;
-                            }
-                        } while((prl2 = (struct PsdReadLock *) prl2->prl_Node.ln_Succ)->prl_Node.ln_Succ);
-                    }
-                    if(moveowner) {
-                        if((pbl = (struct PsdBorrowLock *) AllocPooled(ps->ps_SemaMemPool, sizeof(struct PsdBorrowLock)))) {
-                            pbl->pbl_LockSem = pls;
-                            pbl->pbl_ReadLock = prl;
-                            pbl->pbl_Count = prl->prl_Count;
-                            AddTail(&borrows, &pbl->pbl_Node);
-                            prl->prl_Task = task;
-                            XPRINTF(10, ("Std lock 0x%08lx transfer\n", pls));
-                        }
-                    }
-                    break;
-                }
-            } while((prl = (struct PsdReadLock *) prl->prl_Node.ln_Succ)->prl_Node.ln_Succ);
-        }
-        psi = (struct PsdSemaInfo *) psi->psi_Node.ln_Succ;
+    Forbid();
+    AddTail(&ps->ps_LockLends, &pln.pln_Node);
+    ps->ps_NumLockLends++;
+    /* the borrower, or a task it waits for, may be waiting for one of the locks */
+    struct PsdLockSem *pls = (struct PsdLockSem *) ps->ps_LockSems.lh_Head;
+    while(pls->pls_Node.ln_Succ) {
+        pWakeWaiters(pls);
+        pls = (struct PsdLockSem *) pls->pls_Node.ln_Succ;
     }
 
-    sigmask = Wait(signals);
+    ULONG sigmask = Wait(signals);
 
-    // try to get moved locks back first
-    pbl = (struct PsdBorrowLock *) borrows.lh_Head;
-    while(pbl->pbl_Node.ln_Succ) {
-        Remove(&pbl->pbl_Node);
-        pls = pbl->pbl_LockSem;
-        if(pbl->pbl_ExclLockCount) {
-            if(pbl->pbl_ExclLockCount == pls->pls_ExclLockCount) {
-                // all fine, other task didn't use the locks or returned them already
-                pls->pls_Owner = thistask;
-                FreePooled(ps->ps_SemaMemPool, pbl, sizeof(struct PsdBorrowLock));
-            } else {
-                // okay, bad thing, release lock and try to obtain it again -- eventually the other task should free the lock again
-                pls->pls_ExclLockCount -= pbl->pbl_ExclLockCount;
-                AddTail(&reclaims, &pbl->pbl_Node);
-            }
-        } else {
-            if(pls->pls_Owner == task) {
-                // oh, damn. The other task converted our shared lock into an exclusive lock --
-                // we cannot claim this back right now. This gets tricky now.
-                if(pbl->pbl_Count == pbl->pbl_ReadLock->prl_Count) {
-                    // luckily, the count didn't change, so we just release the shared lock and requeue us into the reclaim list
-                    Remove(&pbl->pbl_ReadLock->prl_Node);
-                    FreePooled(ps->ps_SemaMemPool, pbl->pbl_ReadLock, sizeof(struct PsdReadLock));
-                    pbl->pbl_ReadLock = NULL;
-                    pls->pls_SharedLockCount--; // should turn to 0
-                } else {
-                    // can it get worse? obviously, the alien task also has added some read locks
-                    // this means we need to split up!
-                    // therefore we leave a few lock counts and requeue
-                    pbl->pbl_ReadLock->prl_Count -= pbl->pbl_Count;
-                    pbl->pbl_ReadLock = NULL;
-                }
-                AddHead(&reclaims, &pbl->pbl_Node);
-            } else {
-                if(pbl->pbl_Count == pbl->pbl_ReadLock->prl_Count) {
-                    // the count didn't change, just so just change owner
-                    pbl->pbl_ReadLock->prl_Task = thistask;
-                    FreePooled(ps->ps_SemaMemPool, pbl, sizeof(struct PsdBorrowLock));
-                } else {
-                    // the alien task still has some read locks
-                    // this means we need to split up!
-                    // therefore we leave a few lock counts and requeue
-                    pbl->pbl_ReadLock->prl_Count -= pbl->pbl_Count;
-                    pbl->pbl_ReadLock = NULL;
-                    AddHead(&reclaims, &pbl->pbl_Node);
-                }
-            }
-        }
-        pbl = (struct PsdBorrowLock *) borrows.lh_Head;
-    }
-
-    // try to reclaim released locks
-    pbl = (struct PsdBorrowLock *) reclaims.lh_Head;
-    while(pbl->pbl_Node.ln_Succ) {
-        Remove(&pbl->pbl_Node);
-        pls = pbl->pbl_LockSem;
-        while(pbl->pbl_Count) {
-            pLockSemShared(ps, pls);
-            --pbl->pbl_Count;
-        }
-        while(pbl->pbl_ExclLockCount) {
-            pLockSemExcl(ps, pls);
-            --pbl->pbl_ExclLockCount;
-        }
-        FreePooled(ps->ps_SemaMemPool, pbl, sizeof(struct PsdBorrowLock));
-        pbl = (struct PsdBorrowLock *) reclaims.lh_Head;
-    }
+    pReclaimLocks(ps, thistask);
+    Remove(&pln.pln_Node);
+    ps->ps_NumLockLends--;
     Permit();
-
     return(sigmask);
 }
 /* \\\ */
@@ -1604,6 +1545,75 @@ struct PsdDescriptor * (psdFindDescriptorA)(struct PsdDevice * pd asm("a0"), str
 
 /* *** Device *** */
 
+/* /// "pLockDeviceAwake()" */
+/**
+ * pLockDeviceAwake - write-lock a device and wake it if it is suspended
+ * @ps: library base
+ * @pd: the device
+ *
+ * For work that needs the device awake and is not a transfer, which wakes it
+ * by itself (pTransferBegin).  A suspend holds the same lock from its first
+ * step to its last, so the device stays awake until it is unlocked.  It is
+ * woken under the lock, which the parent hub's task borrows meanwhile.  A
+ * device that is gone is only locked: there is nothing to wake, and the hub's
+ * task may be waiting for this very task to let go of it.
+ *
+ * Return: FALSE if the device did not wake up.  It is locked either way.
+ */
+static BOOL pLockDeviceAwake(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    psdLockWriteDevice(pd);
+    if(!(pd->pd_Flags & PDFF_CONNECTED)) {
+        return TRUE;
+    }
+    return psdResumeDevice(pd); /* TRUE at once if it is awake */
+}
+/* \\\ */
+
+/* /// "pLockListedDevice()" */
+/**
+ * pLockListedDevice - write-lock a device found on the lists, if it is still there
+ * @ps: library base
+ * @pd: the device, found under PBase, which the caller has dropped since
+ *
+ * Nobody waits for a device's lock with PBase held: whoever has the lock may be
+ * waiting for a hub's task, and that for PBase, to unlink a device it frees.
+ * So the device can go before its lock comes, and is looked up again.  Once it
+ * is locked and listed it stays valid until it is unlocked, as a free unlinks
+ * it first and then waits for the lock.
+ *
+ * Return: FALSE if the device is gone.  It is not locked then.
+ */
+static BOOL pLockListedDevice(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    psdLockWriteDevice(pd);
+    psdLockReadPBase();
+    BOOL listed = pIsDeviceStillValid(ps, pd);
+    psdUnlockPBase();
+    if(!listed) {
+        psdUnlockDevice(pd);
+    }
+    return listed;
+}
+/* \\\ */
+
+/* /// "pIsDeviceFreed()" */
+/**
+ * pIsDeviceFreed - test whether a device has been freed
+ * @pd: the device, locked by the caller
+ *
+ * The structure outlives the device, but its configurations and interfaces do
+ * not.  A caller that waited for the device's lock, or lent it to the hub's task
+ * meanwhile, asks before it touches an interface again.
+ *
+ * Return: TRUE if its configurations and interfaces are gone
+ */
+static BOOL pIsDeviceFreed(struct PsdDevice *pd)
+{
+    return pd->pd_Configs.lh_Head->ln_Succ ? FALSE : TRUE;
+}
+/* \\\ */
+
 /* /// "pFreeBindings()" */
 void pFreeBindings(struct PsdBase * ps, struct PsdDevice *pd)
 {
@@ -1661,6 +1671,9 @@ void pFreeDevice(struct PsdBase * ps, struct PsdDevice *pd)
             pFreeConfig(pc);
             pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
         }
+        /* the device structure outlives this, and a suspend that was waiting
+           for the hub's task still rolls back on it */
+        pd->pd_CurrentConfig = NULL;
 
         pdd = (struct PsdDescriptor *) pd->pd_Descriptors.lh_Head;
         while(pdd->pdd_Node.ln_Succ) {
@@ -1700,6 +1713,8 @@ void pFreeDevice(struct PsdBase * ps, struct PsdDevice *pd)
 }
 /* \\\ */
 
+static void pFailHeldTransfers(struct PsdBase *ps, struct PsdDevice *pd);
+
 /* /// "psdFreeDevice()" */
 void (psdFreeDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
@@ -1722,6 +1737,7 @@ void (psdFreeDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a
     psdUnlockPBase();
 
     psdLockWriteDevice(pd);
+    pFailHeldTransfers(ps, pd);
 
     /* Inform all ISO handlers about the device going offline */
     prt = (struct PsdRTIsoHandler *) pd->pd_RTIsoHandlers.lh_Head;
@@ -2743,7 +2759,9 @@ static const struct PsdHCDOps pLegacyHCDOps =
  * The ops travel through the regular pipe machinery (pSubmitPipeReq/
  * psdWaitPipe) so they work from any task and honor quick-I/O.  They are
  * housekeeping, not device IO: they never call pActivityBegin(), so they can
- * never End - no pd_IOBusyCount, no pd_LastActivity stamp.
+ * never End - no pd_IOBusyCount, no pd_LastActivity stamp.  Nor does one wake a
+ * suspended device: the ops that change the endpoint set and need it awake run
+ * under pLockDeviceAwake().
  */
 
 static void pSubmitPipeReq(struct PsdPipe *pp, struct IORequest *ioreq, struct PsdBase *ps);
@@ -2767,6 +2785,31 @@ static LONG pCtxDoOp(struct PsdBase *ps, struct PsdPipe *pp, UWORD cmd, APTR op,
     sio->io_Offset = 0;
     pSubmitPipeReq(pp, (struct IORequest *) sio, ps);
     return(psdWaitPipe(pp));
+}
+
+/**
+ * pCtxDoConfigureEndpoints - have the HCD add and drop endpoints, device awake
+ * @ps: library base
+ * @pp: an EP0 pipe of the device
+ * @ceo: the endpoints to add and to drop
+ *
+ * The first step of an alternate setting switch, ahead of the SET_INTERFACE
+ * transfer, so often the first thing a program causes on an idle device, and
+ * nothing has woken a suspended one yet.  Plugged into a root port, its port
+ * is in U3, where the onboard controller of the BCM2711 never completes the
+ * command; behind a hub only the hub's port sleeps, and the command goes
+ * through.  A device that does not wake up is tried all the same.
+ *
+ * Return: 0 or the UHIOERR_#? the op failed with.
+ */
+static LONG pCtxDoConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, struct UhcdConfigureEndpoints *ceo)
+{
+    struct PsdDevice *pd = pp->pp_Device;
+
+    pLockDeviceAwake(ps, pd);
+    LONG ioerr = pCtxDoOp(ps, pp, NSCMD_USB_CONFIGURE_ENDPOINTS, ceo, sizeof(*ceo));
+    psdUnlockDevice(pd);
+    return(ioerr);
 }
 
 /* Lifecycle ops without a caller-supplied pipe (update-hub from psdSetAttrs,
@@ -3007,7 +3050,7 @@ static LONG pContextConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, U
     ceo.ceo_NumAdd = cnt;
     ceo.ceo_Add = eds;
 
-    ioerr = pCtxDoOp(ps, pp, NSCMD_USB_CONFIGURE_ENDPOINTS, &ceo, sizeof(ceo));
+    ioerr = pCtxDoConfigureEndpoints(ps, pp, &ceo);
     if(!ioerr && cnt) {
         /* the HCD wrote each added endpoint's submit token into eds[];
            same deterministic walk as the fill above */
@@ -3087,7 +3130,7 @@ static LONG pContextSetInterface(struct PsdBase *ps, struct PsdPipe *pp, struct 
     ceo.ceo_NumDrop = ndrop;
     ceo.ceo_DropAddresses = drops;
 
-    ioerr = pCtxDoOp(ps, pp, NSCMD_USB_CONFIGURE_ENDPOINTS, &ceo, sizeof(ceo));
+    ioerr = pCtxDoConfigureEndpoints(ps, pp, &ceo);
     if(!ioerr && nadd) {
         /* the HCD wrote each added endpoint's submit token into eds[] */
         cnt = 0;
@@ -3147,6 +3190,26 @@ static void pContextDestroyDevice(struct PsdBase *ps, struct PsdDevice *pd)
     }
 }
 
+/**
+ * pCtxDoStreams - have the HCD allocate or free an endpoint's streams, device awake
+ * @ps: library base
+ * @pd: the device
+ * @cmd: NSCMD_USB_ALLOC_STREAMS or NSCMD_USB_FREE_STREAMS
+ * @sto: the endpoint and the number of streams
+ *
+ * Either op has the controller configure the endpoint anew, so the device is
+ * awake for it, as in pCtxDoConfigureEndpoints().
+ *
+ * Return: 0 or the UHIOERR_#? the op failed with.
+ */
+static LONG pCtxDoStreams(struct PsdBase *ps, struct PsdDevice *pd, UWORD cmd, struct UhcdStreams *sto)
+{
+    pLockDeviceAwake(ps, pd);
+    LONG ioerr = pCtxDoOpOnDevice(ps, pd, cmd, sto, sizeof(*sto));
+    psdUnlockDevice(pd);
+    return(ioerr);
+}
+
 /* SS bulk streams (UAS).  Ensure the HCD holds stream rings for ids 1..maxid
    on this endpoint before stream-tagged transfers start; free them when the
    last stream user goes away.  Gated on the driver's NSD list - a driver
@@ -3170,7 +3233,7 @@ static void pCtxFreeStreams(struct PsdBase *ps, struct PsdEndpoint *pep)
     sto.sto_EpAddress = (UBYTE) (pep->pep_EPNum | (pep->pep_Direction ? 0x80 : 0x00));
     sto.sto_Pad = 0;
     sto.sto_NumStreams = 0;
-    pCtxDoOpOnDevice(ps, pd, NSCMD_USB_FREE_STREAMS, &sto, sizeof(sto));
+    pCtxDoStreams(ps, pd, NSCMD_USB_FREE_STREAMS, &sto);
 }
 
 static void pCtxEnsureStreams(struct PsdBase *ps, struct PsdEndpoint *pep, UWORD maxid)
@@ -3202,7 +3265,7 @@ static void pCtxEnsureStreams(struct PsdBase *ps, struct PsdEndpoint *pep, UWORD
     sto.sto_EpAddress = (UBYTE) (pep->pep_EPNum | (pep->pep_Direction ? 0x80 : 0x00));
     sto.sto_Pad = 0;
     sto.sto_NumStreams = maxid;
-    ioerr = pCtxDoOpOnDevice(ps, pd, NSCMD_USB_ALLOC_STREAMS, &sto, sizeof(sto));
+    ioerr = pCtxDoStreams(ps, pd, NSCMD_USB_ALLOC_STREAMS, &sto);
     if(ioerr) {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                        "ALLOC_STREAMS (EP 0x%02lx, %ld streams) failed: %s (%ld), staying single-ring.",
@@ -3746,12 +3809,20 @@ static void pCollectEjectBindings(struct PsdDevice *pd, struct EjectBindings *eb
 /* \\\ */
 
 /* /// "pSuspendRefusal()" */
-/* Why psdSuspendDevice() would refuse this device before touching anything,
-   or NULL.  Shared with psdGetAttrsA(DA_CanSuspend) so a GUI greys its button
-   on exactly the conditions the call itself checks - hence defined this early.
-   Only the static refusals: a class that is busy or declines, and the
-   application-binding rule, depend on the moment and on pgc_ForceSuspend, and
-   still surface from psdSuspendBindings(). */
+/**
+ * pSuspendRefusal - tell why psdSuspendDevice() would refuse a device outright
+ * @pd: the device
+ *
+ * Before it touches anything, that is.  Shared with psdGetAttrsA(DA_CanSuspend)
+ * so a GUI greys its button on exactly the conditions the call itself checks -
+ * hence defined this early.  A class that is busy or declines, and the
+ * application-binding rule, depend on the moment and on pgc_ForceSuspend, and
+ * still surface from psdSuspendBindings().  The hub class asks too, right before
+ * it parks the port: not when a transfer or a class scan already wants the
+ * device awake.
+ *
+ * Return: the reason for the log, or NULL if it would not
+ */
 static STRPTR pSuspendRefusal(struct PsdDevice *pd)
 {
     if(pd->pd_Hardware->phw_ContextBackend &&
@@ -3765,6 +3836,9 @@ static STRPTR pSuspendRefusal(struct PsdDevice *pd)
         /* only the parent hub class can park the port (UCM_HubSuspendDevice);
            a root device (no hub) is suspended by the core itself */
         return "its hub has no class binding";
+    }
+    if(pd->pd_Suspending && pd->pd_WakeWanted) {
+        return "a transfer started";
     }
     return NULL;
 }
@@ -4896,6 +4970,9 @@ BOOL (psdSuspendBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps a
                                     return FALSE;
                                 } else {
                                     psdReleaseIfBinding(pif);
+                                    if(pIsDeviceFreed(pd)) {
+                                        return FALSE;
+                                    }
                                 }
                             } else {
                                 psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
@@ -4963,6 +5040,18 @@ static void pArmRemoteWakeup(struct PsdBase *ps, struct PsdDevice *pd)
 /* \\\ */
 
 /* /// "psdSuspendDevice()" */
+/**
+ * psdSuspendDevice - put a device to sleep
+ * @pd: the device (A0)
+ * @ps: library base (A6)
+ *
+ * In this order: the bindings stop, remote wake is armed, the endpoint rings are
+ * quiesced, and the parent hub's class parks the port.  A root device has no port:
+ * it only gets the flag.  If a step fails, or a transfer starts meanwhile, the
+ * device is brought back up.
+ *
+ * Return: TRUE if the device is asleep
+ */
 BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
     struct PsdUsbClass *puc;
@@ -4971,19 +5060,33 @@ BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm
     BOOL ok = FALSE;        /* no step has failed yet; each runs only while set.
                                Returned: the device is suspended */
     BOOL agreed = FALSE;    /* the bindings agreed to suspend */
-    BOOL marked = FALSE;    /* pd_Suspending raised, to be lowered at the end */
-    BOOL parked = FALSE;    /* the parent hub was asked to park the port */
     BOOL calledoff = FALSE; /* a transfer started: not a failure */
 
     KPRINTF(5, ("psdSuspendDevice(0x%08lx)\n", pd));
     if(pd) {
+        /* One lock from the first question to the last step.  A task holds
+           it for a whole series of transfers - an alternate setting switch,
+           the restore after a reset - and finds the device awake or suspended,
+           never halfway: there its transfer would wait on a quiesced ring for
+           the wake at the end of the suspend (pTransferBegin), and the suspend
+           for its lock.  The hub's task, which parks the port, borrows it. */
+        psdLockWriteDevice(pd);
         if(pd->pd_Flags & PDFF_SUSPENDED) {
+            psdUnlockDevice(pd);
             return TRUE;
+        }
+        if(pd->pd_Suspending || !(pd->pd_Flags & PDFF_CONNECTED)) {
+            /* this is the hub's task, suspending the whole hub, and a suspend
+               of the device is waiting for it to park the port; or the device
+               was unplugged while this task waited for the lock */
+            psdUnlockDevice(pd);
+            return FALSE;
         }
         STRPTR refusal = pSuspendRefusal(pd);
         if(refusal) {
             /* refused before the bindings stop, so there is nothing to roll
                back: degrade by keeping the device awake */
+            psdUnlockDevice(pd);
             psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                            "Cannot suspend '%s': %s.",
                            pd->pd_ProductStr, refusal);
@@ -4991,9 +5094,7 @@ BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm
         }
         hubpd = pd->pd_Hub;
 
-        psdLockWriteDevice(pd);
         ok = agreed = psdSuspendBindings(pd);
-        psdUnlockDevice(pd);
         if(ok && hubpd) {
             /* wake arming needs a live EP0 - before the ring quiesce below.
                Skipped for a root hub: its EP0 is emulated inside the HCD and
@@ -5010,7 +5111,6 @@ BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm
                own transfers are done by now, and after the bindings, so a
                hub's suspend of its ports over its own EP0 does not count. */
             pd->pd_Suspending = TRUE;
-            marked = TRUE;
             __asm__ __volatile__("" ::: "memory");
             if(pd->pd_IOBusyCount) {
                 ok = FALSE;
@@ -5031,12 +5131,9 @@ BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm
                device is not suspended, however well the steps above went. */
             ok = FALSE;
             if(hubpd) {
-                psdLockReadDevice(pd);
                 if((binding = hubpd->pd_DevBinding) && (puc = hubpd->pd_ClsBinding)) {
-                    parked = TRUE;
                     ok = usbDoMethod(UCM_HubSuspendDevice, binding, pd);
                 }
-                psdUnlockDevice(pd);
             } else {
                 /* Root hub: there is no parent hub to park a port on and no
                    upstream link to drive to U3, so "suspended" means the whole
@@ -5062,7 +5159,15 @@ BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm
                 ok = TRUE;
             }
         }
+        /* collected under Forbid(), as pTransferBegin() leaves it */
+        Forbid();
+        pd->pd_Suspending = FALSE;
+        BOOL wake = pd->pd_WakeWanted;
+        pd->pd_WakeWanted = FALSE;
+        Permit();
+
         if(!ok) {
+            calledoff |= wake; /* the hub's task found the wake asked for already */
             /* Roll back. Any failure above - a binding that refused halfway
                through psdSuspendBindings(), a failed ring quiesce, a parent hub
                with no class binding, a hub that could not park the port - leaves
@@ -5073,44 +5178,19 @@ BOOL (psdSuspendDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm
                the idle sweep zeroes pd_LastActivity after every attempt while
                the suspended bindings issue no IO to re-stamp it, so the device
                is never revisited.
-               This must run OUTSIDE the device lock: psdResumeBindings() can
-               reach psdHubReleaseDevBinding(), which takes psdLockWriteDevice()
-               on this same device, and a shared->exclusive promotion only
-               succeeds for the sole reader. */
-            if(parked && (hubpd->pd_Flags & PDFF_CONNECTED)) {
-                /* the park may have been delivered even though the transfer
-                   reported an error - unpark before resuming. A port never
-                   asked to park (a refusal, a failed quiesce, a suspend called
-                   off) is left alone, and so is a hub that is already gone: it
-                   would only cost another timeout. A root hub has no parent to
-                   unpark. */
-                psdLockReadDevice(pd);
-                if((binding = hubpd->pd_DevBinding) && (puc = hubpd->pd_ClsBinding)) {
-                    usbDoMethod(UCM_HubResumeDevice, binding, pd);
-                }
-                psdUnlockDevice(pd);
-            }
-            /* psdResumeBindings() re-issues SET_SUSPEND(0) itself and is
-               idempotent, so it is the whole binding + ring rollback. */
+               psdResumeBindings() re-issues SET_SUSPEND(0) itself and is
+               idempotent, so it is the whole binding + ring rollback, and what
+               a transfer that saw the mark is waiting for. */
             psdResumeBindings(pd);
-        }
-
-        if(marked) {
+        } else if(wake && psdResumeDevice(pd)) {
             /* A transfer that started while the device was being suspended
                waits on a quiesced ring: wake the device for it, and report it
                awake - a hub suspending its ports must not park itself above
-               it.  After a roll back it is running already.  Collected under
-               Forbid(), as pTransferBegin() leaves it. */
-            Forbid();
-            pd->pd_Suspending = FALSE;
-            BOOL wake = pd->pd_WakeWanted;
-            pd->pd_WakeWanted = FALSE;
-            Permit();
-            if(wake && ok && psdResumeDevice(pd)) {
-                ok = FALSE;
-                calledoff = TRUE;
-            }
+               it. */
+            ok = FALSE;
+            calledoff = TRUE;
         }
+        psdUnlockDevice(pd);
     }
     /* A binding that would not have it has said so itself
        (psdSuspendBindings); a transfer that called it off is no failure;
@@ -5155,6 +5235,90 @@ static void pRequestRefusedRelease(struct PsdBase *ps)
 }
 /* \\\ */
 
+/* /// "pRestartEndpoints()" */
+/**
+ * pRestartEndpoints - restart the endpoint rings a suspend has quiesced
+ * @ps: library base
+ * @pd: the device, its link back in U0
+ *
+ * Nothing to do on a legacy HCD, and harmless if the rings were never quiesced.
+ */
+static void pRestartEndpoints(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    struct PsdHardware *phw = pd->pd_Hardware;
+
+    if(phw->phw_ContextBackend &&
+       (phw->phw_CtxCmdMask & UHCD_CTXCMD_BIT(NSCMD_USB_SET_SUSPEND)) &&
+       pd->pd_Handle) {
+        struct UhcdSetSuspend sso;
+        memset(&sso, 0, sizeof(sso));
+        sso.sso_DeviceHandle = pd->pd_Handle;
+        pCtxDoOpOnDevice(ps, pd, NSCMD_USB_SET_SUSPEND, &sso, sizeof(sso));
+    }
+}
+/* \\\ */
+
+/* /// "pFailHeldTransfers()" */
+/**
+ * pFailHeldTransfers - have the transfers fail that a suspend keeps back
+ * @ps: library base
+ * @pd: the device, write-locked by the caller, being released or freed
+ *
+ * A transfer that found the device suspended, or being suspended, waits on a
+ * quiesced ring for the wake.  Nobody wakes a device that was unplugged, so its
+ * rings run again: the transfer fails there, and its task can end.
+ */
+static void pFailHeldTransfers(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    if(pd->pd_Suspending || (pd->pd_Flags & PDFF_SUSPENDED)) {
+        pRestartEndpoints(ps, pd);
+    }
+}
+/* \\\ */
+
+/* /// "pCallOffSuspend()" */
+/**
+ * pCallOffSuspend - have a device run that a suspend has only half suspended
+ * @ps: library base
+ * @pd: the device, write-locked by the caller
+ *
+ * A suspend holds the device's lock throughout, so only the hub's task finds
+ * one under way with the lock in hand: it has borrowed the lock, and the
+ * suspend waits for it to park the port, while it is at something else, a class
+ * scan or a release, that talks to the device.  On the quiesced rings that
+ * would wait for a wake that only comes once the port is parked.  So the rings
+ * run again, and the suspend wakes the device when it has parked it.
+ */
+static void pCallOffSuspend(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    if(pd->pd_Suspending) {
+        pd->pd_WakeWanted = TRUE;
+        pRestartEndpoints(ps, pd);
+    }
+}
+/* \\\ */
+
+/* /// "pIsHubReleased()" */
+/**
+ * pIsHubReleased - test whether a hub above a device is being released
+ * @pd: the device
+ *
+ * A hub's binding field is cleared before its class is called to let go of it,
+ * and that class frees every device behind the hub.
+ *
+ * Return: TRUE if a hub on the way up to the root has no binding
+ */
+static BOOL pIsHubReleased(struct PsdDevice *pd)
+{
+    while((pd = pd->pd_Hub)) {
+        if(!pd->pd_DevBinding) {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+/* \\\ */
+
 /* /// "psdResumeBindings()" */
 BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
@@ -5165,18 +5329,16 @@ BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps as
 
     KPRINTF(5, ("psdResumeBindings(0x%08lx)\n", pd));
     if(pd) {
-        if(pd->pd_Hardware->phw_ContextBackend &&
-           (pd->pd_Hardware->phw_CtxCmdMask & UHCD_CTXCMD_BIT(NSCMD_USB_SET_SUSPEND)) &&
-           pd->pd_Handle) {
-            /* the link is back in U0 - software resume AND device remote wake
-               both funnel through here (the hub classes call this directly on
-               a detected wake) - so restart the endpoint rings quiesced by
-               SET_SUSPEND(1) before the bindings start talking; idempotent if
-               they never were quiesced */
-            struct UhcdSetSuspend sso;
-            memset(&sso, 0, sizeof(sso));
-            sso.sso_DeviceHandle = pd->pd_Handle;
-            pCtxDoOpOnDevice(ps, pd, NSCMD_USB_SET_SUSPEND, &sso, sizeof(sso));
+        /* the link is back in U0 - software resume AND device remote wake
+           both funnel through here (the hub classes call this directly on
+           a detected wake) - so restart the endpoint rings quiesced by
+           SET_SUSPEND(1) before the bindings start talking */
+        pRestartEndpoints(ps, pd);
+        if(pd->pd_Resuming) {
+            /* the hub's task has seen the device wake by itself while a resume
+               of it waits for that task; the resume tells the bindings
+               (pResumeDevice) */
+            return(TRUE);
         }
         /* The link power sweep skips suspended devices - it would wake them
            through psdDoPipe()'s auto-resume - so a policy change that landed
@@ -5192,7 +5354,9 @@ BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps as
            binding's own task, whose first transfer after a suspend wakes the
            device (pTransferBegin), and a class's release stops that task and
            waits for it to end. The binding is marked, and the event task
-           releases it (pReleaseRefusedBindings). */
+           releases it (pReleaseRefusedBindings).  Not behind a hub that is
+           being released: the device goes with it, and the class scan that
+           follows would bind the hub again. */
         if(pd->pd_DevBinding) {
             if(!(pd->pd_Flags & PDFF_APPBINDING)) {
                 if((puc = pd->pd_ClsBinding)) {
@@ -5221,7 +5385,7 @@ BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps as
                 pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
             }
         }
-        if(refused) {
+        if(refused && !pIsHubReleased(pd)) {
             pRequestRefusedRelease(ps);
         }
     }
@@ -5229,46 +5393,91 @@ BOOL (psdResumeBindings)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps as
 }
 /* \\\ */
 
-/* /// "psdResumeDevice()" */
-BOOL (psdResumeDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
+/* /// "pResumeDevice()" */
+/**
+ * pResumeDevice - wake a suspended device
+ * @ps: library base
+ * @pd: the device
+ * @tell: TRUE to resume its bindings too, FALSE if its only one is about to be
+ *        released
+ *
+ * One lock for the whole resume, as for the suspend; the hub's task, which
+ * unparks the port, borrows it.  With a chain of sleeping hubs the resume of a
+ * hub can come round to itself: the hub's own task wakes the hub to reach a
+ * device behind it, its parent hub's task finds its own hub asleep, and waking
+ * that resumes everything below.  The inner resume (pd_Resuming) then unparks
+ * the port and leaves the bindings to the outer one: the hub's class is told on
+ * the hub's task, and that is waiting for the outer one to finish.
+ *
+ * Return: TRUE if the device is awake
+ */
+static BOOL pResumeDevice(struct PsdBase *ps, struct PsdDevice *pd, BOOL tell)
 {
-    struct PsdUsbClass *puc;
-    struct PsdDevice *hubpd;
-    APTR binding;
-    BOOL res = FALSE;
+    if(!(pd->pd_Flags & PDFF_SUSPENDED)) {
+        return TRUE;
+    }
+    if(!(pd->pd_Flags & PDFF_CONNECTED)) {
+        /* do not even wait for the lock: the hub's task has it, and lends it to
+           one task of the class at a time */
+        return FALSE;
+    }
+    psdLockWriteDevice(pd);
+    if(!(pd->pd_Flags & PDFF_SUSPENDED) || !(pd->pd_Flags & PDFF_CONNECTED)) {
+        /* woken by another task, or unplugged, while this one waited for the
+           lock */
+        BOOL connected = (pd->pd_Flags & PDFF_CONNECTED) ? TRUE : FALSE;
+        psdUnlockDevice(pd);
+        return connected;
+    }
+    BOOL inner = pd->pd_Resuming;
+    pd->pd_Resuming = TRUE;
 
-    KPRINTF(5, ("psdResumeDevice(0x%08lx)\n", pd));
-    if(pd) {
-        if(!(pd->pd_Flags & PDFF_SUSPENDED)) {
-            return(TRUE);
+    struct PsdDevice *hubpd = pd->pd_Hub;
+    if(hubpd) {
+        struct PsdUsbClass *puc;
+        APTR binding;
+        if((binding = hubpd->pd_DevBinding) && (puc = hubpd->pd_ClsBinding)) {
+            usbDoMethod(UCM_HubResumeDevice, binding, pd);
         }
-        hubpd = pd->pd_Hub;
-        if(hubpd) {
-            psdLockWriteDevice(pd);
-            if((binding = hubpd->pd_DevBinding) && (puc = hubpd->pd_ClsBinding)) {
-                res = usbDoMethod(UCM_HubResumeDevice, binding, pd);
-            }
-            psdUnlockDevice(pd);
-        } else {
-            /* Root hub: the mirror of the suspend branch, except that the flag
-               is cleared FIRST.  psdResumeBindings() below reaches
-               UCM_AttemptResumeDevice in the hub class, which unparks every
-               child port with control transfers on THIS device's EP0 pipe - and
-               psdDoPipe() transparently resumes a PDFF_SUSPENDED device, so with
-               the flag still set that would recurse straight back in here. */
-            psdSetAttrs(PGA_DEVICE, pd, DA_IsSuspended, FALSE, TAG_END);
-            psdSendEvent(EHMB_DEVRESUMED, pd, NULL);
-            res = TRUE;
-        }
-
-        if(res) {
-            /* the ctx ring restart (SET_SUSPEND(0)) lives in psdResumeBindings,
-               shared with the hub classes' remote-wake path */
+    } else {
+        /* Root hub: the mirror of the suspend branch, except that the flag
+           is cleared FIRST.  psdResumeBindings() below reaches
+           UCM_AttemptResumeDevice in the hub class, which unparks every
+           child port with control transfers on THIS device's EP0 pipe - and
+           psdDoPipe() transparently resumes a PDFF_SUSPENDED device, so with
+           the flag still set that would recurse straight back in here. */
+        psdSetAttrs(PGA_DEVICE, pd, DA_IsSuspended, FALSE, TAG_END);
+        psdSendEvent(EHMB_DEVRESUMED, pd, NULL);
+    }
+    /* the flag, not the method's answer: an inner resume may have woken it */
+    BOOL awake = !(pd->pd_Flags & PDFF_SUSPENDED);
+    if(!inner) {
+        pd->pd_Resuming = FALSE;
+        if(awake && tell) {
+            /* restarts the rings too, shared with the hub classes' remote-wake
+               path */
             psdResumeBindings(pd);
+        } else if(awake) {
+            pRestartEndpoints(ps, pd);
         }
     }
+    psdUnlockDevice(pd);
+    return awake;
+}
+/* \\\ */
 
-    return(res);
+/* /// "psdResumeDevice()" */
+/**
+ * psdResumeDevice - wake a suspended device and resume its bindings
+ * @pd: the device (A0)
+ * @ps: library base (A6)
+ *
+ * Return: TRUE if the device is awake
+ */
+BOOL (psdResumeDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
+{
+    KPRINTF(5, ("psdResumeDevice(0x%08lx)\n", pd));
+    return pd ? pResumeDevice(ps, pd, TRUE) : FALSE;
 }
 /* \\\ */
 
@@ -5339,9 +5548,12 @@ IPTR (psdSafeEjectDevice)(struct PsdDevice * pd asm("a0"), STRPTR busybuf asm("a
 /* \\\ */
 
 /* /// "psdResetDevice()" */
-/*
- * Full device reset without teardown:
- * hot-reset the port through the parent hub's class, re-address the preserved
+/**
+ * psdResetDevice - reset a device without tearing it down
+ * @pd: the device (A0)
+ * @ps: library base (A6)
+ *
+ * The steps: hot-reset the port through the parent hub's class, re-address the preserved
  * HCD handle (NSCMD_USB_RESET_DEVICE:
  * xHCI Reset Device + BSR=0 Address Device - every endpoint context but EP0
  * is dropped and everything in flight fails IOERR_ABORTED), then restore the
@@ -5350,9 +5562,8 @@ IPTR (psdSafeEjectDevice)(struct PsdDevice * pd asm("a0"), STRPTR busybuf asm("a
  * non-default alternate (the contexts already match it). A hub gets its wire
  * requests first, then its hub facts and endpoints (pEndpointsWaitForHub).
  *
- * A suspended device is woken first (psdResumeDevice), its bindings with it.
- * A suspend still under way is not waited for: the restore's first transfer
- * wakes the device once it has landed, as any transfer does (pTransferBegin).
+ * A suspended device is woken first, its bindings with it, and the device stays
+ * locked from there to the end, so no suspend gets in between (pLockDeviceAwake).
  *
  * Contract: the CALLER owns quiescence of its own traffic before calling -
  * everything still in flight is failed, not replayed.  Bindings survive; the
@@ -5360,9 +5571,10 @@ IPTR (psdSafeEjectDevice)(struct PsdDevice * pd asm("a0"), STRPTR busybuf asm("a
  * pep_Token are invalidated and re-minted by the configure step, so stream
  * users re-run their PPA_StreamID setup).
  *
- * FALSE = nothing happened or the device is lost: no context backend, the
- * HCD does not advertise NSCMD_USB_RESET_DEVICE, no handle, a root hub, or a
- * step failed.  The caller decides how to degrade.
+ * Return: TRUE if the device runs again.  FALSE if nothing happened or the
+ * device is lost: no context backend, the HCD does not advertise
+ * NSCMD_USB_RESET_DEVICE, no handle, a root hub, or a step failed.  The caller
+ * decides how to degrade.
  */
 BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
@@ -5394,7 +5606,8 @@ BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("
     hubpd = pd->pd_Hub;
 
     /* 0. wake a suspended device first, as Linux's usb_reset_device() does */
-    if((pd->pd_Flags & PDFF_SUSPENDED) && (!psdResumeDevice(pd))) {
+    if(!pLockDeviceAwake(ps, pd)) {
+        psdUnlockDevice(pd);
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
                        "Cannot reset device '%s': it does not wake up.",
                        pd->pd_ProductStr);
@@ -5403,18 +5616,15 @@ BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("
 
     /* 1. hot-reset the port; the hub class owns the port and the method runs
        in the hub task, so it cannot race that task's change processing */
-    psdLockReadDevice(pd);
     if((binding = hubpd->pd_DevBinding) && (puc = hubpd->pd_ClsBinding)) {
         res = usbDoMethod(UCM_HubResetPort, binding, pd);
     }
-    psdUnlockDevice(pd);
     if(!res) {
+        psdUnlockDevice(pd);
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
                        "Port reset for '%s' failed.", pd->pd_ProductStr);
         return FALSE;
     }
-
-    psdLockWriteDevice(pd);
 
     /* 2. re-address the preserved handle */
     memset(&rdo, 0, sizeof(rdo));
@@ -6302,6 +6512,10 @@ static inline void pActivityEnd(struct PsdPipe *pp, struct PsdBase *ps)
    one that finds it being suspended leaves pd_WakeWanted, and
    psdSuspendDevice() wakes the device the moment it is parked, the
    transfer waiting on the quiesced ring meanwhile.
+   A task that holds the device's lock could not wait for that wake, and does
+   not meet the mark: a suspend holds the lock for as long as the mark is up.
+   Only the hub's task can, which borrows the lock to park the port; before it
+   does anything else with the device it has the rings run (pCallOffSuspend).
    The transfer reads the mark before PDFF_SUSPENDED, the reverse of the
    suspend, which sets the flag (the park) before it lowers the mark: a mark
    read low and gone already means the flag is read set.  Read the other
@@ -6914,25 +7128,27 @@ void (psdCloseStream)(struct PsdPipeStream * pps asm("a1"), struct PsdBase * ps 
     if(pps->pps_Pipes) {
         for(cnt = 0; cnt < pps->pps_NumPipes; cnt++) {
             pp = pps->pps_Pipes[cnt];
-            //if(pp->pp_IOReq.iouh_Req.io_Message.mn_Node.ln_Type == NT_MESSAGE)
-            {
-                KPRINTF(1, ("Abort %ld\n", cnt));
-                psdAbortPipe(pp);
-                KPRINTF(1, ("Wait %ld\n", cnt));
-                psdWaitPipe(pp);
-            }
+            KPRINTF(1, ("Abort %ld\n", cnt));
+            psdAbortPipe(pp);
+            KPRINTF(1, ("Wait %ld\n", cnt));
+            psdWaitPipe(pp);
+        }
+    }
+    if(pps->pps_Endpoint && pps->pps_Endpoint->pep_StreamsAlloc) {
+        /* the pipe stream was the endpoint's stream user: release the HCD's
+           stream rings (idempotent; no-op after unplug).  Before the pipes go:
+           the last one of an unplugged device takes the endpoint with it */
+        pCtxFreeStreams(ps, pps->pps_Endpoint);
+    }
+    if(pps->pps_Pipes) {
+        for(cnt = 0; cnt < pps->pps_NumPipes; cnt++) {
             KPRINTF(1, ("Free %ld\n", cnt));
-            psdFreePipe(pp);
+            psdFreePipe(pps->pps_Pipes[cnt]);
         }
         psdFreeVec(pps->pps_Pipes);
         if((pps->pps_Flags & PSFF_OWNMSGPORT) && pps->pps_MsgPort) {
             DeleteMsgPort(pps->pps_MsgPort);
         }
-    }
-    if(pps->pps_Endpoint && pps->pps_Endpoint->pep_StreamsAlloc) {
-        /* the pipe stream was the endpoint's stream user: release the HCD's
-           stream rings (idempotent; no-op after unplug) */
-        pCtxFreeStreams(ps, pps->pps_Endpoint);
     }
     psdFreeVec(pps->pps_Buffer);
     ReleaseSemaphore(&pps->pps_AccessLock);
@@ -7770,6 +7986,105 @@ struct PsdUsbClass * (psdAddClass)(STRPTR name asm("a1"), ULONG vers asm("d0"), 
 }
 /* \\\ */
 
+/* /// "pFindIfBinding()" */
+/**
+ * pFindIfBinding - find an interface a class is bound to
+ * @pd: the device; the caller holds its lock or PBase
+ * @puc: the class, NULL for any
+ *
+ * Return: the first such interface of any configuration, or NULL
+ */
+static struct PsdInterface * pFindIfBinding(struct PsdDevice *pd, struct PsdUsbClass *puc)
+{
+    struct PsdConfig *pc;
+    struct PsdInterface *pif;
+
+    ForeachNode(&pd->pd_Configs, pc) {
+        ForeachNode(&pc->pc_Interfaces, pif) {
+            if(pif->pif_IfBinding && pif->pif_ClsBinding && (!puc || (pif->pif_ClsBinding == puc))) {
+                return pif;
+            }
+        }
+    }
+    return NULL;
+}
+/* \\\ */
+
+/* /// "pHasBindingOf()" */
+/**
+ * pHasBindingOf - test whether a class is bound to a device or an interface of it
+ * @pd: the device; the caller holds its lock or PBase
+ * @puc: the class
+ *
+ * Return: TRUE if it is, an application's binding not counted
+ */
+static BOOL pHasBindingOf(struct PsdDevice *pd, struct PsdUsbClass *puc)
+{
+    return (pd->pd_DevBinding && (pd->pd_ClsBinding == puc) && !(pd->pd_Flags & PDFF_APPBINDING)) ||
+           pFindIfBinding(pd, puc);
+}
+/* \\\ */
+
+/* /// "pReleaseBindingsOf()" */
+/**
+ * pReleaseBindingsOf - release a class's bindings to every device
+ * @ps: library base
+ * @puc: the class
+ * @why: start of the log message for each device, NULL for none
+ *
+ * Best effort.  The caller holds PBase for reading.  It is dropped before the
+ * device is locked (pLockListedDevice) and for the release; the walk then
+ * starts again from the head, and ends, as every round clears a binding.
+ */
+static void pReleaseBindingsOf(struct PsdBase *ps, struct PsdUsbClass *puc, STRPTR why)
+{
+    struct PsdDevice *pd = NULL;
+
+    while((pd = psdGetNextDevice(pd))) {
+        if(!pHasBindingOf(pd, puc)) {
+            continue;
+        }
+        psdUnlockPBase();
+        if(pLockListedDevice(ps, pd)) {
+            if(why && pHasBindingOf(pd, puc)) {
+                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                               "%s %s binding to %s.", why, puc->puc_ClassName, pd->pd_ProductStr);
+            }
+            if(pd->pd_ClsBinding == puc) {
+                psdReleaseDevBinding(pd);
+            }
+            struct PsdInterface *pif;
+            while((pif = pFindIfBinding(pd, puc))) {
+                psdReleaseIfBinding(pif);
+            }
+            psdUnlockDevice(pd);
+        }
+        psdLockReadPBase();
+        pd = NULL;
+    }
+}
+/* \\\ */
+
+/* /// "pReleaseAllBindings()" */
+/**
+ * pReleaseAllBindings - release the binding of a device, or those of its interfaces
+ * @ps: library base
+ * @pd: the device, write-locked by the caller
+ *
+ * Looks from the start after each one: a release lends the lock, and the device
+ * may be freed meanwhile.
+ */
+static void pReleaseAllBindings(struct PsdBase *ps, struct PsdDevice *pd)
+{
+    struct PsdInterface *pif;
+
+    psdReleaseDevBinding(pd);
+    while((pif = pFindIfBinding(pd, NULL))) {
+        psdReleaseIfBinding(pif);
+    }
+}
+/* \\\ */
+
 /* /// "psdRemClass()" */
 void (psdRemClass)(struct PsdUsbClass * puc asm("a1"), struct PsdBase * ps asm("a6"))
 {
@@ -7778,44 +8093,9 @@ void (psdRemClass)(struct PsdUsbClass * puc asm("a1"), struct PsdBase * ps asm("
     Remove(&puc->puc_Node);
     psdUnlockPBase();
 
-    /* Release any bindings still held, best effort. Each restart pass clears
-       the binding it targeted, so the sweep terminates. */
-    BOOL restart;
+    /* Release any bindings still held, best effort */
     psdLockReadPBase();
-    do {
-        restart = FALSE;
-        struct PsdDevice *pd = NULL;
-        while((pd = psdGetNextDevice(pd))) {
-            if(pd->pd_DevBinding && (pd->pd_ClsBinding == puc) && (!(pd->pd_Flags & PDFF_APPBINDING))) {
-                psdUnlockPBase();
-                psdReleaseDevBinding(pd);
-                psdLockReadPBase();
-                restart = TRUE;
-                break;
-            }
-            struct PsdConfig *pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
-            while(pc->pc_Node.ln_Succ) {
-                struct PsdInterface *pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-                while(pif->pif_Node.ln_Succ) {
-                    if(pif->pif_IfBinding && (pif->pif_ClsBinding == puc)) {
-                        psdUnlockPBase();
-                        psdReleaseIfBinding(pif);
-                        psdLockReadPBase();
-                        restart = TRUE;
-                        break;
-                    }
-                    pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-                }
-                if(restart) {
-                    break;
-                }
-                pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
-            }
-            if(restart) {
-                break;
-            }
-        }
-    } while(restart);
+    pReleaseBindingsOf(ps, puc, NULL);
     psdUnlockPBase();
 
     if(puc->puc_UseCnt) {
@@ -7900,25 +8180,6 @@ void (psdRemErrorMsg)(struct PsdErrorMsg * pem asm("a0"), struct PsdBase * ps as
 
 /* *** Bindings *** */
 
-/* /// "pFindIfBinding()" */
-/* The first interface of any configuration of pd that puc is bound to, or
-   NULL. The caller holds the PBase lock. */
-static struct PsdInterface * pFindIfBinding(struct PsdDevice *pd, struct PsdUsbClass *puc)
-{
-    struct PsdConfig *pc;
-    struct PsdInterface *pif;
-
-    ForeachNode(&pd->pd_Configs, pc) {
-        ForeachNode(&pc->pc_Interfaces, pif) {
-            if(pif->pif_IfBinding && (pif->pif_ClsBinding == puc)) {
-                return pif;
-            }
-        }
-    }
-    return NULL;
-}
-/* \\\ */
-
 /* /// "pReleaseAfterDOSBindings()" */
 /*
  * Called the first time a class scan happens from a process after the stack
@@ -7943,34 +8204,7 @@ static void pReleaseAfterDOSBindings(struct PsdBase *ps)
                     TAG_END);
 
         if(restartme && puc->puc_UseCnt) {
-            struct PsdDevice *pd;
-
-            /* Well, try to release the open bindings in a best effort attempt.
-               Each release drops the lock, so the walk starts over after it. */
-            pd = NULL;
-            while((pd = psdGetNextDevice(pd))) {
-                struct PsdInterface *pif;
-
-                if(pd->pd_DevBinding && (pd->pd_ClsBinding == puc) && (!(pd->pd_Flags & PDFF_APPBINDING))) {
-                    psdUnlockPBase();
-                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                   "AfterDOS: Temporarily releasing %s %s binding to %s.",
-                                   puc->puc_ClassName, "device", pd->pd_ProductStr);
-                    psdReleaseDevBinding(pd);
-                    psdLockReadPBase();
-                    pd = NULL; /* restart */
-                    continue;
-                }
-                if((pif = pFindIfBinding(pd, puc))) {
-                    psdUnlockPBase();
-                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                   "AfterDOS: Temporarily releasing %s %s binding to %s.",
-                                   puc->puc_ClassName, "interface", pd->pd_ProductStr);
-                    psdReleaseIfBinding(pif);
-                    psdLockReadPBase();
-                    pd = NULL; /* restart */
-                }
-            }
+            pReleaseBindingsOf(ps, puc, "AfterDOS: Temporarily releasing");
         }
         usbDoMethodA(UCM_DOSAvailableEvent, NULL);
         puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
@@ -7982,7 +8216,6 @@ static void pReleaseAfterDOSBindings(struct PsdBase *ps)
 /* /// "psdClassScan()" */
 void (psdClassScan)(struct PsdBase * ps asm("a6"))
 {
-    struct PsdHardware *phw;
     struct PsdDevice *pd;
     struct PsdUsbClass *puc;
     BOOL nodos = (FindTask(NULL)->tc_Node.ln_Type != NT_PROCESS);
@@ -8020,17 +8253,21 @@ void (psdClassScan)(struct PsdBase * ps asm("a6"))
         return;
     }
 
-    phw = (struct PsdHardware *) ps->ps_Hardware.lh_Head;
-    while(phw->phw_Node.ln_Succ) {
-        pd = (struct PsdDevice *) phw->phw_Devices.lh_Head;
-        while (pd->pd_Node.ln_Succ) {
-            if (!pd->pd_Hub) {
-                // for the root, do it ourselves, the rest is done by each hub task
-                psdHubClassScan(pd);
-            }
-            pd = (struct PsdDevice *) pd->pd_Node.ln_Succ;
+    /* The root devices; each hub's task scans the devices behind it.  PBase is
+       dropped for the scan, which waits for the device's lock
+       (pLockListedDevice).  If the device is gone afterwards the walk starts
+       again from the head: a second scan of a root changes nothing. */
+    pd = NULL;
+    while((pd = psdGetNextDevice(pd))) {
+        if(pd->pd_Hub) {
+            continue;
         }
-        phw = (struct PsdHardware *) phw->phw_Node.ln_Succ;
+        psdUnlockPBase();
+        psdHubClassScan(pd);
+        psdLockReadPBase();
+        if(!pIsDeviceStillValid(ps, pd)) {
+            pd = NULL;
+        }
     }
     psdUnlockPBase();
     //psdSendEvent(EHMB_CLSSCANRDY, NULL, NULL);
@@ -8059,8 +8296,6 @@ LONG (psdDoHubMethodA)(struct PsdDevice * pd asm("a0"), ULONG methodid asm("d0")
 struct PsdAppBinding * (psdClaimAppBindingA)(struct TagItem * tags asm("a1"), struct PsdBase * ps asm("a6"))
 {
     struct PsdDevice *pd;
-    struct PsdConfig *pc;
-    struct PsdInterface *pif;
     struct PsdDevice *hubpd;
     struct PsdAppBinding tmppab;
     struct PsdAppBinding *pab = NULL;
@@ -8081,30 +8316,15 @@ struct PsdAppBinding * (psdClaimAppBindingA)(struct TagItem * tags asm("a1"), st
         // force release of other bindings first
         if(tmppab.pab_ForceRelease) {
             /* If there are bindings, get rid of them. */
-            if(pd->pd_DevBinding) {
+            psdLockWriteDevice(pd);
+            if(pd->pd_DevBinding || pFindIfBinding(pd, NULL)) {
                 psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                                "Task %s claimed '%s'; the previous binding was released.",
                                FindTask(NULL)->tc_Node.ln_Name,
                                pd->pd_ProductStr);
-
-                psdReleaseDevBinding(pd);
-            } else {
-                pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
-                while(pc->pc_Node.ln_Succ) {
-                    pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-                    while(pif->pif_Node.ln_Succ) {
-                        if(pif->pif_IfBinding) {
-                            psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                           "Task %s claimed '%s'; the previous binding was released.",
-                                           FindTask(NULL)->tc_Node.ln_Name,
-                                           pd->pd_ProductStr);
-                            psdReleaseIfBinding(pif);
-                        }
-                        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-                    }
-                    pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
-                }
             }
+            pReleaseAllBindings(ps, pd);
+            psdUnlockDevice(pd);
         }
         hubpd = pd->pd_Hub;
         if(!hubpd) { // claim app binding at the root hub -- improbable, but possible.
@@ -8167,60 +8387,29 @@ void (psdReleaseIfBinding)(struct PsdInterface * pif asm("a0"), struct PsdBase *
 /* \\\ */
 
 /* /// "psdUnbindAll()" */
+/**
+ * psdUnbindAll - release every binding of every device
+ * @ps: library base (A6)
+ */
 void (psdUnbindAll)(struct PsdBase * ps asm("a6"))
 {
-    struct PsdHardware *phw;
-    struct PsdDevice *pd;
-    struct PsdConfig *pc;
-    struct PsdInterface *pif;
-    BOOL restart;
+    struct PsdDevice *pd = NULL;
 
     KPRINTF(10, ("pUnbindAll()\n"));
-    /* FIXME What happens if devices or hardware gets removed during the process? Need notify semaphore */
     psdLockReadPBase();
-    do {
-        restart = FALSE;
-        phw = (struct PsdHardware *) ps->ps_Hardware.lh_Head;
-        while(phw->phw_Node.ln_Succ) {
-            pd = (struct PsdDevice *) phw->phw_Devices.lh_Head;
-            while(pd->pd_Node.ln_Succ) {
-                /* If there are bindings, get rid of them. */
-                if(pd->pd_DevBinding) {
-                    psdUnlockPBase();
-                    psdReleaseDevBinding(pd);
-                    psdLockReadPBase();
-                    restart = TRUE;
-                    break;
-                }
-                pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
-                while(pc->pc_Node.ln_Succ) {
-                    pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-                    while(pif->pif_Node.ln_Succ) {
-                        if(pif->pif_IfBinding) {
-                            psdUnlockPBase();
-                            psdReleaseIfBinding(pif);
-                            psdLockReadPBase();
-                            restart = TRUE;
-                            break;
-                        }
-                        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-                    }
-                    if(restart) {
-                        break;
-                    }
-                    pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
-                }
-                if(restart) {
-                    break;
-                }
-                pd = (struct PsdDevice *) pd->pd_Node.ln_Succ;
-            }
-            if(restart) {
-                break;
-            }
-            phw = (struct PsdHardware *) phw->phw_Node.ln_Succ;
+    /* the walk starts again from the head after each device (pReleaseBindingsOf) */
+    while((pd = psdGetNextDevice(pd))) {
+        if(!pd->pd_DevBinding && !pFindIfBinding(pd, NULL)) {
+            continue;
         }
-    } while(restart);
+        psdUnlockPBase();
+        if(pLockListedDevice(ps, pd)) {
+            pReleaseAllBindings(ps, pd);
+            psdUnlockDevice(pd);
+        }
+        psdLockReadPBase();
+        pd = NULL;
+    }
     psdUnlockPBase();
 }
 /* \\\ */
@@ -8286,13 +8475,51 @@ static STRPTR pCopyForcedBinding(struct PsdBase *ps, STRPTR devid, STRPTR ifid, 
 }
 /* \\\ */
 
+/* /// "pGetBoundConfig()" */
+/**
+ * pGetBoundConfig - find the configuration a device's interface bindings fix
+ * @pd: the device, locked by the caller
+ *
+ * Return: its number, 0 if no interface is bound
+ */
+static UWORD pGetBoundConfig(struct PsdDevice *pd)
+{
+    struct PsdConfig *pc;
+    struct PsdInterface *pif;
+
+    ForeachNode(&pd->pd_Configs, pc) {
+        ForeachNode(&pc->pc_Interfaces, pif) {
+            if(pif->pif_IfBinding) {
+                return pc->pc_CfgNum;
+            }
+        }
+    }
+    return 0;
+}
+/* \\\ */
+
+/* /// "pMayBind()" */
+/**
+ * pMayBind - test whether a class scan offers a device at all
+ * @pd: the device, write-locked by the caller
+ *
+ * Not while a class lets go of it: the lock is lent to that class's task then,
+ * and through it perhaps to the hub's task, which may be scanning.  A class that
+ * were bound now would meet the old binding's remains.
+ *
+ * Return: TRUE if the device can be offered to the classes
+ */
+static BOOL pMayBind(struct PsdDevice *pd)
+{
+    return !(pd->pd_NotifyCfg.ntc_NoClassBind || pd->pd_DevBinding || pd->pd_Releasing);
+}
+/* \\\ */
+
 /* /// "pWakeForBinding()" */
 /**
  * pWakeForBinding - wake a suspended device a class scan is about to offer
  * @ps: library base
- * @pd: the device
- * @hasifbinding: the number of the configuration with an interface binding,
- *                0 for none
+ * @pd: the device, write-locked by the caller, which does not hold PBase
  *
  * The device is woken if it is suspended and has something to offer: no
  * interface binding yet, or an unbound interface of the configuration its
@@ -8302,30 +8529,34 @@ static STRPTR pCopyForcedBinding(struct PsdBase *ps, STRPTR devid, STRPTR ifid, 
  * and waiting. Here the hub's task wakes it itself. A device with nothing
  * to offer stays asleep.
  *
+ * The wake can need the hub's lock, if the hub sleeps too, and nobody waits
+ * for a device's lock with PBase held (pLockListedDevice): so it comes before
+ * the scan takes PBase.  Awake and locked, the device keeps its hub awake.
+ *
  * A resume that fails is not handled: the scan goes on, and a class that
  * then binds wakes the device with its first transfer, as before.
  */
-static void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd, UWORD hasifbinding)
+static void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd)
 {
     struct PsdConfig *pc;
     struct PsdInterface *pif;
+    UWORD hasifbinding = pGetBoundConfig(pd);
     BOOL offers = !hasifbinding;
 
-    if(!(pd->pd_Flags & PDFF_SUSPENDED)) {
+    if(!pMayBind(pd) || !(pd->pd_Suspending || (pd->pd_Flags & PDFF_SUSPENDED))) {
         return;
     }
-    pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
-    while(pc->pc_Node.ln_Succ && !offers) {
+    ForeachNode(&pd->pd_Configs, pc) {
         if(pc->pc_CfgNum == hasifbinding) {
-            pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-            while(pif->pif_Node.ln_Succ && !offers) {
-                offers = !pif->pif_IfBinding;
-                pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
+            ForeachNode(&pc->pc_Interfaces, pif) {
+                if(!pif->pif_IfBinding) {
+                    offers = TRUE;
+                }
             }
         }
-        pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
     }
     if(offers) {
+        pCallOffSuspend(ps, pd);
         psdResumeDevice(pd);
     }
 }
@@ -8353,30 +8584,21 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
     if(!(mp = CreateMsgPort())) {
         return;
     }
-    psdLockReadPBase();
-    psdLockWriteDevice(pd);
-    while(!(pd->pd_NotifyCfg.ntc_NoClassBind || pd->pd_DevBinding)) {
+    if(!pLockListedDevice(ps, pd)) {
+        DeleteMsgPort(mp);
+        return;
+    }
+    pWakeForBinding(ps, pd);
+    psdLockReadPBase(); /* the class list */
+    /* the wake lends the lock: the hub's task may have freed the device */
+    while(pMayBind(pd) && pIsDeviceStillValid(ps, pd)) {
         if(!(pp = psdAllocPipe(pd, mp, NULL))) {
             break;
         }
         KPRINTF(5, ("Doing ClassScan on Device: %s\n", pd->pd_ProductStr));
-        hasifbinding = 0;
         /* First look if there is any interface binding. We may not change
            the current config in this case! */
-        pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
-        while(pc->pc_Node.ln_Succ) {
-            pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-
-            while(pif->pif_Node.ln_Succ) {
-                if(pif->pif_IfBinding) {
-                    hasifbinding = pc->pc_CfgNum;
-                    break;
-                }
-                pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-            }
-            pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
-        }
-        pWakeForBinding(ps, pd, hasifbinding);
+        hasifbinding = pGetBoundConfig(pd);
 
         owner = pCopyForcedBinding(ps, pd->pd_IDString, NULL, ownerbuf, sizeof(ownerbuf));
         if((!hasifbinding) && owner) {
@@ -8573,8 +8795,8 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
     if((binding = pd->pd_DevBinding) && (puc = pd->pd_ClsBinding)) {
         usbDoMethod(UCM_HubClassScan, binding);
     }
-    psdUnlockDevice(pd);
     psdUnlockPBase();
+    psdUnlockDevice(pd);
     DeleteMsgPort(mp);
 }
 /* \\\ */
@@ -8624,7 +8846,43 @@ struct PsdAppBinding * (psdHubClaimAppBindingA)(struct TagItem * tags asm("a1"),
 }
 /* \\\ */
 
+/* /// "pWakeForRelease()" */
+/**
+ * pWakeForRelease - wake a suspended device before a class lets go of it
+ * @ps: library base
+ * @pd: the device, write-locked by the caller
+ * @tell: TRUE to resume its bindings too: other interfaces' stay bound
+ *
+ * A class may talk to its device while it lets go of it: put an interface back
+ * to alternate 0, free the streams of its endpoints.  So the device is woken
+ * first, as Linux's usb_unbind_interface() does.  Left to the class's task, the
+ * wake goes through the parent hub's task, which may be the one releasing and
+ * waiting for the class.  A device that is gone is not woken; transfers it still
+ * keeps back fail.
+ *
+ * Waking lends the lock to the hub's task, which may find the device unplugged
+ * meanwhile, release its bindings and free its interfaces (pIsDeviceFreed).
+ */
+static void pWakeForRelease(struct PsdBase *ps, struct PsdDevice *pd, BOOL tell)
+{
+    if(!(pd->pd_Flags & PDFF_CONNECTED)) {
+        pFailHeldTransfers(ps, pd);
+        return;
+    }
+    pCallOffSuspend(ps, pd);
+    pResumeDevice(ps, pd, tell);
+}
+/* \\\ */
+
 /* /// "psdHubReleaseDevBinding()" */
+/**
+ * psdHubReleaseDevBinding - have a class or program let go of a device
+ * @pd: the device (A0)
+ * @ps: library base (A6)
+ *
+ * The device is woken first and stays locked until the class, or the program's
+ * release hook, has let go.  Nothing to do for a device without a binding.
+ */
 void (psdHubReleaseDevBinding)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
     struct PsdUsbClass *puc;
@@ -8634,9 +8892,13 @@ void (psdHubReleaseDevBinding)(struct PsdDevice * pd asm("a0"), struct PsdBase *
     KPRINTF(5, ("psdHubReleaseDevBinding(0x%08lx)\n", pd));
     if(pd) {
         psdLockWriteDevice(pd);
+        if(pd->pd_DevBinding) {
+            pWakeForRelease(ps, pd, FALSE);
+        }
         if((binding = pd->pd_DevBinding)) {
             pd->pd_DevBinding = NULL;
             pd->pd_ResumeRefused = FALSE; /* a mark never outlives its binding */
+            pd->pd_Releasing++;
             if(pd->pd_Flags & PDFF_APPBINDING) {
                 pab = (struct PsdAppBinding *) binding;
                 CallHookPkt(pab->pab_ReleaseHook, pab, (APTR) pab->pab_UserData);
@@ -8653,6 +8915,7 @@ void (psdHubReleaseDevBinding)(struct PsdDevice * pd asm("a0"), struct PsdBase *
                     psdSendEvent(EHMB_REMBINDING, pd, NULL);
                 }
             }
+            pd->pd_Releasing--;
         }
         psdUnlockDevice(pd);
     }
@@ -8660,6 +8923,14 @@ void (psdHubReleaseDevBinding)(struct PsdDevice * pd asm("a0"), struct PsdBase *
 /* \\\ */
 
 /* /// "psdHubReleaseIfBinding()" */
+/**
+ * psdHubReleaseIfBinding - have a class let go of an interface
+ * @pif: the interface (A0)
+ * @ps: library base (A6)
+ *
+ * The device is woken first and stays locked until the class has let go.
+ * Nothing to do for an interface without a binding.
+ */
 void (psdHubReleaseIfBinding)(struct PsdInterface * pif asm("a0"), struct PsdBase * ps asm("a6"))
 {
     struct PsdUsbClass *puc;
@@ -8671,15 +8942,22 @@ void (psdHubReleaseIfBinding)(struct PsdInterface * pif asm("a0"), struct PsdBas
     if(pif) {
         pd = pif->pif_Config->pc_Device;
         psdLockWriteDevice(pd);
-        if((binding = pif->pif_IfBinding)) {
+        /* the device, and pif with it, may have gone while this task waited for
+           the lock, or while the wake lent it */
+        if(!pIsDeviceFreed(pd) && pif->pif_IfBinding) {
+            pWakeForRelease(ps, pd, TRUE);
+        }
+        if(!pIsDeviceFreed(pd) && (binding = pif->pif_IfBinding)) {
             pif->pif_IfBinding = NULL;
             pif->pif_ResumeRefused = FALSE; /* a mark never outlives its binding */
+            pd->pd_Releasing++;
             puc = pif->pif_ClsBinding;
             if(puc) {
                 pif->pif_ClsBinding = NULL;
                 usbDoMethod(UCM_ReleaseInterfaceBinding, binding);
                 puc->puc_UseCnt--;
             }
+            pd->pd_Releasing--;
             psdSendEvent(EHMB_REMBINDING, pd, NULL);
         }
         psdUnlockDevice(pd);
@@ -11527,13 +11805,11 @@ static BOOL pHasRefusedBinding(struct PsdDevice *pd)
  * scan offers the devices to the classes again. The request is dropped
  * before the walk, so a refusal marked meanwhile raises it again.
  *
- * The device is write-locked before PBase is dropped, in the class scan's
- * order: psdFreeDevice() cannot unlink it meanwhile, as that needs PBase,
- * nor free it before it has had the device lock itself, so it stays valid
- * until it is unlocked. PBase is dropped for the releases: releasing a hub's
- * binding frees the devices below it, which takes PBase exclusively. The
- * walk then starts again from the head (the pIdleSuspendSweep() idiom); it
- * cannot loop, as every release drops its mark first.
+ * PBase is dropped before the device is locked (pLockListedDevice) and for the
+ * releases: releasing a hub's binding frees the devices below it, which takes
+ * PBase exclusively. The walk then starts again from the head (the
+ * pIdleSuspendSweep() idiom); it cannot loop, as every release drops its mark
+ * first.
  */
 static void pReleaseRefusedBindings(struct PsdBase *ps)
 {
@@ -11546,12 +11822,13 @@ static void pReleaseRefusedBindings(struct PsdBase *ps)
         if(!pHasRefusedBinding(pd)) {
             continue;
         }
-        psdLockWriteDevice(pd);
         psdUnlockPBase();
-        while(pReleaseOneRefused(ps, pd)) {
-            released = TRUE;
+        if(pLockListedDevice(ps, pd)) {
+            while(pReleaseOneRefused(ps, pd)) {
+                released = TRUE;
+            }
+            psdUnlockDevice(pd);
         }
-        psdUnlockDevice(pd);
         psdLockReadPBase();
         pd = NULL; /* from the head: the lists may have changed without PBase */
     }
@@ -11621,6 +11898,11 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             }
             if(!pIsBound(pd)) {
                 continue; /* no class has taken it: see above */
+            }
+            if(pd->pd_Releasing) {
+                /* its lock is held until the class has let go, which can take
+                   as long as a program keeps a sound mode open */
+                continue;
             }
             if(pd->pd_IOBusyCount) {
                 continue;

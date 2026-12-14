@@ -160,7 +160,7 @@ void usbReleaseInterfaceBinding(struct NepSimpleMidiBase *nh, struct NepClassSim
         Permit();
         while(nch->nch_Task)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_Task, 1UL<<nch->nch_ReadySignal);
         }
         //FreeSignal(nch->nch_ReadySignal);
         psdGetAttrs(PGA_INTERFACE, nch->nch_Interface, IFA_Config, &pc, TAG_END);

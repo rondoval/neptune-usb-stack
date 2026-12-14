@@ -206,7 +206,7 @@ void usbReleaseDeviceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_GUITask)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_GUITask, 1UL<<nch->nch_ReadySignal);
         }
 
         Forbid();
@@ -217,7 +217,7 @@ void usbReleaseDeviceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_Task)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_Task, 1UL<<nch->nch_ReadySignal);
         }
         //FreeSignal(nch->nch_ReadySignal);
         psdGetAttrs(PGA_DEVICE, nch->nch_Device, DA_ProductName, &devname, TAG_END);

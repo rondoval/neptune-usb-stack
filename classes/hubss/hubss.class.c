@@ -917,6 +917,9 @@ void nHubssTask() {
                                         else if((pls == UPLS_U0) && pd)
                                         {
                                             IPTR oldsusp = 0;
+                                            /* a resume of it may be waiting for this task
+                                               (psdResumeBindings) */
+                                            psdLockWriteDevice(pd);
                                             psdGetAttrs(PGA_DEVICE, pd, DA_IsSuspended, &oldsusp, TAG_END);
                                             psdSetAttrs(PGA_DEVICE, pd, DA_IsSuspended, FALSE, TAG_END);
                                             psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
@@ -929,6 +932,7 @@ void nHubssTask() {
                                                 psdSendEvent(EHMB_DEVRESUMED, pd, NULL);
                                                 psdResumeBindings(pd);
                                             }
+                                            psdUnlockDevice(pd);
                                         }
                                         else if((pls == UPLS_U3) && pd)
                                         {
@@ -1346,6 +1350,30 @@ struct NepClassHubSS * nAllocHub(void) {
     return(NULL);
 }
 
+/* /// "nWakeDevice()" */
+/**
+ * nWakeDevice - wake a device behind this hub that is about to be freed
+ * @nch: the hub's binding, being released
+ * @pd: the device
+ *
+ * Its class may talk to it while it lets go, and the library cannot wake it any
+ * more: the hub's binding field is cleared before its class is called to release
+ * it, and the library wakes a device through that.  Nothing suspends it again,
+ * for the same reason.
+ */
+static void nWakeDevice(struct NepClassHubSS *nch, struct PsdDevice *pd)
+{
+    IPTR issuspended = FALSE;
+
+    psdLockWriteDevice(pd);
+    psdGetAttrs(PGA_DEVICE, pd, DA_IsSuspended, &issuspended, TAG_END);
+    if(issuspended && nHubResumeDevice(nch, pd)) {
+        psdResumeBindings(pd);
+    }
+    psdUnlockDevice(pd);
+}
+/* \\\ */
+
 /* /// "nFreeHub()" */
 void nFreeHub(struct NepClassHubSS *nch) {
     UWORD num;
@@ -1363,7 +1391,9 @@ void nFreeHub(struct NepClassHubSS *nch) {
         /* Remove downstream device */
         pd = (nch->nch_Downstream)[num-1];
         if(pd) {
-            if(!isconnected) {
+            if(isconnected) {
+                nWakeDevice(nch, pd);
+            } else {
                 psdSetAttrs(PGA_DEVICE, pd, DA_IsConnected, FALSE, TAG_END);
             }
             psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
@@ -1750,17 +1780,15 @@ void nHandleHubMethod(struct NepClassHubSS *nch, struct NepHubSSMsg *nhm)
 /* /// "nHubSuspendDevice()" */
 BOOL nHubSuspendDevice(struct NepClassHubSS *nch, struct PsdDevice *pd)
 {
+    IPTR cansuspend = TRUE;
     ULONG num;
     BOOL result = FALSE;
     LONG ioerr;
 
-    /* Binding info is not used here; avoid unused-variable warnings. */
-    {
-        APTR binding = NULL;
-        APTR puc = NULL;
-        psdGetAttrs(PGA_DEVICE, pd, DA_Binding, &binding, DA_BindingClass, &puc, TAG_END);
-        (void)binding;
-        (void)puc;
+    /* a transfer may have called the suspend off while the request waited */
+    psdGetAttrs(PGA_DEVICE, pd, DA_CanSuspend, &cansuspend, TAG_END);
+    if(!cansuspend) {
+        return FALSE;
     }
 
     for(num = 1; num <= nch->nch_NumPorts; num++) {
@@ -1776,6 +1804,13 @@ BOOL nHubSuspendDevice(struct NepClassHubSS *nch, struct PsdDevice *pd)
                                "SET_PORT_SUSPEND failed: %s (%ld)",
                                psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                 KPRINTF(1, ("SET_PORT_SUSPEND failed %ld.\n", ioerr));
+                /* it may have reached the port all the same; a hub that is gone
+                   would only cost another timeout */
+                IPTR isconnected = FALSE;
+                psdGetAttrs(PGA_DEVICE, nch->nch_Device, DA_IsConnected, &isconnected, TAG_END);
+                if(isconnected) {
+                    nHubResumeDevice(nch, pd);
+                }
             } else {
                 result = TRUE;
                 psdSetAttrs(PGA_DEVICE, pd, DA_IsSuspended, TRUE, TAG_END);

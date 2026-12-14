@@ -125,12 +125,9 @@ static void nFreeBinding(struct NepClassAudio *nch)
 }
 /* \\\ */
 
-/* Only with AHI gone (the sub-driver's own open count left): a binding still
-   listed here was kept by a release that found a mode open (usbReleaseInterfaceBinding) */
+/* Only with AHI gone (the sub-driver's own open count left) */
 int libExpunge(struct NepAudioBase * nh)
 {
-    struct NepClassAudio *nch;
-
     KPRINTF(10, ("libExpunge nh: 0x%08lx\n", nh));
 
     if(nh->nh_SubLibBase->nas_Library.lib_OpenCnt == 1)
@@ -138,14 +135,6 @@ int libExpunge(struct NepAudioBase * nh)
         KPRINTF(1, ("libExpunge: closelibrary utilitybase 0x%08lx\n",
                     UtilityBase));
         CloseLibrary((struct Library *) UtilityBase);
-
-        nch = (struct NepClassAudio *) nh->nh_Units.lh_Head;
-        while(nch->nch_Node.ln_Succ)
-        {
-            Remove((struct Node *) nch);
-            nFreeBinding(nch);
-            nch = (struct NepClassAudio *) nh->nh_Units.lh_Head;
-        }
 
         nh->nh_SubLibBase->nas_Library.lib_OpenCnt--;
         RemLibrary((struct Library *) nh->nh_SubLibBase);
@@ -274,8 +263,6 @@ struct NepClassAudio * usbForceInterfaceBinding(struct NepAudioBase *nh, struct 
         psdGetAttrs(PGA_DEVICE, pd,
                     DA_ProductName, &devname,
                     TAG_END);
-        /* AllocVec: a binding a release keeps is freed by libExpunge,
-           outside the scope of neptune.library */
         if(!(nch = AllocVec(sizeof(struct NepClassAudio), MEMF_PUBLIC|MEMF_CLEAR)))
         {
             CloseLibrary(ps);
@@ -353,6 +340,7 @@ void usbReleaseInterfaceBinding(struct NepAudioBase *nh, struct NepClassAudio *n
     {
         Forbid();
         nch->nch_DenyRequests = TRUE;
+        nch->nch_Releasing = TRUE;
         nch->nch_ReadySignal = SIGB_SINGLE;
         nch->nch_ReadySigTask = FindTask(NULL);
         if(nch->nch_Task)
@@ -362,7 +350,7 @@ void usbReleaseInterfaceBinding(struct NepAudioBase *nh, struct NepClassAudio *n
         Permit();
         while(nch->nch_Task)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_Task, 1UL<<nch->nch_ReadySignal);
         }
         //FreeSignal(nch->nch_ReadySignal);
         psdGetAttrs(PGA_INTERFACE, nch->nch_Interface, IFA_Config, &pc, TAG_END);
@@ -371,18 +359,12 @@ void usbReleaseInterfaceBinding(struct NepAudioBase *nh, struct NepClassAudio *n
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                        NEP_RELEASED_TXT,
                        devname);
-        /* The task left with no mode open and took the modes out of AHI.
-           A mode AHI opened in between keeps the binding listed, for
-           libExpunge. */
+        /* The task left with no mode open and took the modes out of AHI; none
+           opens since nch_Releasing. */
         Forbid();
-        if(!nch->nch_CurrentMode)
-        {
-            Remove(&nch->nch_Node);
-            Permit();
-            nFreeBinding(nch);
-        } else {
-            Permit();
-        }
+        Remove(&nch->nch_Node);
+        Permit();
+        nFreeBinding(nch);
         CloseLibrary(ps);
     }
 }
@@ -862,6 +844,26 @@ static void nSetMute(struct NepClassAudio *nch, struct NepAudioUnit *nau, BOOL m
 }
 /* \\\ */
 
+/* /// "nWaitForAHI()" */
+/**
+ * nWaitForAHI - wait until the program that has a mode open has closed it
+ * @nch: the binding, being released; called by its task
+ *
+ * The release waits for this task with the device locked, and lends it that lock
+ * (psdBorrowLocksWait). To close the mode, and to finish opening it, the program
+ * needs the lock too (psdSetAltInterface), so the task lends it on. The program
+ * signals the task's port as it enters and leaves the driver.
+ */
+static void nWaitForAHI(struct NepClassAudio *nch)
+{
+    while(nch->nch_CurrentMode)
+    {
+        /* no program in the driver right now: a plain Wait() */
+        psdBorrowLocksWait(nch->nch_Client, 1UL<<nch->nch_TaskMsgPort->mp_SigBit);
+    }
+}
+/* \\\ */
+
 /* /// "nAudioTask()" */
 void nAudioTask()
 {
@@ -957,10 +959,7 @@ void nAudioTask()
         if(nch->nch_CurrentMode)
         {
             psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "Cannot exit yet, audio playback still active!");
-            while(nch->nch_CurrentMode)
-            {
-                psdDelayMS(500);
-            }
+            nWaitForAHI(nch);
         }
         KPRINTF(20, ("Going down the river!\n"));
         nFreeAudio(nch);
@@ -2411,9 +2410,9 @@ struct NepClassAudio * nAllocAudio(void)
                 if((nch->nch_EP0Pipe = psdAllocPipe(nch->nch_Device, nch->nch_TaskMsgPort, NULL)))
                 {
                     nExamineAudioUnits(nch);
-                    nAddAudioModes(nch);
-
+                    /* before AHI has the modes: a program that opens one signals the task */
                     nch->nch_Task = thistask;
+                    nAddAudioModes(nch);
                     return(nch);
                 }
                 DeleteMsgPort(nch->nch_TaskMsgPort);
@@ -3640,39 +3639,84 @@ static ULONG nMaxMixFrames(struct NepAudioMode *nam, struct AHIAudioCtrlDrv *aud
 }
 /* \\\ */
 
-/* /// "subLibAllocAudio()" */
-ULONG (subLibAllocAudio)(struct TagItem * tags asm("a1"), struct AHIAudioCtrlDrv * audioctrl asm("a2"), struct NepAudioSubLibBase * nas asm("a6"))
+/* /// "nSetClient()" */
+/**
+ * nSetClient - note which program is inside the driver and tell the task
+ * @nch: the binding
+ * @client: the program inside subLibAllocAudio() or subLibFreeAudio(), NULL as it
+ *          leaves
+ *
+ * A release lends the program its locks for that time (nWaitForAHI). Call with a
+ * mode claimed: the task, and its port, stay until it is given back.
+ */
+static void nSetClient(struct NepClassAudio *nch, struct Task *client)
 {
-    
-    struct NepAudioMode *nam = (struct NepAudioMode *) GetTagData(AHIDB_NepAudioMode, (IPTR) NULL, tags);
+    Forbid();
+    nch->nch_Client = client;
+    Signal(nch->nch_Task, 1UL<<nch->nch_TaskMsgPort->mp_SigBit);
+    Permit();
+}
+/* \\\ */
+
+/* /// "nClaimMode()" */
+/**
+ * nClaimMode - reserve the binding for a mode that the calling program opens
+ * @nch: the binding
+ * @nam: the mode
+ *
+ * One open mode per binding: the hooks, the task's current mode and the
+ * interface's alternate setting are the binding's. None once its release has
+ * begun: the release would wait for that program too.
+ *
+ * Return: TRUE if the mode is claimed, FALSE if it is refused
+ */
+static BOOL nClaimMode(struct NepClassAudio *nch, struct NepAudioMode *nam)
+{
+    Forbid();
+    if(nch->nch_CurrentMode || nch->nch_Releasing)
+    {
+        Permit();
+        return(FALSE);
+    }
+    nch->nch_CurrentMode = nam;
+    nSetClient(nch, FindTask(NULL));
+    Permit();
+    return(TRUE);
+}
+/* \\\ */
+
+/* /// "nUnclaimMode()" */
+/**
+ * nUnclaimMode - give the binding back, the mode closed, as the program leaves
+ * @nch: the binding; its task may end and its release free it from here on
+ */
+static void nUnclaimMode(struct NepClassAudio *nch)
+{
+    Forbid();
+    nch->nch_CurrentMode = NULL;
+    nSetClient(nch, NULL);
+    Permit();
+}
+/* \\\ */
+
+/* /// "nOpenMode()" */
+/**
+ * nOpenMode - open a claimed mode for AHI
+ * @nam: the mode
+ * @audioctrl: AHI's control structure; its frequencies are adapted to the mode
+ *
+ * When it fails, subLibFreeAudio() frees what it got until then.
+ *
+ * Return: the AHISF_#? flags for subLibAllocAudio(), AHISF_ERROR if it failed
+ */
+static ULONG nOpenMode(struct NepAudioMode *nam, struct AHIAudioCtrlDrv *audioctrl)
+{
+    struct NepClassAudio *nch = nam->nam_Unit;
     struct NepAudioMode *recnam;
-    struct NepClassAudio *nch;
     ULONG flags;
     UWORD cnt;
     STRPTR audiomode;
 
-    KPRINTF(10, ("subLibAllocAudio(%08lx)\n", audioctrl));
-    if(!nam)
-    {
-        KPRINTF(20, ("Could not find NepAudioMode in GetAttr call!\n"));
-        audioctrl->ahiac_DriverData = NULL;
-        return AHISF_ERROR;
-    }
-    /* one open mode per binding: the hooks, the task's current mode and the
-       interface's alternate setting are the binding's. The claim is given
-       back by subLibFreeAudio, which AHI calls even when this fails. */
-    nch = nam->nam_Unit;
-    Forbid();
-    if(nch->nch_CurrentMode)
-    {
-        Permit();
-        KPRINTF(20, ("Already in use!\n"));
-        audioctrl->ahiac_DriverData = NULL;
-        return AHISF_ERROR;
-    }
-    nch->nch_CurrentMode = nam;
-    Permit();
-    audioctrl->ahiac_DriverData = nam;
     nam->nam_AudioCtrl = audioctrl;
     if(!(nam->nam_PsdBase = OpenLibrary(NEPTUNENAME, NEPTUNE_LIB_MIN_VERSION)))
     {
@@ -3900,7 +3944,67 @@ ULONG (subLibAllocAudio)(struct TagItem * tags asm("a1"), struct AHIAudioCtrlDrv
 }
 /* \\\ */
 
+/* /// "subLibAllocAudio()" */
+/**
+ * subLibAllocAudio - AHIsub_AllocAudio(): claim a mode and open it
+ * @tags: AHI's tags, with AHIDB_NepAudioMode from the mode's database entry (A1)
+ * @audioctrl: AHI's control structure (A2)
+ * @nas: the AHI driver's library base (A6)
+ *
+ * Return: the AHISF_#? flags, AHISF_ERROR if it failed
+ */
+ULONG (subLibAllocAudio)(struct TagItem * tags asm("a1"), struct AHIAudioCtrlDrv * audioctrl asm("a2"), struct NepAudioSubLibBase * nas asm("a6"))
+{
+
+    struct NepAudioMode *nam = (struct NepAudioMode *) GetTagData(AHIDB_NepAudioMode, (IPTR) NULL, tags);
+
+    KPRINTF(10, ("subLibAllocAudio(%08lx)\n", audioctrl));
+    if(!(nam && nClaimMode(nam->nam_Unit, nam)))
+    {
+        KPRINTF(20, ("No NepAudioMode in GetAttr call, in use or on its way out!\n"));
+        audioctrl->ahiac_DriverData = NULL;
+        return AHISF_ERROR;
+    }
+    /* the claim is given back by subLibFreeAudio, which AHI calls even when
+       this fails */
+    audioctrl->ahiac_DriverData = nam;
+
+    ULONG flags = nOpenMode(nam, audioctrl);
+
+    nSetClient(nam->nam_Unit, NULL);
+    return flags;
+}
+/* \\\ */
+
+/* /// "nZeroBandwidth()" */
+/**
+ * nZeroBandwidth - give back the bus bandwidth of one of a mode's streams
+ * @nam: the open mode
+ * @stream: the stream, the mode itself or its recording one
+ *
+ * Switches to the alternate setting without endpoints. Nothing to do for a device
+ * that is gone.
+ */
+static void nZeroBandwidth(struct NepAudioMode *nam, struct NepAudioMode *stream)
+{
+    IPTR connected = FALSE;
+
+    psdGetAttrs(PGA_DEVICE, nam->nam_Unit->nch_Device, DA_IsConnected, &connected, TAG_END);
+    if(connected && stream->nam_ZeroBWIF && !psdSetAltInterface(stream->nam_EP0Pipe, stream->nam_ZeroBWIF))
+    {
+        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname, "Cannot restore zero bandwidth interface!");
+    }
+}
+/* \\\ */
+
 /* /// "subLibFreeAudio()" */
+/**
+ * subLibFreeAudio - AHIsub_FreeAudio(): close a mode and give the claim back
+ * @audioctrl: AHI's control structure (A2)
+ * @nas: the AHI driver's library base (A6)
+ *
+ * AHI calls it after a failed AHIsub_AllocAudio() as well.
+ */
 void (subLibFreeAudio)(struct AHIAudioCtrlDrv * audioctrl asm("a2"), struct NepAudioSubLibBase * nas asm("a6"))
 {
 
@@ -3914,9 +4018,11 @@ void (subLibFreeAudio)(struct AHIAudioCtrlDrv * audioctrl asm("a2"), struct NepA
     }
     if(!nam->nam_PsdBase)
     {
-        nam->nam_Unit->nch_CurrentMode = NULL;
+        nUnclaimMode(nam->nam_Unit);
         return;
     }
+    nSetClient(nam->nam_Unit, FindTask(NULL));
+
     struct NepAudioMode *recnam = nam->nam_RecStream;
 
     if(recnam)
@@ -3933,13 +4039,7 @@ void (subLibFreeAudio)(struct AHIAudioCtrlDrv * audioctrl asm("a2"), struct NepA
         psdFreeVec(recnam->nam_PacketBuffer);
         recnam->nam_PacketBuffer = NULL;
 
-        if(recnam->nam_ZeroBWIF)
-        {
-            if(!(psdSetAltInterface(recnam->nam_EP0Pipe, recnam->nam_ZeroBWIF)))
-            {
-                psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname, "Cannot restore zero bandwidth interface!");
-            }
-        }
+        nZeroBandwidth(nam, recnam);
         if(recnam->nam_EP0Pipe)
         {
             psdFreePipe(recnam->nam_EP0Pipe);
@@ -3971,14 +4071,7 @@ void (subLibFreeAudio)(struct AHIAudioCtrlDrv * audioctrl asm("a2"), struct NepA
     psdFreeVec(nam->nam_PacketBuffer);
     nam->nam_PacketBuffer = NULL;
 
-    if(nam->nam_ZeroBWIF)
-    {
-        if(!(psdSetAltInterface(nam->nam_EP0Pipe, nam->nam_ZeroBWIF)))
-        {
-            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname, "Cannot restore zero bandwidth interface!");
-        }
-    }
-
+    nZeroBandwidth(nam, nam);
     if(nam->nam_EP0Pipe)
     {
         psdFreePipe(nam->nam_EP0Pipe);
@@ -3996,9 +4089,7 @@ void (subLibFreeAudio)(struct AHIAudioCtrlDrv * audioctrl asm("a2"), struct NepA
 
     CloseLibrary(nam->nam_PsdBase);
     nam->nam_PsdBase = NULL;
-    /* last: once it is NULL the binding task may end and a release free
-       the mode */
-    nam->nam_Unit->nch_CurrentMode = NULL;
+    nUnclaimMode(nam->nam_Unit);
 }
 /* \\\ */
 

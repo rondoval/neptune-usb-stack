@@ -35,7 +35,7 @@ body:
     attributes:
       label: Neptune version
       description: Shown in Neptune USB's about box, or by `Version LIBS:neptune.library`.
-      placeholder: "6.4"
+      placeholder: "6.5"
     validations:
       required: true
 

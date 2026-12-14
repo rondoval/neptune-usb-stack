@@ -158,26 +158,41 @@ inactive ones hang off it.
 | Lock | Kind | Guards |
 |---|---|---|
 | PBase lock (`ps_Lock`) | custom reader/writer | the global lists: hardware, classes, every controller's device lists |
-| Device lock (`pd_Lock`) | custom reader/writer, per device | bindings, configuration and alternates while they change |
+| Device lock (`pd_Lock`) | custom reader/writer, per device | bindings, configuration and alternates while they change; held for the whole of a suspend or resume (§5.9) |
 | Config lock (`ps_ConfigLock`) | custom reader/writer | the IFF tree |
 | `ps_ReentrantLock` | Exec | the event subscriber list, first-open initialisation |
 | Halt clear lock (`pd_ClearLock`) | Exec, per device | a `CLEAR_FEATURE(ENDPOINT_HALT)` on the wire, until it has completed (§5.8); never taken in completion delivery, so the halt mask itself changes under `Forbid()` |
 | `ps_MemPoolSem` | Exec, leaf | the shared memory pool |
 
 - **The custom lock** is reentrant per task, promotes a sole reader to writer, and wakes every
-  waiter on every full release (rule 18). A shared request that cannot allocate its record takes
-  the lock exclusively instead. Every lock is registered for the `psdDebugSemaphores` dump; there
-  is no deadlock detector.
-- **Order.** The usual nesting is PBase, then device, then config. A list walk that must block
-  drops PBase around the blocking call and restarts from the head - the "`psdRemClass` idiom"
-  (rule 14).
+  waiter on every full release (rule 18). Each task's locks are recorded under that task
+  (`PsdLockHold`); the first record is part of the lock, so a free lock can be taken without memory.
+  Every lock is registered for the `psdDebugSemaphores` dump; there is no deadlock detector.
+- **Order.** Device, then PBase, then config. The library never waits for a device's lock with
+  PBase held: whoever has the lock may be waiting for a hub's task, and that for PBase, to unlink a
+  device it frees. A walk that needs a device's lock drops PBase, locks the device and looks it up
+  on the lists again (`pLockListedDevice`). A list walk that must block drops PBase around the
+  blocking call and restarts from the head - the "`psdRemClass` idiom" (rule 14).
 - **Lock borrowing.** `psdBorrowLocksWait(task, signals)` lends every custom lock the caller holds
-  to `task` for the length of a `Wait`, then takes them back with their counts; a lock the target
-  is already queued for is handed over directly. It serves one situation: a task holding locks
-  must wait for a task that needs them. The class scan holds the PBase read lock and the device
-  write lock while it calls a class's binding method; the class spawns its worker and waits for it,
-  and the worker takes those locks while it starts. `psdAddHardware` waits for its relay task, and
-  the hub classes for a new hub task (hub doc §5.1), the same way.
+  to `task` for the length of a `Wait`. Lending moves nothing: it notes who waits for whom
+  (`PsdLockLend`), and a waiting task's locks are not in the way of the task it waits for, nor of
+  one that task waits for in turn. They stay in everybody else's way. When the wait ends the lender
+  goes on once no lock taken meanwhile is in its own way. So a wait may end early, with the locks
+  lent on, or lent back to the lender by a task that waits for it to end. It serves one situation:
+  a task holding locks must wait for a task that needs them. The class scan holds the device write
+  lock and the PBase read lock while it calls a class's binding method; the class spawns its
+  worker and waits for it, and the worker takes those locks while it starts. A release holds the
+  device write lock while the class waits for that worker to end, and the worker may be in the
+  middle of an alternate setting switch or a wake, which need the lock: so a class waits for its
+  tasks with `psdBorrowLocksWait` in both, never with a plain `Wait`. `psdAddHardware` waits for
+  its relay task, and the hub classes for a new hub task (hub doc §5.1), the same way.
+- **A task that got locks lent and waits itself lends them on.** A class's task that waits for a
+  program while its binding is released must do so with `psdBorrowLocksWait` too, if that program
+  calls into the class from its own task and needs the device there. `usbaudio.usbclass` is the one
+  that does (its doc, §5.7); the other classes do all their USB work in tasks of their own.
+- **A class's task must not need PBase for writing before it reports ready.** The scan that started
+  it lends it PBase, but a scan on another task holds PBase for reading too, for its own class's
+  task. If both class tasks wanted to write, each would wait for the other's scan.
 
 ### 4.3 Ownership
 
@@ -363,8 +378,8 @@ bindings exclude each other. The library calls a class through the `usbclass` st
 base `neptune.library.c` defines as `puc->puc_ClassBase` (rule 9).
 
 **The class scan.** `psdClassScan` scans only root devices; each deeper device is scanned by its
-parent hub's task. `psdHubClassScan` handles one device under the PBase read lock and the device
-write lock:
+parent hub's task. `psdHubClassScan` handles one device under the device write lock and the PBase
+read lock:
 
 ```mermaid
 flowchart TD
@@ -393,12 +408,23 @@ flowchart TD
   the device through its hub's class, on the hub's task, which is the one waiting. So the scan
   resumes a suspended device itself, on its own task, when the device has something to offer: no
   interface binding yet, or an unbound interface in the pinned configuration. A device with
-  nothing to offer stays asleep.
+  nothing to offer stays asleep. The wake comes before the scan takes PBase, as it may need the
+  hub's lock (§4.2).
+- **Not while a class lets go.** A release lends the device's lock, and through the class's task it
+  can reach a hub's task that is scanning. `pd_Releasing` keeps that scan from binding the device,
+  or an interface, while the old binding is still being taken down.
 
 **Release is direct, claim is routed** (rules 6 and 7). The release calls run the primitives
 `psdHubReleaseDevBinding` and `psdHubReleaseIfBinding` in the caller's task: under the device write
 lock they clear the binding field, then invoke the class's release method, so concurrent releases
-of one binding invoke the class once. A class waiting for its worker to exit borrows locks. An app
+of one binding invoke the class once. A class waiting for its worker to exit lends it the caller's
+locks (§4.2). A suspended device is woken before its class is called (`pWakeForRelease`), because a
+class may talk to the device while it lets go of it: an interface goes back to alternate 0, streams
+are freed. A hub's class frees the devices behind the hub and wakes each one first itself (hub doc
+§5.7): with the hub's binding field cleared the library cannot reach it to wake them. A device
+that was unplugged is not woken. Its rings run again instead, so a transfer that waits on one for
+the wake fails and the class's task can end. The release lends the lock, so the device may be
+freed before it returns: whoever walks its interfaces asks `pIsDeviceFreed` before the next one. An app
 binding's release hook runs in whichever task releases it. `psdClaimAppBindingA` sends
 `UCM_HubClaimAppBinding` to the parent hub's class, which runs `psdHubClaimAppBindingA` in its task.
 Other releases come from `psdRemClass`, `psdUnbindAll`, the AfterDOS pass, a forced suspend, and a
@@ -558,9 +584,34 @@ flowchart TD
   across a suspend is meant to be, and a synchronous one started before the mark ends at its NAK
   timeout, if its pipe has one. A stream start (`psdStartRTIso`) is a transfer here; the other
   RT-ISO commands are not.
+- **One lock from end to end.** `psdSuspendDevice` holds the device write lock from its first
+  question to its last step, `psdResumeDevice` from its second look at the flag to the bindings'
+  resume; the hub's task borrows the lock to park or unpark the port. A task that holds the lock for
+  a series of transfers - an alternate setting switch, the restore after a reset - therefore finds
+  the device awake or suspended, never halfway. Halfway, its transfer would wait for the wake at the
+  end of the suspend, and the suspend for its lock.
+- **The hub's task is the exception.** It can be at something else for the device - a class scan, a
+  release - when a suspend lends it the lock and waits for it to park the port. Before it talks to
+  the device it has the rings run again and asks for the wake (`pCallOffSuspend`). When it gets to
+  the request to park, it asks `DA_CanSuspend` first, and leaves the port alone if the wake is
+  already wanted; the same holds for a transfer that started meanwhile.
+- **A chain of sleeping hubs** is woken from below: a transfer to a device has its hub's task unpark
+  the port, that transfer wakes the hub through the next hub's task, and so on to a root hub, whose
+  resume then goes down the tree again and meets the hubs that are being woken. A resume that finds
+  one under way for its device (`pd_Resuming`) only unparks the port and leaves the bindings to the
+  outer one; the hub's class is told on the hub's own task, which is waiting for the outer one. A
+  wake from the device's side is handled the same way: the hub class resumes the bindings under
+  the device's lock, and `psdResumeBindings` leaves them to a resume under way.
+- **Endpoints and streams change on an awake device.** An alternate setting switch starts with the
+  context op that adds and drops endpoints, not with a transfer, and is often the first thing a
+  program causes on an idle device (an audio program's start). `CONFIGURE_ENDPOINTS`,
+  `ALLOC_STREAMS` and `FREE_STREAMS` therefore run under `pLockDeviceAwake`, which takes the device
+  write lock and wakes the device. On a root port the sleeping device's port is in U3, and there the
+  BCM2711's onboard controller never completes a Configure Endpoint. A device that is gone is not
+  woken.
 - **Rollback** undoes a half suspend - bindings stopped and rings quiesced while the flag is clear -
   which nothing else would ever recover: auto-resume keys off the flag and the idle sweep has
-  written the device off. It runs outside the device lock (rule 10).
+  written the device off.
 - **Resume.** `psdResumeDevice` asks the parent hub's class to unpark the port (for a root device the
   library clears the flag first), then `psdResumeBindings` restarts the rings with
   `SET_SUSPEND(0)`, asks for a link power sweep if the policy changed meanwhile, and sends
@@ -568,12 +619,14 @@ flowchart TD
   the method answers 0 - is only marked (`pd_ResumeRefused`, `pif_ResumeRefused`), and the event
   task releases it and runs a class scan (`pReleaseRefusedBindings`), which offers the device to
   the classes again. The resume may run on the binding's own task, whose first transfer after a
-  suspend wakes the device, and a class's release stops that task and waits for it to end. A
+  suspend wakes the device, and a class's release stops that task and waits for it to end. Behind a
+  hub that is being released no release is asked for: the device goes with the hub, and the class
+  scan would bind the hub again. A
   remote wake-up reaches `psdResumeBindings` from the hub class.
 - **Root hub.** It has no port and no upstream link: "suspended" means its subtree is suspended and
   its own class is quiet, which is what both hub classes do for `UCM_AttemptSuspendDevice`. On a
   USB 3 controller this suspends one of the two root devices, not the controller.
-- **`DA_CanSuspend`** answers from `pSuspendRefusal`, so a GUI and the call agree.
+- **`DA_CanSuspend`** answers from `pSuspendRefusal`, so a GUI, the hub class and the call agree.
 
 ### 5.10 Power policy
 
@@ -604,7 +657,8 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
   devices whose recorded decision differs, restarting from the head after each, which also keeps
   parents ahead of children as arming requires.
 - **Idle suspend** (`pIdleSuspendSweep`, once a second with power saving on): configured, non-hub,
-  not dead, suspended, app-bound or being freed, not pinned awake, bound by a class, nothing in
+  not dead, suspended, app-bound or being freed, not pinned awake, bound by a class, no class
+  letting go of it (that holds its lock, for as long as a program keeps a sound mode open), nothing in
   flight, idle longer than `pgc_SuspendTimeout`, and every bound class supports suspend (or force
   applies). Idle time is measured on the E-clock, which counts from power-on: the system time jumps
   when the clock is set during the boot, and every device would look idle for decades. The sweep
@@ -625,13 +679,13 @@ the HCD's endpoint contexts are rebuilt.
 
 1. **Gate:** a context backend listing `RESET_DEVICE`, a live handle, a parent hub; otherwise FALSE
    with no wire traffic, and the class degrades.
-2. **Wake:** a suspended device is resumed first (`psdResumeDevice`, its bindings with it), as
-   Linux's `usb_reset_device` does. A suspend still under way is not waited for: the restore's
-   first transfer wakes the device once it has landed (`pTransferBegin`).
-3. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task), under the device
-   read lock.
+2. **Wake:** a suspended device is resumed first, its bindings with it, as Linux's
+   `usb_reset_device` does. The device write lock is taken here and held to the end
+   (`pLockDeviceAwake`), so no suspend gets in between the steps.
+3. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task, which borrows the
+   lock).
 4. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
-5. **Restore** under the device write lock: `psdSetDeviceConfig` rebuilds the contexts (new tokens,
+5. **Restore:** `psdSetDeviceConfig` rebuilds the contexts (new tokens,
    stream counts cleared, link power re-armed), then `SET_INTERFACE` for each non-default alternate.
    A hub's facts and endpoints follow those, as at enumeration (§5.3).
 
@@ -766,7 +820,7 @@ Each rule exists because breaking it caused, or would cause, a real failure.
     writes it only for a root device, after its bindings stopped and before they resume, because
     the hub class's child operations use the root's EP0 and a transfer on a flagged device resumes
     it - the resume would recurse. A failed park rolls back bindings and rings and never sets the
-    flag; the rollback runs outside the device lock, because resuming can need it for writing.
+    flag.
 11. **One clear per stall, the library's.** A class does not clear a halt the library reported to
     it. The library clears it before the next transfer to the endpoint, on the submitting task and
     under the device's clear lock, so each halt draws one clear and nothing the class submits
@@ -775,7 +829,8 @@ Each rule exists because breaking it caused, or would cause, a real failure.
     resets the data toggle under resumed traffic, and a second clear makes some devices drop data
     they had queued.
 12. **Lifecycle ops are not activity.** They never count or stamp. A rollback `SET_SUSPEND` that
-    stamped would re-arm the idle sweep for a suspend it has just seen refused.
+    stamped would re-arm the idle sweep for a suspend it has just seen refused. Nor do they wake a
+    suspended device: an op that needs it awake runs under `pLockDeviceAwake` (§5.9).
 13. **The library's blocking work runs on the event task**, except what a transfer needs done
     first: waking a suspended device and clearing a halted endpoint run on the submitting task.
     Nothing that waits for a class's task runs there: a binding that refuses the wake is released

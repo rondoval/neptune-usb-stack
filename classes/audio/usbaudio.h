@@ -239,6 +239,8 @@ struct NepClassAudio
     struct MsgPort     *nch_TaskMsgPort;  /* Message Port of Subtask */
     IPTR                nch_IfNum;        /* Interface Number */
     struct NepAudioMode *nch_CurrentMode; /* Currently selected mode */
+    struct Task        *nch_Client;       /* The program that is opening or closing that mode right now, else
+                                             NULL: it may need Neptune's locks (nWaitForAHI) */
 
     ULONG               nch_UpdateFlags;  /* Update Flags for Ctrl */
 
@@ -250,6 +252,7 @@ struct NepClassAudio
     struct Hook         nch_InDoneHook;   /* Hook for input */
 
     BOOL                nch_DenyRequests; /* Do not accept further IO requests */
+    BOOL                nch_Releasing;    /* The release has begun: no mode opens any more */
 
     struct MsgPort     *nch_AHIMsgPort;   /* AHI Device msg Port */
     struct AHIRequest  *nch_AHIReq;       /* AHI IO Request */

@@ -234,7 +234,7 @@ void usbReleaseInterfaceBinding(struct AROSXClassBase *arosxb, struct AROSXClass
         Permit();
         while(arosxc->Task)
         {
-            Wait(1L<<arosxc->ReadySignal);
+            psdBorrowLocksWait(arosxc->Task, 1UL<<arosxc->ReadySignal);
         }
         //FreeSignal(arosxc->ReadySignal);
         psdGetAttrs(PGA_INTERFACE, arosxc->Interface, IFA_Config, &pc, TAG_END);

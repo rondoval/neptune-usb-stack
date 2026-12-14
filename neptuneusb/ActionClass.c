@@ -3914,6 +3914,7 @@ IPTR Action_Dev_Unbind(struct IClass *cl, Object *obj, Msg msg)
     DoMethod(data->devlistobj, MUIM_List_GetEntry, MUIV_List_GetEntry_Active, &dlnode);
     if(CheckDeviceValid(dlnode))
     {
+        psdLockWriteDevice(dlnode->pd);
         psdGetAttrs(PGA_DEVICE, dlnode->pd,
                     DA_Binding, &binding,
                     DA_ConfigList, &pclist,
@@ -3937,12 +3938,23 @@ IPTR Action_Dev_Unbind(struct IClass *cl, Object *obj, Msg msg)
                     if(binding)
                     {
                         psdReleaseIfBinding(pif);
+                        if(!pclist->lh_Head->ln_Succ)
+                        {
+                            /* a release lends the lock: the device was unplugged
+                               meanwhile, and its interfaces are freed */
+                            break;
+                        }
                     }
                     pif = pif->ln_Succ;
+                }
+                if(!pclist->lh_Head->ln_Succ)
+                {
+                    break;
                 }
                 pc = pc->ln_Succ;
             }
         }
+        psdUnlockDevice(dlnode->pd);
         set(data->devunbindobj, MUIA_Disabled, TRUE);
         set(data->devcfgobj, MUIA_Disabled, TRUE);
         /*if(dlnode->infowindow) FIXME

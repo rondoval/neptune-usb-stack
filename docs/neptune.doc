@@ -9,6 +9,7 @@ neptune.library/psdAddHardware
 neptune.library/psdAllocDevice
 neptune.library/psdAllocPipe
 neptune.library/psdAllocVec
+neptune.library/psdBorrowLocksWait
 neptune.library/psdClaimAppBinding
 neptune.library/psdClassScan
 neptune.library/psdCopyStr
@@ -90,7 +91,6 @@ psdGetForcedBinding
 psdCheckPipe
 psdCalculatePower
 psdDebugSemaphores
-psdBorrowLocksWait
 
 psdOpenStreamA
 psdCloseStream
@@ -1018,6 +1018,81 @@ psdClearEndpointHalt
         psdFreeVec()
 
 
+neptune.library/psdBorrowLocksWait       neptune.library/psdBorrowLocksWait
+
+   NAME
+        psdBorrowLocksWait -- wait for a task and lend it your locks
+
+   SYNOPSIS
+        received = psdBorrowLocksWait(task, signals);
+        D0                            A1    D0
+
+        ULONG psdBorrowLocksWait(struct Task *, ULONG);
+
+   FUNCTION
+        Waits for signals as exec's Wait() does. Until it returns, the given
+        task may take any device or base lock that you hold. For everybody
+        else the locks stay yours.
+
+        A class needs this whenever it waits for a task of its own inside a
+        call from Neptune. Neptune holds the device's lock while it has a
+        class bind, release, suspend or resume, and the base lock too while a
+        class binds. The class's task needs the device's lock for
+
+            - psdSetAltInterface() and psdSetDeviceConfig()
+            - setting PPA_StreamID to anything but 0, and freeing the
+              streams
+            - psdSuspendDevice(), psdResumeDevice() and psdResetDevice()
+            - a transfer to a device that is asleep, which wakes it
+
+        With a plain Wait() that task waits for you and you wait for it, and
+        the USB stack hangs.
+
+        Lending goes on from task to task: if your task itself waits for
+        another one with psdBorrowLocksWait(), that one may take your locks
+        as well. This is needed if your task waits for a program, and the
+        program's own task calls into your class and needs the device there.
+
+   NOTE
+        The call returns once a signal has arrived and the locks are yours
+        again, so it can take until the other task has unlocked them.
+
+        The signal may have come for another reason, so check what you wait
+        for in a loop.
+
+   INPUTS
+        task - the task that you wait for. NULL, for a task that has already
+               ended, makes this a plain Wait().
+        signals - the signals to wait for.
+
+   RESULT
+        received - the signals that arrived, as from Wait().
+
+   EXAMPLE
+        Releasing a binding. The task's last act, under Forbid(), is to
+        clear nch_Task and to send nch_ReadySignal to nch_ReadySigTask.
+
+        Forbid();
+        nch->nch_ReadySigTask = FindTask(NULL);
+        if(nch->nch_Task)
+        {
+            Signal(nch->nch_Task, SIGBREAKF_CTRL_C);
+        }
+        while(nch->nch_Task)
+        {
+            psdBorrowLocksWait(nch->nch_Task, 1UL<<nch->nch_ReadySignal);
+        }
+        Permit();
+
+   BUGS
+        Before version 6.5 task must not be NULL. The Forbid() in the
+        example makes sure of that: it is given up only while the call waits.
+
+   SEE ALSO
+        psdSpawnSubTask(), psdLockWriteDevice(), exec.library/Wait(),
+        neptune_class/usbReleaseInterfaceBinding()
+
+
 neptune.library/psdClaimAppBinding       neptune.library/psdClaimAppBinding
 
    NAME
@@ -1922,6 +1997,14 @@ psdClearEndpointHalt
         possible to lock the base for reading AFTER having claimed a writing
         lock, but not the other way round!
 
+   NEPTUNE
+        Lock a device first and the base second. Never wait for a device's
+        lock while you hold the base lock: whoever has the device may be
+        waiting for a hub's task, and that task for the base. If you found
+        the device on the list under the base lock, unlock the base, lock
+        the device, lock the base again and look whether the device is still
+        on the list.
+
    SEE ALSO
         psdUnlockDevice(), psdLockWriteDevice(), psdGetNextDevice()
 
@@ -1954,6 +2037,10 @@ psdClearEndpointHalt
         the base for writing later. THIS WILL CAUSE A DEADLOCK! It is
         possible to lock the base for reading AFTER having claimed a writing
         lock, but not the other way round!
+
+   NEPTUNE
+        Do not lock a device while you hold this lock, see
+        psdLockReadDevice().
 
    SEE ALSO
         psdUnlockPBase(), psdLockWritePBase(), psdGetNextDevice()
@@ -1993,8 +2080,15 @@ psdClearEndpointHalt
         possible to lock it for reading AFTER having claimed a writing lock,
         but not the other way round!
 
+   NEPTUNE
+        See psdLockReadDevice() for the order of device and base lock.
+
+        If you wait for another task while you hold the lock, and that task
+        needs the device, wait with psdBorrowLocksWait().
+
    SEE ALSO
-        psdUnlockDevice(), psdLockReadDevice(), psdEnumerateDevice()
+        psdUnlockDevice(), psdLockReadDevice(), psdEnumerateDevice(),
+        psdBorrowLocksWait()
 
 
 neptune.library/psdLockWritePBase         neptune.library/psdLockWritePBase
@@ -2390,8 +2484,12 @@ psdClearEndpointHalt
         success - TRUE, if the modification was successful or FALSE, if the
                   interface could not be changed.
 
+   NEPTUNE
+        Locks the device for writing and wakes it if it is asleep. If you
+        wait for a task that calls this, wait with psdBorrowLocksWait().
+
    SEE ALSO
-        psdGetAttrs()
+        psdGetAttrs(), psdBorrowLocksWait()
 
 
 neptune.library/psdSetAttrs                     neptune.library/psdSetAttrs
@@ -2468,8 +2566,14 @@ psdClearEndpointHalt
         success - TRUE, if the change was successful or FALSE, if the config
                   could not be altered.
 
+   NEPTUNE
+        Since version 6.5, with a driver such as xhci.device that uses
+        Neptune's own driver interface (devices/usbhcd_context.h), this locks
+        the device for writing and wakes it if it is asleep. If you wait for
+        a task that calls this, wait with psdBorrowLocksWait().
+
    SEE ALSO
-        psdGetAttrs()
+        psdGetAttrs(), psdBorrowLocksWait()
 
 
 neptune.library/psdSpawnSubTask             neptune.library/psdSpawnSubTask

@@ -522,7 +522,7 @@ void usbReleaseInterfaceBinding(struct NepSerialBase *nh, struct NepClassSerial 
         Permit();
         while(ncp->ncp_Task)
         {
-            Wait(1UL<<ncp->ncp_ReadySignal);
+            psdBorrowLocksWait(ncp->ncp_Task, 1UL<<ncp->ncp_ReadySignal);
         }
         //FreeSignal(ncp->ncp_ReadySignal);
         psdGetAttrs(PGA_DEVICE, ncp->ncp_Device, DA_ProductName, &devname, TAG_END);

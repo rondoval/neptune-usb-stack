@@ -20,6 +20,8 @@
 
 #include <proto/datatypes.h>
 
+#define WINDOW_CLOSE_POLL 50    /* ms between looks whether a settings window is gone */
+
 static LONG _rand(struct NepHidBase *nh)
 {
     nh->nh_Seed = nh->nh_Seed * 1103515245 + 12345;
@@ -284,7 +286,7 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_GUITask)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_GUITask, 1UL<<nch->nch_ReadySignal);
         }
 
         Forbid();
@@ -295,7 +297,7 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_HCGUITask)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_HCGUITask, 1UL<<nch->nch_ReadySignal);
         }
 
         Forbid();
@@ -306,7 +308,7 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_Task)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_Task, 1UL<<nch->nch_ReadySignal);
         }
         //FreeSignal(nch->nch_ReadySignal);
         psdGetAttrs(PGA_INTERFACE, nch->nch_Interface, IFA_Config, &pc, TAG_END);
@@ -733,6 +735,30 @@ const UBYTE usbkeymap[256] =
 #undef  ps
 #define ps nch->nch_Base
 
+/* /// "nCloseWindow()" */
+/**
+ * nCloseWindow - end a settings window's task and wait until it is gone
+ * @nch: the binding
+ * @window: the field of it that names the task, NULL once that is gone
+ *
+ * Looks from time to time: the window signals nch_ReadySigTask alone, and that is
+ * the task releasing the binding, which may be waiting for the same window.
+ */
+static void nCloseWindow(struct NepClassHid *nch, struct Task **window)
+{
+    Forbid();
+    if(*window)
+    {
+        Signal(*window, SIGBREAKF_CTRL_C);
+    }
+    Permit();
+    while(*window)
+    {
+        psdDelayMS(WINDOW_CLOSE_POLL);
+    }
+}
+/* \\\ */
+
 /* /// "nHidTask()" */
 void nHidTask()
 {
@@ -1029,29 +1055,8 @@ void nHidTask()
             if(nch->nch_ReloadCfg)
             {
                 psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "Reloading configuration...");
-                Forbid();
-                nch->nch_ReadySignal = SIGB_SINGLE;
-                nch->nch_ReadySigTask = FindTask(NULL);
-                if(nch->nch_GUITask)
-                {
-                    Signal(nch->nch_GUITask, SIGBREAKF_CTRL_C);
-                }
-                Permit();
-                while(nch->nch_GUITask)
-                {
-                    Wait(1L<<nch->nch_ReadySignal);
-                }
-                Forbid();
-                if(nch->nch_HCGUITask)
-                {
-                    Signal(nch->nch_HCGUITask, SIGBREAKF_CTRL_C);
-                }
-                Permit();
-                while(nch->nch_HCGUITask)
-                {
-                    Wait(1L<<nch->nch_ReadySignal);
-                }
-                //FreeSignal(nch->nch_ReadySignal);
+                nCloseWindow(nch, &nch->nch_GUITask);
+                nCloseWindow(nch, &nch->nch_HCGUITask);
                 Forbid();
                 nhr = (struct NepHidReport *) nch->nch_HidReports.lh_Head;
                 while(nhr->nhr_Node.ln_Succ)

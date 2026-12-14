@@ -60,7 +60,8 @@ ULONG uacGuiIndex(const ULONG *table, ULONG count, ULONG value)
 /**
  * uacGuiSend() - Send the binding task a command and wait for its reply.
  * The task runs for as long as the window does: a release ends the window
- * first.
+ * first, and lends it the device's lock meanwhile. The window lends it on: the
+ * task may need it to finish what it is at.
  * @gui: the device window.
  * @command: the command; replied in place.
  *
@@ -76,8 +77,10 @@ LONG uacGuiSend(struct UacGui *gui, struct UacCommand *command)
     message.ucm_Message.mn_Length = sizeof(message);
     message.ucm_Command = *command;
     PutMsg(gui->ug_Unit->uu_Commands, &message.ucm_Message);
-    WaitPort(gui->ug_Replies);
-    GetMsg(gui->ug_Replies);
+    while(!GetMsg(gui->ug_Replies))
+    {
+        psdBorrowLocksWait(gui->ug_Unit->uu_Task.ct_Task, 1UL << gui->ug_Replies->mp_SigBit);
+    }
     *command = message.ucm_Command;
     return command->ucd_Result;
 }
@@ -717,10 +720,12 @@ BOOL uacGuiOpenClass(struct NepAudio2Base *base)
 
 /**
  * uacGuiCloseDevice() - End a unit's device window and wait for its task,
- * before the binding task stops (design §10.4).
+ * before the binding task stops (design §10.4). The caller, a release, lends it
+ * the device's lock.
  * @unit: the unit.
+ * @ps: neptune.library.
  */
-void uacGuiCloseDevice(struct UacUnit *unit)
+void uacGuiCloseDevice(struct UacUnit *unit, struct Library *ps)
 {
     struct ExecBase *SysBase = unit->uu_Base->nh_SysBase;
     BYTE signal = AllocSignal(-1);
@@ -738,7 +743,7 @@ void uacGuiCloseDevice(struct UacUnit *unit)
     }
     while(unit->uu_Window)
     {
-        Wait(1UL << signal);
+        psdBorrowLocksWait(unit->uu_Window, 1UL << signal);
     }
     unit->uu_WindowCloser = NULL;
     Permit();
