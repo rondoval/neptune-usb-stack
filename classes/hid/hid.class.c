@@ -10,6 +10,9 @@
 #include "numtostr.h"
 #include "hid.class.h"
 
+#include "common/cls_clock.h"
+#include "common/cls_failures.h"
+
 #if defined(__AROS__)
 #include <hidd/hidd.h>
 #include <hidd/usb.h>
@@ -773,7 +776,8 @@ void nHidTask()
     LONG ioerr;
     BOOL wacomgood;
     LONG lastioerr = 0;
-    ULONG errcount = 0;
+    struct ClsFailures failures = { 0 };
+    struct ClsClock clock = { 0 };
 
     UWORD reportid;
     UWORD count;
@@ -790,6 +794,7 @@ void nHidTask()
             Signal(nch->nch_ReadySigTask, 1L<<nch->nch_ReadySignal);
         }
         Permit();
+        clsClockOpen(&clock, EXEC_BASE_NAME);
         sigmask = (1L<<nch->nch_TaskMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
 
         pp = nch->nch_EP0Pipe;
@@ -865,29 +870,34 @@ void nHidTask()
         nch->nch_IOStarted = FALSE;
         do
         {
-            if(nch->nch_CDC->cdc_PollingMode)
+            if(nch->nch_Running && (!nch->nch_IOStarted) && nch->nch_HasInItems)
             {
-                sigs = SetSignal(0, 0);
-#if 0
-                UWORD rptcount;
-                sigs = SetSignal(0, 0);
-                pp = nch->nch_EP0Pipe;
-                for(rptcount = 0; rptcount <= nch->nch_MaxReportID; rptcount++)
+                psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_MaxInSize);
+                nch->nch_IOStarted = TRUE;
+            }
+            sigs = Wait(sigmask);
+            while((pp = (struct PsdPipe *) GetMsg(nch->nch_TaskMsgPort)))
+            {
+                if(pp == nch->nch_EPInPipe)
                 {
-                    if(nch->nch_ReportMap[rptcount])
+                    nch->nch_IOStarted = FALSE;
+                    ioerr = psdGetPipeError(pp);
+                    if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
                     {
-                        if(nch->nch_UsesReportID)
+                        buflen = psdGetPipeActual(pp);
+                        wacomgood = FALSE;
+                        clsFailuresClear(&failures);
+                        if(nch->nch_WacomMode)
                         {
-                            psdPipeSetup(pp, URTF_IN|URTF_CLASS|URTF_INTERFACE,
-                                         UHR_GET_REPORT, (ULONG) rptcount|0x0100, nch->nch_IfNum);
-                        } else {
-                            psdPipeSetup(pp, URTF_IN|URTF_CLASS|URTF_INTERFACE,
-                                         UHR_GET_REPORT, 0x0100, nch->nch_IfNum);
+                            wacomgood = nParseWacom(nch, buf, buflen);
                         }
-                        ioerr = psdDoPipe(pp, buf, nch->nch_MaxInSize);
-                        if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
+                        /*
+                         * A zero-length reply (USB ZLP / buflen=0)
+                         * means "device has nothing to report".
+                         */
+                        if(!wacomgood && buflen > 0)
                         {
-                            buflen = psdGetPipeActual(pp);
+                            // if the parser failed, use standard methods
                             if(nch->nch_UsesReportID)
                             {
                                 reportid = buf[0];
@@ -915,125 +925,45 @@ void nHidTask()
                                             }
                                         } while(--count);
                                     } else {
-                                        KPRINTF(10, ("Report %ld: count %ld or nhiptr == NULL!\n", reportid, count));
+                                        KPRINTF(10, ("Count or nhiptr == NULL!\n"));
                                     }
+
                                 } else {
                                     KPRINTF(10, ("Illegal report ID %ld received!\n", reportid));
                                 }
                             }
-                        } else {
-                            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                           "GET_REPORT(%lx, %ld) failed: %s (%ld)!",
-                                           rptcount, nch->nch_MaxInSize,
-                                           psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                           "Reverting back to interrupt mode instead of polling!");
-
-                            nch->nch_CDC->cdc_PollingMode = FALSE;
-                            if(nch->nch_Running)
-                            {
-                                psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_MaxInSize);
-                                nch->nch_IOStarted = TRUE;
-                            }
-                            break;
                         }
-                    }
-                }
-                psdDelayMS(nch->nch_EPInInterval);
-#endif
-            } else {
-                if(nch->nch_Running && (!nch->nch_IOStarted) && nch->nch_HasInItems)
-                {
-                    psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_MaxInSize);
-                    nch->nch_IOStarted = TRUE;
-                }
-                sigs = Wait(sigmask);
-                while((pp = (struct PsdPipe *) GetMsg(nch->nch_TaskMsgPort)))
-                {
-                    if(pp == nch->nch_EPInPipe)
-                    {
-                        nch->nch_IOStarted = FALSE;
-                        ioerr = psdGetPipeError(pp);
-                        if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
+                        //dumpmem(buf, buflen);
+                    } else {
+                        KPRINTF(10, ("Int Pipe failed %ld\n", ioerr));
+                        if(nch->nch_Running)
                         {
-                            buflen = psdGetPipeActual(pp);
-                            wacomgood = FALSE;
-                            errcount = 0;
-                            if(nch->nch_WacomMode)
+                            if(lastioerr != ioerr)
                             {
-                                wacomgood = nParseWacom(nch, buf, buflen);
+                                /* every unplug ends this way, before
+                                   the hub reports it: an info line;
+                                   a failure that persists gives up
+                                   below */
+                                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                                               "Interrupt pipe failed: %s (%ld)!",
+                                               psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                             }
-                            /*
-                             * A zero-length reply (USB ZLP / buflen=0)
-                             * means "device has nothing to report".
-                             */
-                            if(!wacomgood && buflen > 0)
+                            if(clsFailuresAdd(&failures, clsClockSeconds(&clock), READ_FAILURES_GAP) > READ_FAILURES_MAX)
                             {
-                                // if the parser failed, use standard methods
-                                if(nch->nch_UsesReportID)
-                                {
-                                    reportid = buf[0];
-                                    bufreal = &buf[1];
-                                } else {
-                                    reportid = 0;
-                                    bufreal = buf;
-                                }
-                                if(reportid <= nch->nch_MaxReportID)
-                                {
-                                    if((nhr = nch->nch_ReportMap[reportid]))
-                                    {
-                                        KPRINTF(40, ("Report %ld\n", reportid));
-                                        count = nhr->nhr_InItemCount;
-                                        nhiptr = nhr->nhr_InItemMap;
-                                        if(count && nhiptr)
-                                        {
-                                            do
-                                            {
-                                                if((nhi = *nhiptr++))
-                                                {
-                                                    nProcessItem(nch, nhi, bufreal);
-                                                } else {
-                                                    KPRINTF(10, ("Hole in Item Lookup Map!\n"));
-                                                }
-                                            } while(--count);
-                                        } else {
-                                            KPRINTF(10, ("Count or nhiptr == NULL!\n"));
-                                        }
-
-                                    } else {
-                                        KPRINTF(10, ("Illegal report ID %ld received!\n", reportid));
-                                    }
-                                }
+                                /* Only the reading ends. The task stays until the
+                                   binding is released: a resume, which tries the
+                                   input again, the joyport patches and the control
+                                   panel still use it and the items. */
+                                psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname,
+                                               NEP_GIVEUP_TXT);
+                                nch->nch_Running = FALSE;
+                                clsFailuresClear(&failures);
+                                nReleaseInput(nch);
                             }
-                            //dumpmem(buf, buflen);
-                        } else {
-                            KPRINTF(10, ("Int Pipe failed %ld\n", ioerr));
-                            if(nch->nch_Running)
-                            {
-                                if(lastioerr != ioerr)
-                                {
-                                    /* every unplug ends this way, before
-                                       the hub reports it: an info line;
-                                       a failure that persists gives up
-                                       below */
-                                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                                   "Interrupt pipe failed: %s (%ld)!",
-                                                   psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                                    errcount = 0;
-                                } else {
-                                    errcount++;
-                                    if(errcount > 20)
-                                    {
-                                        psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname,
-                                                       NEP_GIVEUP_TXT);
-                                        sigs |= SIGBREAKF_CTRL_C;
-                                    }
-                                }
-                                lastioerr = ioerr;
-                                /* a STALL is cleared by neptune.library,
-                                   before the resubmit goes out */
-                                psdDelayMS(50);
-                            }
+                            lastioerr = ioerr;
+                            /* a STALL is cleared by neptune.library,
+                               before the resubmit goes out */
+                            psdDelayMS(READ_RETRY_PAUSE);
                         }
                     }
                 }
@@ -1096,6 +1026,7 @@ void nHidTask()
             psdAbortPipe(nch->nch_EPInPipe);
             psdWaitPipe(nch->nch_EPInPipe);
         }
+        clsClockClose(&clock, EXEC_BASE_NAME);
         nFreeHid(nch);
     }
 

@@ -6,7 +6,8 @@
 # the table of what they are; usbvideo.gui.c: the per-camera settings window (MUI).
 # See add_neptune_class() in the top-level CMakeLists.txt.
 add_neptune_class(usbvideo BASETYPE NepVideoBase GUI
-    SOURCES uvc_desc.c uvc_ctrl.c uvc_controls.c uvc_stream.c uvc_iso.c uvc_bulk.c uvc_status.c dev.c usbvideo.gui.c)
+    SOURCES uvc_desc.c uvc_ctrl.c uvc_controls.c uvc_stream.c uvc_iso.c uvc_bulk.c uvc_status.c dev.c usbvideo.gui.c
+    BLOCKS clock failures)
 # -lnix: the C library's memmove() (H.264 is slid down over the JPEG frame that carried it)
 # rests on a block copy that lives there. Nothing else is taken from it. The VHI driver
 # does the same.

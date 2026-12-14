@@ -21,6 +21,7 @@
 #define ps ncv->ncv_Base
 
 #define STATUS_MAX_ERRORS 8 /* failed transfers in a row after which the endpoint is given up */
+#define STATUS_ERRORS_GAP 2 /* seconds without one that end the row: the camera has answered meanwhile */
 
 /* /// "uvcEventReply()" */
 /* A waiting request goes back to its owner */
@@ -180,6 +181,7 @@ void uvcStatusStart(struct NepClassVideo *ncv)
         return;
     }
     psdGetAttrs(PGA_ENDPOINT, pep, EA_MaxPktSize, &pktsize, TAG_END);
+    clsClockOpen(&ncv->ncv_Status.ust_Clock, EXEC_BASE_NAME);
     if(pktsize && (ncv->ncv_Status.ust_Buf = psdAllocVec(pktsize)))
     {
         if((ncv->ncv_Status.ust_Pipe = psdAllocPipe(ncv->ncv_Device, ncv->ncv_TaskMsgPort, pep)))
@@ -209,14 +211,15 @@ void uvcStatusDone(struct NepClassVideo *ncv)
     {
         ULONG len = psdGetPipeActual(ncv->ncv_Status.ust_Pipe);
 
-        ncv->ncv_Status.ust_Errors = 0;
+        clsFailuresClear(&ncv->ncv_Status.ust_Failures);
         /* an empty packet is not an event; the C930e sends one now and then */
         if(len)
         {
             uvcEventDeliver(ncv, ncv->ncv_Status.ust_Buf, len);
         }
     }
-    else if(++ncv->ncv_Status.ust_Errors >= STATUS_MAX_ERRORS)
+    else if(clsFailuresAdd(&ncv->ncv_Status.ust_Failures, clsClockSeconds(&ncv->ncv_Status.ust_Clock),
+                           STATUS_ERRORS_GAP) >= STATUS_MAX_ERRORS)
     {
         struct PsdPipe *pp = ncv->ncv_Status.ust_Pipe;
         struct IOStdReq *ioreq;
@@ -262,5 +265,6 @@ void uvcStatusStop(struct NepClassVideo *ncv)
     Permit();
     psdFreeVec(ncv->ncv_Status.ust_Buf);
     ncv->ncv_Status.ust_Buf = NULL;
+    clsClockClose(&ncv->ncv_Status.ust_Clock, EXEC_BASE_NAME);
 }
 /* \\\ */

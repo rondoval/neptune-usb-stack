@@ -3,4 +3,4 @@
 # ReadJoyPort/SetJoyPortAttrsA for USB gamepads. Two MUI GUIs (config + per-binding control) +
 # numtostr.c string tables. Per-instance MUI base (NepClassHid/nch_MUIBase).
 add_neptune_class(hid BASETYPE NepHidBase GUI
-    SOURCES hid.gui.c hidctrl.gui.c numtostr.c DEFINES HAS_LIBOPEN HAS_LIBCLOSE)
+    SOURCES hid.gui.c hidctrl.gui.c numtostr.c BLOCKS clock failures DEFINES HAS_LIBOPEN HAS_LIBCLOSE)

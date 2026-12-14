@@ -11,6 +11,9 @@
 #include <utility/hooks.h>
 #include <dos/dos.h>                  /* BPTR */
 
+#include "common/cls_clock.h"
+#include "common/cls_failures.h"
+
 /*
  * The parsed description of one video function. Built once at bind time by
  * uvc_desc.c, never modified afterwards, freed with the binding. It is one
@@ -197,7 +200,8 @@ struct UvcStatus
     struct PsdPipe     *ust_Pipe;         /* NULL = no status endpoint, or it failed for good */
     UBYTE              *ust_Buf;          /* One status packet */
     ULONG               ust_Size;
-    ULONG               ust_Errors;       /* Transfers failed in a row */
+    struct ClsClock     ust_Clock;        /* the time, for the pauses between failures */
+    struct ClsFailures  ust_Failures;     /* Transfers failed in a row */
     struct List         ust_Queue;        /* NSCMD_UV_WAITEVENT requests; every access under Forbid() */
 };
 
