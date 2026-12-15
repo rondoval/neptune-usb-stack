@@ -13,7 +13,7 @@ extern const STRPTR libname;
 
 /*
  * Unmount and eject: the DOS devices riding a unit, and taking them down.
- * When the unit has gone, the removable task unmounts them, keeping those
+ * When the unit has gone, the media task unmounts them, keeping those
  * whose volumes are still in use until the unit is back (nUnmountPartition(),
  * nRelistKeptNodes(), nRemountKeptNodes()); when the user ejects the device,
  * all of its units' devices go, or none (nSafeEjectDevice()).
@@ -31,7 +31,7 @@ extern const STRPTR libname;
 #undef  ps
 #define ps nh->nh_PsdBase
 /* Each expands against the function's own nh local. ExpansionBase is opened
-   and owned by the removable task (nAllocRT), DOSBase by nOpenDOS(). */
+   and owned by the media task (nAllocMT), DOSBase by nOpenDOS(). */
 #undef  ExpansionBase
 #define ExpansionBase nh->nh_ExpansionBase
 #undef  DOSBase
@@ -58,9 +58,9 @@ extern const STRPTR libname;
  * nOpenDOS() - Make dos.library usable for the calling task.
  * @nh: the class base.
  *
- * Only a Process may send the packets this file sends. The removable task
+ * Only a Process may send the packets this file sends. The media task
  * runs as a plain Task until DOS is up and is then started again as a Process
- * (massstorage_removable.c); a safe eject runs on its caller's task.
+ * (massstorage_media.c); a safe eject runs on its caller's task.
  * dos.library is opened once, for the class.
  *
  * Return: TRUE if the caller is a Process and dos.library is open.
@@ -380,7 +380,7 @@ static void nRemoveDosNode(struct NepClassMS *ncm, struct DeviceNode *node)
                    node->dn_Name);
     /* drop a stale BootNode (pre-DOS boot mounts) so the name stays reusable;
        the node itself is expansion-owned, so just unlink it. ExpansionBase is
-       the removable task's - guard for the (theoretical) window after nFreeRT. */
+       the media task's - guard for the (theoretical) window after nFreeMT. */
     if(nh->nh_ExpansionBase)
     {
         Forbid();
@@ -483,7 +483,7 @@ struct KeptDosNode
  * whose volumes are still in use.
  * @ncm: the unit; its device is gone (ncm_DenyRequests).
  *
- * Runs on every removable-task pass while the unit is gone and has mounts.
+ * Runs on every media-task pass while the unit is gone and has mounts.
  * Each DOS device leaves the DOS list first (nUnlistNextNode()), and its
  * handler is inhibited. One whose volume is still in use (nInhibitHandler())
  * is kept instead of retired: out of the list, so no desktop shows it busy,
@@ -629,7 +629,7 @@ void nRelistKeptNodes(struct NepClassMS *ncm)
  * medium that is back and take its parked locks over, the way DiskChange
  * does. If the unit went again during the pass, the devices leave the DOS list
  * once more and stay kept; a stranded one (nRelistKeptNodes()) stays kept
- * either way. The caller is the removable task: these are DoPkt()s.
+ * either way. The caller is the media task: these are DoPkt()s.
  */
 void nRemountKeptNodes(struct NepClassMS *ncm)
 {
@@ -722,7 +722,7 @@ static struct NepClassMS * nNextLUN(struct NepMSBase *nh, struct PsdDevice *pd,
  * @pd: the device.
  * @on: TRUE to arm.
  *
- * While armed, the removable task's tick cannot mount behind an eject in
+ * While armed, the media task's tick cannot mount behind an eject in
  * progress.
  */
 static void nSetEjectLatch(struct NepMSBase *nh, struct PsdDevice *pd, BOOL on)
@@ -981,7 +981,7 @@ static void nQuiesceLUN(struct NepClassMS *lun, struct IOStdReq *ioreq)
  * @pd: the device.
  *
  * Over an I/O channel of our own: nh_IOReq and nIOCmdTunnel() belong to the
- * removable task's tick and must not be raced (AutoDetectMaxTransfer() does
+ * media task's tick and must not be raced (AutoDetectMaxTransfer() does
  * I/O from a foreign task the same way).
  */
 static void nQuiesceDevice(struct NepMSBase *nh, struct PsdDevice *pd)
@@ -1040,7 +1040,7 @@ IPTR nSafeEjectDevice(struct NepMSBase *nh, struct NepClassMS *ncm,
         return SAFEEJECT_FAIL;
     }
 
-    /* Latch first: the removable task's 3s tick must not (re)mount anything
+    /* Latch first: the media task's 3s tick must not (re)mount anything
        between the unlist below and the port disable at the end. Rolled back
        on any failure, after the nodes are back in the DOS list. */
     nSetEjectLatch(nh, pd, TRUE);

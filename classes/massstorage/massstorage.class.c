@@ -320,7 +320,7 @@ BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats)
     ncm->ncm_MountDeferred = (result.deferred != 0);
 
     /* The caller logs the outcome: neither the neptune.library base nor libname is in
-       scope this early in the file, and the removable task has both. */
+       scope this early in the file, and the media task has both. */
     if(stats)
     {
         *stats = result;
@@ -472,12 +472,12 @@ int libClose(struct NepMSBase * nh)
         Forbid();
         nh->nh_ReadySignal = SIGB_SINGLE;
         nh->nh_ReadySigTask = FindTask(NULL);
-        if(nh->nh_RemovableTask)
+        if(nh->nh_MediaTask)
         {
-            Signal(nh->nh_RemovableTask, SIGBREAKF_CTRL_C);
+            Signal(nh->nh_MediaTask, SIGBREAKF_CTRL_C);
         }
         Permit();
-        while(nh->nh_RemovableTask)
+        while(nh->nh_MediaTask)
         {
             Wait(1L<<nh->nh_ReadySignal);
         }
@@ -1318,7 +1318,7 @@ IPTR (usbDoMethodA)(ULONG methodid asm("d0"), IPTR * methoddata asm("a1"), struc
 
         /* Units that have not settled yet, for the ROM boot gate. Forbid()
            rather than a semaphore: the caller is the coldstart chain polling us
-           every fraction of a second, and the removable task must not be made to
+           every fraction of a second, and the media task must not be made to
            wait on it. Reading two words per unit under Forbid() is cheap enough
            that no lock is worth the coupling. */
         case UCM_MediaPending:
@@ -1819,8 +1819,8 @@ void nMSTask()
             /* Both budgets apply to every unit: a fixed disk skips the TEST UNIT READY
                question entirely, but its first mount can fail for the same reasons a
                removable one's can. */
-            ncm->ncm_SenseRetries = RT_SENSE_RETRIES;
-            ncm->ncm_MountRetries = RT_MOUNT_RETRIES;
+            ncm->ncm_SenseRetries = MT_SENSE_RETRIES;
+            ncm->ncm_MountRetries = MT_MOUNT_RETRIES;
 
             if(!(inquirydata[1] & 0x80))
             {
@@ -1829,7 +1829,7 @@ void nMSTask()
                 ncm->ncm_UnitReady = TRUE;
                 ncm->ncm_ChangeCount++;
             } else {
-                /* Unsettled until the removable task has actually mounted this unit
+                /* Unsettled until the media task has actually mounted this unit
                    or established that it cannot. Without this the window between
                    binding and the first sweep reads as "nothing coming". */
                 ncm->ncm_MediaUnsettled = TRUE;
@@ -1850,7 +1850,7 @@ void nMSTask()
         // if not removable, call it once to trigger mounting...
         if(!ncm->ncm_Removable)
         {
-            ncm->ncm_ForceRTCheck = TRUE;
+            ncm->ncm_StartMediaTask = TRUE;
         }
         ncm->ncm_Running = TRUE;
 
@@ -1862,10 +1862,10 @@ void nMSTask()
                 ncm->ncm_ApplyNak = FALSE;
                 nApplyNakTimeout(ncm, nNakTimeoutMs(ncm));
             }
-            if(ncm->ncm_Removable || ncm->ncm_ForceRTCheck)
+            if(ncm->ncm_Removable || ncm->ncm_StartMediaTask)
             {
-                nStartRemovableTask(ps, ncm->ncm_ClsBase);
-                ncm->ncm_ForceRTCheck = FALSE;
+                nStartMediaTask(ps, ncm->ncm_ClsBase);
+                ncm->ncm_StartMediaTask = FALSE;
             }
             if(ncm->ncm_UasQueueDepth)
             {
@@ -2021,7 +2021,7 @@ void nMSTask()
         Permit();
         if(!ncm->ncm_Removable)
         {
-            nStartRemovableTask(ps, ncm->ncm_ClsBase);
+            nStartMediaTask(ps, ncm->ncm_ClsBase);
         }
         KPRINTF(20, ("Going down the river!\n"));
         nFreeMS(ncm);
@@ -2044,7 +2044,7 @@ static void nPokePort(struct MsgPort *mp)
     }
 }
 
-/* A flag the main loop services has changed: ncm_ApplyNak, ncm_ForceRTCheck,
+/* A flag the main loop services has changed: ncm_ApplyNak, ncm_StartMediaTask,
    ncm_Running. Only the main loop waits on the unit port, so this wake-up
    cannot be swallowed by a wait further down. */
 void nWakeUnitTask(struct NepClassMS *ncm)

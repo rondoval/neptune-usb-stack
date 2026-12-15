@@ -23,13 +23,13 @@
 #define ID_SELECT_LUN   0x22222222
 #define ID_AUTODTXMAXTX 0x11111111
 
-/* Pre-DOS boot-gate budgets, in TEST UNIT READY polls of the removable task.
+/* Pre-DOS boot-gate budgets, in TEST UNIT READY polls of the media task.
    Both exist so that a drive which never gives a usable answer costs a bounded
    delay instead of the ROM gate's full media timeout on every single boot. */
-#define RT_SENSE_RETRIES 8
-#define RT_MOUNT_RETRIES 5
-#define RT_FAST_POLL_MS  250
-#define RT_POLL_SECS     3
+#define MT_SENSE_RETRIES 8
+#define MT_MOUNT_RETRIES 5
+#define MT_FAST_POLL_MS  250
+#define MT_POLL_SECS     3
 
 /* TRUE for "device sent more data than requested". UHCI/OHCI/EHCI HCDs report
    this as UHIOERR_OVERFLOW; xhci folds the same wire condition into Babble
@@ -244,7 +244,7 @@ struct NepClassMS
                                               is being retried. Cleared by a successful mount,
                                               by MEDIUM NOT PRESENT (ASC 3A), or by a spent
                                               retry budget - never left set for an empty tray.
-                                              Read through UCM_MediaPending; see nRemovableTask */
+                                              Read through UCM_MediaPending; see nMediaTask */
     UBYTE               ncm_SenseRetries; /* TURs left before an unclassifiable answer settles */
     UBYTE               ncm_MountRetries; /* pre-DOS nMountDrive() attempts left */
     BOOL                ncm_MountDeferred; /* the last mount left volumes for a later pass: their
@@ -259,8 +259,8 @@ struct NepClassMS
                                               Deliberately not a ncm_ChangeCount bump: that is a
                                               media-change edge, and Cause()ing the disk-change
                                               interrupts of the volume DOS is booting from makes
-                                              DOS ask the user to re-insert it. See nRemovableTask */
-    BOOL                ncm_ForceRTCheck; /* Force removable task to be restarted */
+                                              DOS ask the user to re-insert it. See nMediaTask */
+    BOOL                ncm_StartMediaTask; /* start the media task on the next loop */
     BOOL                ncm_Ejected;      /* safe-eject latch: suppress re-mount until replug */
     UWORD               ncm_DeviceType;   /* Peripheral Device Type (from Inquiry data) */
     UWORD               ncm_TPType;       /* Transport type */
@@ -410,7 +410,7 @@ struct NepMSBase
     struct SignalSemaphore nh_TaskLock;   /* single task monitor */
     struct Task        *nh_ReadySigTask;  /* Task to send ready signal to */
     LONG                nh_ReadySignal;   /* Signal to send when ready */
-    struct Task        *nh_RemovableTask; /* Task for removable control */
+    struct Task        *nh_MediaTask;     /* the media task, while it runs */
     struct MsgPort     *nh_IOMsgPort;     /* Port for local IO */
     struct IOStdReq     nh_IOReq;         /* Fake IOReq */
     struct ExpansionBase *nh_ExpansionBase; /* ExpansionBase */
@@ -418,7 +418,7 @@ struct NepMSBase
     struct Library     *nh_DOSBase;       /* DOS base */
     struct MsgPort     *nh_TimerMsgPort;  /* Port for timer.device */
     struct timerequest *nh_TimerIOReq;    /* Timer IO Request */
-    BOOL                nh_RestartIt;     /* Restart removable task? */
+    BOOL                nh_RestartIt;     /* Restart media task? */
     struct VDrive      *nh_VDrive;        /* usbscsivd.device, made by the first virtual drive
                                               found; NULL until then */
 };

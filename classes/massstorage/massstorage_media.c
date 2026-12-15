@@ -14,7 +14,7 @@
 extern const STRPTR libname;
 
 /*
- * The removable task: one sub-task per class that polls every removable unit
+ * The media task: one sub-task per class that polls every removable unit
  * with TEST UNIT READY, turns the answers into media edges (insert, remove,
  * change), mounts what appears, and feeds the ROM boot gate through
  * ncm_MediaUnsettled / UCM_MediaPending. Pre-DOS it runs as a plain Task and
@@ -25,15 +25,15 @@ extern const STRPTR libname;
  * The file reads bottom-up: every static is defined before its callers.
  * In order:
  *
- *   1. Task spawn             nStartRemovableTask (before the ps macro:
+ *   1. Task spawn             nStartMediaTask (before the ps macro:
  *                             its parameter is the neptune.library base itself)
- *   2. Setup and teardown     nAllocRT, nFreeRT
+ *   2. Setup and teardown     nAllocMT, nFreeMT
  *   3. Small helpers          pre-DOS predicate, auto-unmount
  *   4. Media state machine    one TEST UNIT READY and its two outcomes
  *   5. Mount pass             change announcement and the mount dispatch
  *   6. Tick                   per-unit step, poll cadence, timer re-arm
  *   7. DOS arrival            the pre-DOS watch that retires this incarnation
- *   8. Task main loop         nRemovableTask
+ *   8. Task main loop         nMediaTask
  */
 
 /*
@@ -42,12 +42,12 @@ extern const STRPTR libname;
  *----------------------------------------------------------------------------
  */
 
-/* /// "nStartRemovableTask()" */
-BOOL nStartRemovableTask(struct Library *ps, struct NepMSBase *nh)
+/* /// "nStartMediaTask()" */
+BOOL nStartMediaTask(struct Library *ps, struct NepMSBase *nh)
 {
     struct Task *tmptask;
     ObtainSemaphore(&nh->nh_TaskLock);
-    if(nh->nh_RemovableTask)
+    if(nh->nh_MediaTask)
     {
         ReleaseSemaphore(&nh->nh_TaskLock);
         return(TRUE);
@@ -56,16 +56,16 @@ BOOL nStartRemovableTask(struct Library *ps, struct NepMSBase *nh)
     nh->nh_ReadySignal = SIGB_SINGLE;
     nh->nh_ReadySigTask = FindTask(NULL);
     SetSignal(0, SIGF_SINGLE);
-    if((tmptask = psdSpawnSubTask(CLASS_NAME " Removable Task", nRemovableTask, nh)))
+    if((tmptask = psdSpawnSubTask(CLASS_NAME " Media Task", nMediaTask, nh)))
     {
         psdBorrowLocksWait(tmptask, 1UL<<nh->nh_ReadySignal);
     }
     nh->nh_ReadySigTask = NULL;
     //FreeSignal(nh->nh_ReadySignal);
-    if(nh->nh_RemovableTask)
+    if(nh->nh_MediaTask)
     {
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                       "Removable Task started.");
+                       "Media Task started.");
         ReleaseSemaphore(&nh->nh_TaskLock);
         return(TRUE);
     }
@@ -85,8 +85,8 @@ BOOL nStartRemovableTask(struct Library *ps, struct NepMSBase *nh)
  *----------------------------------------------------------------------------
  */
 
-/* /// "nAllocRT()" */
-struct NepMSBase * nAllocRT(void)
+/* /// "nAllocMT()" */
+struct NepMSBase * nAllocMT(void)
 {
     struct Task *thistask;
     struct NepMSBase *nh;
@@ -127,7 +127,7 @@ struct NepMSBase * nAllocRT(void)
         nh->nh_TimerIOReq->tr_time.tv_secs = 0;
         nh->nh_TimerIOReq->tr_time.tv_micro = 50;
         SendIO((struct IORequest *) nh->nh_TimerIOReq);
-        nh->nh_RemovableTask = thistask;
+        nh->nh_MediaTask = thistask;
         return(nh);
     } while(FALSE);
     if(ExpansionBase)
@@ -161,7 +161,7 @@ struct NepMSBase * nAllocRT(void)
         nh->nh_IOMsgPort = NULL;
     }
     Forbid();
-    nh->nh_RemovableTask = NULL;
+    nh->nh_MediaTask = NULL;
     if(nh->nh_ReadySigTask)
     {
         Signal(nh->nh_ReadySigTask, 1L<<nh->nh_ReadySignal);
@@ -170,8 +170,8 @@ struct NepMSBase * nAllocRT(void)
 }
 /* \\\ */
 
-/* /// "nFreeRT()" */
-void nFreeRT(struct NepMSBase *nh)
+/* /// "nFreeMT()" */
+void nFreeMT(struct NepMSBase *nh)
 {
     if(nh->nh_DOSBase)
     {
@@ -192,14 +192,14 @@ void nFreeRT(struct NepMSBase *nh)
     nh->nh_TimerIOReq = NULL;
 
     Forbid();
-    nh->nh_RemovableTask = NULL;
+    nh->nh_MediaTask = NULL;
     if(nh->nh_ReadySigTask)
     {
         Signal(nh->nh_ReadySigTask, 1L<<nh->nh_ReadySignal);
     }
     if(nh->nh_RestartIt)
     {
-        // wake up every task to relaunch removable task
+        // wake up every task to relaunch media task
         struct NepClassMS *ncm;
         MS_FOREACH_UNIT(nh, ncm)
         {
@@ -216,19 +216,19 @@ void nFreeRT(struct NepMSBase *nh)
  *----------------------------------------------------------------------------
  */
 
-/* Pre-DOS the removable task is spawned as a plain Task; once DOS exists it
-   is retired (nRTDOSArrived) and reincarnated as a Process, so the node type
+/* Pre-DOS the media task is spawned as a plain Task; once DOS exists it
+   is retired (nMTDOSArrived) and reincarnated as a Process, so the node type
    doubles as "does the boot gate still watch us" (nOpenDOS keys DoPkt()
    legality off the same test). */
-static inline BOOL nRTIsPreDOS(struct NepMSBase *nh)
+static inline BOOL nMTIsPreDOS(struct NepMSBase *nh)
 {
-    return (nh->nh_RemovableTask->tc_Node.ln_Type == NT_TASK);
+    return (nh->nh_MediaTask->tc_Node.ln_Type == NT_TASK);
 }
 
-/* /// "nRTAutoUnmount()" */
+/* /// "nMTAutoUnmount()" */
 /* A gone unit takes its partitions with it, if so configured: over as many
    passes as its volumes keep files open (nUnmountPartition()). */
-static void nRTAutoUnmount(struct NepClassMS *ncm)
+static void nMTAutoUnmount(struct NepClassMS *ncm)
 {
     if(ncm->ncm_DenyRequests && ncm->ncm_CUC->cuc_AutoUnmount && ncm->ncm_HasMounted)
     {
@@ -246,10 +246,10 @@ static void nRTAutoUnmount(struct NepClassMS *ncm)
  *----------------------------------------------------------------------------
  */
 
-/* /// "nRTMediaFailed()" */
+/* /// "nMTMediaFailed()" */
 /* The TUR failed: classify the sense into the unit's boot-gate verdict and
    media edges. */
-static void nRTMediaFailed(struct NepMSBase *nh, struct NepClassMS *ncm,
+static void nMTMediaFailed(struct NepMSBase *nh, struct NepClassMS *ncm,
                            struct SCSICmd *scsicmd, const UBYTE *sensedata)
 {
     /* Bytes the device did not actually return are garbage, not this answer.
@@ -328,12 +328,12 @@ static void nRTMediaFailed(struct NepMSBase *nh, struct NepClassMS *ncm,
 }
 /* \\\ */
 
-/* /// "nRTMediaReady()" */
+/* /// "nMTMediaReady()" */
 /* A medium is there - but that is not the answer the boot gate is waiting
    for, which is the volume on the mount list. So the unit deliberately stays
    unsettled until the mount below resolves it, and the gate cannot release in
    the window between this TUR and the BootNode appearing. */
-static void nRTMediaReady(struct NepMSBase *nh, struct NepClassMS *ncm)
+static void nMTMediaReady(struct NepMSBase *nh, struct NepClassMS *ncm)
 {
     if(!ncm->ncm_UnitReady)
     {
@@ -368,9 +368,9 @@ static void nRTMediaReady(struct NepMSBase *nh, struct NepClassMS *ncm)
 }
 /* \\\ */
 
-/* /// "nRTPollMedia()" */
+/* /// "nMTPollMedia()" */
 /* One TEST UNIT READY, dispatched to the outcome above that matches. */
-static void nRTPollMedia(struct NepMSBase *nh, struct NepClassMS *ncm)
+static void nMTPollMedia(struct NepMSBase *nh, struct NepClassMS *ncm)
 {
     UBYTE cmd6[6] = { SCSI_TEST_UNIT_READY, 0, 0, 0, 0, 0 };
     UBYTE sensedata[18];
@@ -386,9 +386,9 @@ static void nRTPollMedia(struct NepMSBase *nh, struct NepClassMS *ncm)
     scsicmd.scsi_SenseActual = 0;
     if(nScsiDirectTunnel(ncm, &scsicmd))
     {
-        nRTMediaFailed(nh, ncm, &scsicmd, sensedata);
+        nMTMediaFailed(nh, ncm, &scsicmd, sensedata);
     } else {
-        nRTMediaReady(nh, ncm);
+        nMTMediaReady(nh, ncm);
     }
 }
 /* \\\ */
@@ -399,10 +399,10 @@ static void nRTPollMedia(struct NepMSBase *nh, struct NepClassMS *ncm)
  *----------------------------------------------------------------------------
  */
 
-/* /// "nRTAnnounceChange()" */
+/* /// "nMTAnnounceChange()" */
 /* A real media change: refresh what the old medium's answers no longer cover,
    then fire the registered disk-change interrupts. */
-static void nRTAnnounceChange(struct NepMSBase *nh, struct NepClassMS *ncm)
+static void nMTAnnounceChange(struct NepMSBase *nh, struct NepClassMS *ncm)
 {
     if(ncm->ncm_UnitReady)
     {
@@ -430,9 +430,9 @@ static void nRTAnnounceChange(struct NepMSBase *nh, struct NepClassMS *ncm)
 }
 /* \\\ */
 
-/* /// "nRTLogMountFailures()" */
+/* /// "nMTLogMountFailures()" */
 /**
- * nRTLogMountFailures() - Say why volumes on a medium were not mounted.
+ * nMTLogMountFailures() - Say why volumes on a medium were not mounted.
  * @nh:     the class base, for the log
  * @ncm:    the unit
  * @mstats: the mounter's result for it
@@ -441,7 +441,7 @@ static void nRTAnnounceChange(struct NepMSBase *nh, struct NepClassMS *ncm)
  * is missing (a CD with no CD filesystem in L:, the Kickstart or
  * FileSystem.resource) used to mount nothing without a word.
  */
-static void nRTLogMountFailures(struct NepMSBase *nh, struct NepClassMS *ncm,
+static void nMTLogMountFailures(struct NepMSBase *nh, struct NepClassMS *ncm,
                                 const struct MountResult *mstats)
 {
     const char *handler = nMountFSHandler(ncm, mstats->missingFsKind);
@@ -472,13 +472,13 @@ static void nRTLogMountFailures(struct NepMSBase *nh, struct NepClassMS *ncm,
 }
 /* \\\ */
 
-/* /// "nRTMountPass()" */
+/* /// "nMTMountPass()" */
 /* Two reasons to run the mount dispatch, and only one of them is a media
    change. The synthetic one - DOS has just appeared, so retry whatever needed
    a loadable handler - must not Cause() the disk-change interrupts: telling
    DOS the medium changed under the volume it is booting from is what produces
    "Please replace volume X in any drive". */
-static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
+static void nMTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
 {
     BOOL mediaChanged = (ncm->ncm_LastChange != ncm->ncm_ChangeCount);
 
@@ -490,7 +490,7 @@ static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
 
     if(mediaChanged)
     {
-        nRTAnnounceChange(nh, ncm);
+        nMTAnnounceChange(nh, ncm);
         /* a new medium may bring virtual drives, a gone one takes them away;
            the DOS-arrival pass finds them as the last change left them */
         nVDriveMediaChanged(ncm);
@@ -528,7 +528,7 @@ static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
                        "Unit %ld: %ld mounted, %ld already, %ld deferred, %ld renamed.",
                        ncm->ncm_UnitNo, mstats.mounted - mstats.alreadyMounted,
                        mstats.alreadyMounted, mstats.deferred, mstats.renamed);
-        nRTLogMountFailures(nh, ncm, &mstats);
+        nMTLogMountFailures(nh, ncm, &mstats);
 
         /* A mount can fail on a drive that has only just become
            ready: the mounter retries READ TOC and the PVD read
@@ -545,7 +545,7 @@ static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
            conjure. */
         retryMount = (!ncm->ncm_HasMounted) && (mstats.deferred == 0) &&
                      (ncm->ncm_MountRetries != 0) &&
-                     nRTIsPreDOS(nh);
+                     nMTIsPreDOS(nh);
     }
 
     if(retryMount)
@@ -567,60 +567,60 @@ static void nRTMountPass(struct NepMSBase *nh, struct NepClassMS *ncm)
  *----------------------------------------------------------------------------
  */
 
-/* /// "nRTHandleUnit()" */
+/* /// "nMTHandleUnit()" */
 /* One unit's share of a tick. */
-static void nRTHandleUnit(struct NepMSBase *nh, struct NepClassMS *ncm)
+static void nMTHandleUnit(struct NepMSBase *nh, struct NepClassMS *ncm)
 {
     if((!ncm->ncm_Task) || ncm->ncm_DenyRequests)
     {
-        nRTAutoUnmount(ncm);
+        nMTAutoUnmount(ncm);
         return;
     }
     if(ncm->ncm_Removable && ncm->ncm_Running)
     {
-        nRTPollMedia(nh, ncm);
+        nMTPollMedia(nh, ncm);
     }
     /* The mount pass runs for EVERY live unit, not just removable ones - that
        is how fixed disks get mounted: their ChangeCount edge comes from the
        unit task at bind time, not from a TUR here. */
-    nRTMountPass(nh, ncm);
+    nMTMountPass(nh, ncm);
 }
 /* \\\ */
 
-/* /// "nRTArmTimer()" */
+/* /// "nMTArmTimer()" */
 /* While the ROM boot gate is still watching us - no DOS yet - and some unit
    has not settled, poll hard. The gate's only guaranteed wait after mass
    storage binds is shorter than the housekeeping period, so one answer that
    arrives a period late costs the drive its place in the boot menu, which is
    unrecoverable (see the mount retry above). Once DOS exists this is the
    unchanged three second poll. */
-static void nRTArmTimer(struct NepMSBase *nh)
+static void nMTArmTimer(struct NepMSBase *nh)
 {
     ULONG pollMS = 0;
 
-    if(nRTIsPreDOS(nh))
+    if(nMTIsPreDOS(nh))
     {
         struct NepClassMS *ncm;
         MS_FOREACH_UNIT(nh, ncm)
         {
             if(ncm->ncm_MediaUnsettled && (!ncm->ncm_DenyRequests))
             {
-                pollMS = RT_FAST_POLL_MS;
+                pollMS = MT_FAST_POLL_MS;
                 break;
             }
         }
     }
 
-    nh->nh_TimerIOReq->tr_time.tv_secs  = pollMS ? 0 : RT_POLL_SECS;
+    nh->nh_TimerIOReq->tr_time.tv_secs  = pollMS ? 0 : MT_POLL_SECS;
     nh->nh_TimerIOReq->tr_time.tv_micro = pollMS * 1000;
     SendIO((struct IORequest *) nh->nh_TimerIOReq);
 }
 /* \\\ */
 
-/* /// "nRTHandleTick()" */
+/* /// "nMTHandleTick()" */
 /* One timer tick: every unit's poll, then the re-arm - exactly one SendIO per
    received timer message, the single in-flight timerequest is the invariant. */
-static void nRTHandleTick(struct NepMSBase *nh)
+static void nMTHandleTick(struct NepMSBase *nh)
 {
     KPRINTF(2, ("Timer interrupt\n"));
 
@@ -628,9 +628,9 @@ static void nRTHandleTick(struct NepMSBase *nh)
 
     MS_FOREACH_UNIT(nh, ncm)
     {
-        nRTHandleUnit(nh, ncm);
+        nMTHandleUnit(nh, ncm);
     }
-    nRTArmTimer(nh);
+    nMTArmTimer(nh);
 }
 /* \\\ */
 
@@ -640,11 +640,11 @@ static void nRTHandleTick(struct NepMSBase *nh)
  *----------------------------------------------------------------------------
  */
 
-/* /// "nRTDOSArrived()" */
+/* /// "nMTDOSArrived()" */
 /* TRUE = dos.library exists now, and this pre-DOS incarnation has arranged
-   its own succession: the unit tasks are poked (via nh_RestartIt in nFreeRT)
+   its own succession: the unit tasks are poked (via nh_RestartIt in nFreeMT)
    to relaunch us as a Process. */
-static BOOL nRTDOSArrived(struct NepMSBase *nh)
+static BOOL nMTDOSArrived(struct NepMSBase *nh)
 {
     APTR doslib = OpenLibrary("dos.library", 39);
 
@@ -662,21 +662,26 @@ static BOOL nRTDOSArrived(struct NepMSBase *nh)
     struct NepClassMS *ncm;
     MS_FOREACH_UNIT(nh, ncm)
     {
-        /* Only units with something still to gain. A drive that
-           mounted completely must not be probed again: the
-           mounter would find its DOS names taken and mount a
-           second set of nodes beside the live ones, which breaks
-           the boot it is booting from. */
+        /* Every unit task starts the next incarnation, a fixed disk's
+           too: safe eject runs on its caller's task with this task's
+           libraries (massstorage_unmount.c), so one must run once DOS
+           is up even when every drive is a fixed disk mounted already.
+           Starting it mounts nothing by itself (nMTMountPass()). */
+        ncm->ncm_StartMediaTask = TRUE;
+        /* The mount pass only for units with something still to gain.
+           A drive that mounted completely must not be probed again:
+           the mounter would find its DOS names taken and mount a
+           second set of nodes beside the live ones, which breaks the
+           boot it is booting from. */
         if(ncm->ncm_MountDeferred || (!ncm->ncm_HasMounted))
         {
             ncm->ncm_RemountPending = TRUE;
-            ncm->ncm_ForceRTCheck = TRUE;
         }
     }
 
     /* restart task */
     psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                   "DOS found, stopping removable task...");
+                   "DOS found, stopping media task...");
     nh->nh_RestartIt = TRUE;
     return TRUE;
 }
@@ -688,10 +693,10 @@ static BOOL nRTDOSArrived(struct NepMSBase *nh)
  *----------------------------------------------------------------------------
  */
 
-/* /// "nRemovableTask()" */
-void nRemovableTask(void)
+/* /// "nMediaTask()" */
+void nMediaTask(void)
 {
-    struct NepMSBase *nh = nAllocRT();
+    struct NepMSBase *nh = nAllocMT();
 
     if(!nh)
     {
@@ -709,17 +714,17 @@ void nRemovableTask(void)
     ULONG sigs = 0;
 
     /* No leaving when the last unit has gone: a unit bound meanwhile would
-       find this task still there (nStartRemovableTask) and never be mounted,
+       find this task still there (nStartMediaTask) and never be mounted,
        and a fixed disk asks only once. Only DOS arrival (a successor) and
        CTRL-C (class expunge) end it. */
     do
     {
         while(GetMsg(nh->nh_TimerMsgPort))
         {
-            nRTHandleTick(nh);
+            nMTHandleTick(nh);
         }
 
-        if(nRTIsPreDOS(nh) && nRTDOSArrived(nh))
+        if(nMTIsPreDOS(nh) && nMTDOSArrived(nh))
         {
             break;
         }
@@ -729,10 +734,10 @@ void nRemovableTask(void)
     struct NepClassMS *ncm;
     MS_FOREACH_UNIT(nh, ncm)
     {
-        nRTAutoUnmount(ncm);
+        nMTAutoUnmount(ncm);
     }
     KPRINTF(20, ("Going down the river!\n"));
-    psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "Removable Task stopped.");
-    nFreeRT(nh);
+    psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "Media Task stopped.");
+    nFreeMT(nh);
 }
 /* \\\ */
