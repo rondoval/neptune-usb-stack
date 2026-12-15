@@ -16,6 +16,14 @@ Neptune in it, build the ROM again with this release.
   adapter is plugged back in.
 * **USB could hang when a sleeping device was used, released or unplugged** just as Neptune was
   putting it to sleep or waking it. Neptune and its classes no longer wait for each other there.
+* **A device that is unplugged and plugged back in quickly works again.** The same goes for one that
+  is replugged while Neptune is still busy with another device on the same hub. Neptune could miss
+  that it had been unplugged, and the device then stayed dead until it was unplugged once more.
+* **Keyboards, mice and game pads (`hid.usbclass`):**
+  * An idle mouse or keyboard no longer stops working after other devices on its hub have been
+    unplugged a few times. Neptune added up the transfer errors that each unplug can cause, however
+    far apart they were, and gave the device up. Bluetooth controllers (`bthci.usbclass`) and the
+    camera button (`usbvideo.usbclass`) were counted the same way.
 * **Network adapters no longer stop after 21 receive errors.** Neptune counted all errors since the
   adapter was plugged in, even with good packets in between. This concerns `asixeth`, `cdceth`,
   `ethwrap`, `moschipeth` and `rndis.usbclass`.
