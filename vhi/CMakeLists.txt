@@ -9,7 +9,7 @@ add_executable(neptune_vhi neptune.vhi.c)
 target_compile_options(neptune_vhi PRIVATE -Os -ffreestanding)
 target_compile_definitions(neptune_vhi PRIVATE __NOLIBBASE__)
 target_include_directories(neptune_vhi PRIVATE
-    ${CMAKE_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR})           # mjpegdht.h, which the UVC tools use as well
 # -lnix: the C library's memmove() (the frame is slid down over itself) rests on a block
 # copy that lives there. Nothing else is taken from it.

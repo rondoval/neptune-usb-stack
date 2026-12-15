@@ -25,7 +25,7 @@ target_compile_definitions(usbromstart PRIVATE
     ROMSTART_HCD_NAME="${ROMSTART_HCD}")
 
 target_include_directories(usbromstart PRIVATE
-    ${CMAKE_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR})
 
 # neptune_class_headers: the resident asks massstorage.class directly whether a medium is

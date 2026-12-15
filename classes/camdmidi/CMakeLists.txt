@@ -30,7 +30,7 @@ add_dependencies(camd_driver camdusbmidi_sfd_headers)
 target_compile_options(camd_driver PRIVATE -Os -ffreestanding)
 target_include_directories(camd_driver PRIVATE
     ${CAMD_SFD_GEN}                         # generated proto/camdusbmidi.h
-    ${CMAKE_SOURCE_DIR}/include             # vendored midi/camddevices.h + aros_compat.h
+    ${PROJECT_SOURCE_DIR}/include             # vendored midi/camddevices.h + aros_compat.h
     ${CMAKE_CURRENT_SOURCE_DIR})            # camdusbmidi.h
 target_link_libraries(camd_driver PRIVATE
     -Wl,--start-group -lc -lamiga -lgcc -Wl,--end-group)

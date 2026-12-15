@@ -55,6 +55,9 @@ Build traps:
 - `nep_module_layout(<t>)` links through `ldscripts/module.lds`, which asserts the module has no
   writable sections (ROM-able).
 - `scripts/check-mui38.py` fails the build if a GUI uses anything outside MUI 3.8.
+- Neptune also builds inside a bigger CMake project (`add_subdirectory`): name its own folders
+  `PROJECT_SOURCE_DIR` / `PROJECT_BINARY_DIR`, never `CMAKE_SOURCE_DIR` / `CMAKE_BINARY_DIR` (the outer
+  project's). There it leaves the install prefix alone and its archive target is `neptune_package`.
 
 ## Layout
 

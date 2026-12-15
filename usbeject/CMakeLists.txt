@@ -9,9 +9,9 @@ add_custom_command(OUTPUT ${_strings}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated
     COMMAND ${FLEXCAT_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/catalogs/USBEject.cd
-            ${_strings}=${CMAKE_SOURCE_DIR}/neptuneusb/catalogs/C_h_aros.sd
+            ${_strings}=${PROJECT_SOURCE_DIR}/neptuneusb/catalogs/C_h_aros.sd
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/catalogs/USBEject.cd
-            ${CMAKE_SOURCE_DIR}/neptuneusb/catalogs/C_h_aros.sd
+            ${PROJECT_SOURCE_DIR}/neptuneusb/catalogs/C_h_aros.sd
     VERBATIM)
 add_custom_target(usbeject_strings DEPENDS ${_strings})
 
@@ -40,7 +40,7 @@ target_compile_options(USBEject PRIVATE
     -Os                            # cold resident daemon: size over speed
     -DNEPTUNE_BASE_NAME=ps)       # client base-var = the program's own `ps`
 target_include_directories(USBEject PRIVATE
-    ${CMAKE_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}/generated)   # the flexcat-generated strings.h
 target_link_libraries(USBEject PRIVATE neptune_headers neptune_class_headers -lamiga)

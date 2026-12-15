@@ -24,7 +24,7 @@ target_compile_options(neptune_library PRIVATE -O3 -ffreestanding)
 target_compile_definitions(neptune_library PRIVATE __NOLIBBASE__)
 
 target_include_directories(neptune_library PRIVATE
-    ${CMAKE_SOURCE_DIR}/include          # public ABI headers (libraries/, devices/)
+    ${PROJECT_SOURCE_DIR}/include          # public ABI headers (libraries/, devices/)
     ${CMAKE_CURRENT_SOURCE_DIR})         # neptune_intern.h, debug.h, ...
 
 # neptune_headers + neptune_class_headers (INTERFACE) bring the generated-include dirs;
