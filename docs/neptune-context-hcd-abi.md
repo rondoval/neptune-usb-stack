@@ -92,8 +92,7 @@ These six invariants define the ABI:
    `SET_ADDRESS` control transfer. It supplies the *tree edge* (parent handle + port + speed) and the
    HCD assigns the address and derives the route string itself.
 4. **The stack supplies edges; the HCD maintains the tree.** Because every device is created with its
-   parent handle and port, the HCD has the full topology with no snooping and no
-   one-device-at-address-0 race.
+   parent handle and port, the HCD has the full topology with no snooping.
 5. **Wire transfers the device still needs stay wire transfers.** `SET_CONFIGURATION` and
    `SET_INTERFACE` are still issued on the wire (the device must enter Configured / change altsetting)
    - but *after* the corresponding configure op has built the contexts. (`SET_ADDRESS` is the
@@ -937,10 +936,10 @@ control/bulk/interrupt/UAS, the controller pulls/pushes for clock-driven iso.
 * **Concurrency:** the per-HCD unit task serializes the lifecycle ops; transfers are direct calls
   from arbitrary tasks, serialized inside the driver by its transfer-plane lock (§10.2), with every
   completion delivered from the unit task through the attach hook.
-  With explicit parent/port at create time, a context HCD needs **no address-0 serialization** -
-  `NSCMD_USB_CREATE_DEVICE` performs the whole Enable Slot → Address Device internally, so identity is
-  the handle, never a shared address-0 slot, and multiple devices can be created/addressed concurrently
-  across hubs. (Address-0 serialization for the legacy path is kept by `hub.usbclass` itself; see §13.)
+  The HCD needs **no address-0 serialization of its own**: identity is the handle, never a shared
+  address-0 slot. The wire still has one: a USB 2.0 device answers at address 0 from its port reset
+  until the `SET_ADDRESS` inside `NSCMD_USB_CREATE_DEVICE` (or `NSCMD_USB_RESET_DEVICE`), so
+  `hub.usbclass` keeps those windows one at a time, as on the legacy path (§13).
 
 ---
 
@@ -990,11 +989,15 @@ control/bulk/interrupt/UAS, the controller pulls/pushes for clock-driven iso.
 * **`RESET_DEVICE`, not destroy/re-create.** After a port reset of an addressed device the stack calls
   `NSCMD_USB_RESET_DEVICE` and re-issues `NSCMD_USB_CONFIGURE_ENDPOINTS` + the wire `SET_CONFIGURATION`.
   Reset preserves the handle (and the stack's device node), keeping bindings stable across recovery.
-* **Context HCDs need no address-0 serialization.** `NSCMD_USB_CREATE_DEVICE` performs the entire Enable
-  Slot → Address Device sequence internally - there is never a software-visible "device at address 0"
-  phase - so enumeration under a context HCD may proceed concurrently across hubs. The legacy path
-  keeps the serialization, hosted in `hub.usbclass` (its own class-wide embedded `nh_Adr0Sema`);
-  `hubss.usbclass` is context-only and doesn't serialize address 0.
+* **USB 2.0 enumeration is serialized at address 0 on every HCD kind.** `NSCMD_USB_CREATE_DEVICE`
+  performs the entire Enable Slot → Address Device sequence internally, so the stack never addresses
+  anything at 0, but the wire does: from its port reset until the `SET_ADDRESS` the HCD sends, a
+  device answers at address 0, and a USB 2.0 hub repeats downstream traffic to all its enabled
+  ports, so two devices in that window would both take one `SET_ADDRESS`. `hub.usbclass` therefore
+  holds its class-wide `nh_Adr0Sema` across every port bring-up and across a hot reset until
+  `NSCMD_USB_RESET_DEVICE` has re-addressed the device, on both backends (Linux holds its
+  `address0_mutex` for every HCD for the same reason). `hubss.usbclass` doesn't serialize address 0:
+  SuperSpeed traffic is routed to one port.
 * **The legacy ABI stays software-addressed.** HCD-owned addressing is context-ABI-only; the frozen
   legacy ABI keeps the stack picking addresses and emitting `SET_ADDRESS`, unchanged. A unified
   addressing model, if ever wanted, would be a *new* op on a future ABI revision, never an edit to the

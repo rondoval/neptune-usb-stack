@@ -196,8 +196,9 @@ inactive ones hang off it.
 
 ### 4.3 Ownership
 
-- **Ports belong to the hub classes**: reset, power, suspend, and address-0 serialisation for legacy
-  HCDs (hub doc §6, rule 3). The library reaches a port only through `UCM_Hub*` methods.
+- **Ports belong to the hub classes**: reset, power, suspend, and address-0 serialisation for USB 2.0
+  devices on either backend (hub doc §6, rule 3). The library reaches a port only through `UCM_Hub*`
+  methods.
 - **The suspended flag** of a non-root device is written only by its parent hub class; the library
   writes it only for a root device (rule 10).
 - **Device add/remove events** for hot-plugged devices come from the hub classes. The library sends
@@ -334,7 +335,7 @@ has allocated, placed (parent, port, speed) and reset, or in `psdEnumerateHardwa
 
 The hub classes own the port mechanics (hub doc §5.2-§5.3); the library calls run in the hub task.
 
-**Connect.** The hub task sees a port change, debounces it, and on a legacy HCD takes its
+**Connect.** The hub task sees a port change, debounces it, and in `hub.usbclass` takes its
 class-wide address-0 lock. It allocates a device, records parent, port and speed with
 `psdSetAttrs`, resets the port, opens an EP0 pipe and calls `psdEnumerateDevice`. It then frees the
 pipe, sends `EHMB_ADDDEVICE`, records the device in its port table and starts a class scan (§5.5).
@@ -688,7 +689,9 @@ the HCD's endpoint contexts are rebuilt.
    (`pLockDeviceAwake`), so no suspend gets in between the steps.
 3. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task, which borrows the
    lock).
-4. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
+4. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0. The hub
+   class runs it in its task right after the port reset, through a hook the library passes with the
+   method, so `hub.usbclass` holds its address-0 lock across both (hub doc §6, rule 3).
 5. **Restore:** `psdSetDeviceConfig` rebuilds the contexts (new tokens,
    stream counts cleared, link power re-armed), then `SET_INTERFACE` for each non-default alternate.
    A hub's facts and endpoints follow those, as at enumeration (§5.3).

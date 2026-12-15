@@ -13,7 +13,7 @@ struct NepHubBase
 
     struct Library     *nh_UtilityBase;   /* utility base */
     struct List         nh_Bindings;
-    struct SignalSemaphore nh_Adr0Sema;  /* Address 0 Semaphore - serializes hub.usbclass default-address enumeration (class-wide). SuperSpeed hubs are context-only and don't serialize address 0. */
+    struct SignalSemaphore nh_Adr0Sema;  /* Address 0 Semaphore - serializes hub.usbclass default-address windows (port bring-up, hot reset until re-address) class-wide, on every HCD kind. SuperSpeed hubs route their traffic and don't serialize address 0. */
 };
 
 struct NepClassHub
@@ -48,7 +48,7 @@ struct NepClassHub
     BOOL                nch_ClassScan;    /* Flag to cause class scan */
     BOOL                nch_Settling;     /* Port pass not complete: the task is not idle in Wait() */
     BOOL                nch_IsRootHub;    /* Is this a Root Hub? */
-    BOOL                nch_CtxHardware;  /* HCD runs the context lifecycle ABI: no default-address phase, skip the address-0 lock */
+    BOOL                nch_CtxHardware;  /* HCD runs the context lifecycle ABI: it snoops no port-status replies, so the change loop's status read skips the address-0 lock */
     UBYTE               nch_PortChanges[4]; /* Buffer for port changes */
     struct PsdDevice  **nch_Downstream;   /* Pointer to array of down stream device pointers */
 };
