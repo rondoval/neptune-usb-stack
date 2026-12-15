@@ -109,6 +109,14 @@ class Session:
         """Empty the ring; the fill."""
         return int(self.do('clear')[0].split()[1])
 
+    def fail(self, second, pause):
+        """A transfer that failed in that second, with the pause that ends a row: the failures in a row."""
+        return int(self.do(f'fail {second} {pause}')[0].split()[1])
+
+    def worked(self):
+        """A transfer that worked."""
+        self.do('worked')
+
     def transcript(self):
         """The script run so far, and the output it gave."""
         return '\n'.join(self.script) + '\n', self.output

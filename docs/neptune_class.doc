@@ -117,6 +117,12 @@ neptune_class/usbSetAttrs
         - Neptune adds methods and tags for safe eject, the ROM boot gate and
           hub port reset; they are described with usbDoMethod() and
           usbGetAttrs(), headed NEPTUNE.
+        - Wait for your own subtask with psdBorrowLocksWait(), never with a
+          plain Wait(), whenever Neptune has called you to bind, release,
+          suspend or resume. Neptune holds the device's lock during these
+          calls, and the subtask may need it, for example in
+          psdSetAltInterface(). With a plain Wait() the two wait for each
+          other and USB hangs.
 
 
 neptune_class/usbAttemptDeviceBinding             neptune_class/usbAttemptDeviceBinding
@@ -400,7 +406,10 @@ neptune_class/usbSetAttrs
         with FALSE is released a moment later by Neptune's own task, not
         during the call: the resume may run on the binding's own task (its
         first transfer after a suspend wakes the device), which a release
-        stops and waits for. Neptune adds these methods:
+        stops and waits for. The device's lock is held during
+        UCM_AttemptSuspendDevice, and since version 6.5 during
+        UCM_AttemptResumeDevice too: a class that waits for its subtask there
+        must do so with psdBorrowLocksWait(). Neptune adds these methods:
 
         UCM_SafeEject
 
@@ -651,8 +660,17 @@ neptune_class/usbSetAttrs
         Not a library vector: Neptune calls
         usbDoMethod(UCM_ReleaseDeviceBinding, ...).
 
+        Wait for the subtask to end with psdBorrowLocksWait(), which has an
+        example, and not with a plain Wait(): the device is locked during
+        this call, and the subtask may need that lock for what it is doing.
+        If the subtask waits for a program that calls into your class and
+        uses the device there, it has to wait with psdBorrowLocksWait() too.
+
+        Since version 6.5 a sleeping device is woken before this call, so
+        the subtask can still talk to it, unless it was unplugged.
+
    SEE ALSO
-        usbAttemptDeviceBinding()
+        usbAttemptDeviceBinding(), neptune.library/psdBorrowLocksWait()
 
 
 neptune_class/usbReleaseInterfaceBinding       neptune_class/usbReleaseInterfaceBinding
@@ -691,8 +709,17 @@ neptune_class/usbSetAttrs
         Not a library vector: Neptune calls
         usbDoMethod(UCM_ReleaseInterfaceBinding, ...).
 
+        Wait for the subtask to end with psdBorrowLocksWait(), which has an
+        example, and not with a plain Wait(): the device is locked during
+        this call, and the subtask may need that lock for what it is doing.
+        If the subtask waits for a program that calls into your class and
+        uses the device there, it has to wait with psdBorrowLocksWait() too.
+
+        Since version 6.5 a sleeping device is woken before this call, so
+        the subtask can still talk to it, unless it was unplugged.
+
    SEE ALSO
-        usbAttemptInterfaceBinding()
+        usbAttemptInterfaceBinding(), neptune.library/psdBorrowLocksWait()
 
 
 neptune_class/usbSetAttrs                                     neptune_class/usbSetAttrs

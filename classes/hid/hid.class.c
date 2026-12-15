@@ -10,6 +10,9 @@
 #include "numtostr.h"
 #include "hid.class.h"
 
+#include "common/cls_clock.h"
+#include "common/cls_failures.h"
+
 #if defined(__AROS__)
 #include <hidd/hidd.h>
 #include <hidd/usb.h>
@@ -19,6 +22,11 @@
 #endif
 
 #include <proto/datatypes.h>
+
+#define WINDOW_CLOSE_POLL 50    /* ms between looks whether a settings window is gone */
+#define READ_FAILURES_MAX 20    /* failed reads in a row that a device may have before its input is given up */
+#define READ_FAILURES_GAP 2     /* seconds without one that end the row: the device has answered meanwhile */
+#define READ_RETRY_PAUSE  50    /* ms between a failed read and the next one */
 
 static LONG _rand(struct NepHidBase *nh)
 {
@@ -46,6 +54,7 @@ int libInit(struct NepHidBase * nh)
     if(UtilityBase)
     {
         NewList(&nh->nh_Interfaces);
+        InitSemaphore(&nh->nh_DispatcherLock);
         nch = &nh->nh_DummyNCH;
         nch->nch_ClsBase = nh;
         nch->nch_Interface = NULL;
@@ -275,6 +284,10 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
     if((ps = OpenLibrary(NEPTUNENAME, NEPTUNE_LIB_MIN_VERSION)))
     {
         Forbid();
+        /* Off the list before its task ends: the joyport patches and a configuration
+           change find bindings there, and use the task, its port and the items. */
+        Remove(&nch->nch_Node);
+        nch->nch_Releasing = TRUE;
         nch->nch_ReadySignal = SIGB_SINGLE;
         nch->nch_ReadySigTask = FindTask(NULL);
         if(nch->nch_GUITask)
@@ -284,7 +297,7 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_GUITask)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_GUITask, 1UL<<nch->nch_ReadySignal);
         }
 
         Forbid();
@@ -295,7 +308,7 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_HCGUITask)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_HCGUITask, 1UL<<nch->nch_ReadySignal);
         }
 
         Forbid();
@@ -306,7 +319,7 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         Permit();
         while(nch->nch_Task)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_Task, 1UL<<nch->nch_ReadySignal);
         }
         //FreeSignal(nch->nch_ReadySignal);
         psdGetAttrs(PGA_INTERFACE, nch->nch_Interface, IFA_Config, &pc, TAG_END);
@@ -315,9 +328,6 @@ void usbReleaseInterfaceBinding(struct NepHidBase *nh, struct NepClassHid *nch)
         psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                        NEP_RELEASED_TXT,
                        devname);
-        Forbid();
-        Remove(&nch->nch_Node);
-        Permit();
         psdFreeVec(nch->nch_CDC);
         psdFreeVec(nch);
         CloseLibrary(ps);
@@ -542,7 +552,6 @@ BOOL nLoadClassConfig(struct NepHidBase *nh)
     cdc->cdc_ResetDelay = 10;
     cdc->cdc_ShellStack = AROS_STACKSIZE;
     strcpy(cdc->cdc_ShellCon, "CON:///130/HID Rocket Bay/CLOSE/AUTO/WAIT");
-    cdc->cdc_PollingMode = FALSE;
     cdc->cdc_LLPortMode[1] = 2;
     cdc->cdc_HIDCtrlOpen = FALSE;
     strcpy(cdc->cdc_HIDCtrlRexx, "HIDCTRL");
@@ -654,9 +663,9 @@ BOOL nLoadBindingConfig(struct NepClassHid *nch, BOOL gui)
             Signal(nch->nch_Task, (1L<<nch->nch_TaskMsgPort->mp_SigBit));
         }
     }
-    if(gui && !nch->nch_HCGUITask)
+    if(gui)
     {
-        psdSpawnSubTask(CLASS_NAME " Control GUI", nHIDCtrlGUITask, nch);
+        nStartControlPanel(nch);
     }
     Permit();
     CloseLibrary(ps);
@@ -733,6 +742,50 @@ const UBYTE usbkeymap[256] =
 #undef  ps
 #define ps nch->nch_Base
 
+/* /// "nCloseWindow()" */
+/**
+ * nCloseWindow - end a settings window's task and wait until it is gone
+ * @nch: the binding
+ * @window: the field of it that names the task, NULL once that is gone
+ *
+ * Looks from time to time: the window signals nch_ReadySigTask alone, and that is
+ * the task releasing the binding, which may be waiting for the same window.
+ */
+static void nCloseWindow(struct NepClassHid *nch, struct Task **window)
+{
+    Forbid();
+    if(*window)
+    {
+        Signal(*window, SIGBREAKF_CTRL_C);
+    }
+    Permit();
+    while(*window)
+    {
+        psdDelayMS(WINDOW_CLOSE_POLL);
+    }
+}
+/* \\\ */
+
+/* /// "nStartControlPanel()" */
+/**
+ * nStartControlPanel - start the task of the output control panel, unless there is one
+ * @nch: the binding
+ *
+ * The field is set here and not left to the new task: until that runs, a second caller
+ * would start another panel, and a release would not know that it has one to wait for.
+ * Once a release has begun, none is started: it may have looked for a panel already.
+ */
+void nStartControlPanel(struct NepClassHid *nch)
+{
+    Forbid();
+    if(!nch->nch_HCGUITask && !nch->nch_Releasing)
+    {
+        nch->nch_HCGUITask = psdSpawnSubTask(CLASS_NAME " Control GUI", nHIDCtrlGUITask, nch);
+    }
+    Permit();
+}
+/* \\\ */
+
 /* /// "nHidTask()" */
 void nHidTask()
 {
@@ -747,7 +800,8 @@ void nHidTask()
     LONG ioerr;
     BOOL wacomgood;
     LONG lastioerr = 0;
-    ULONG errcount = 0;
+    struct ClsFailures failures = { 0 };
+    struct ClsClock clock = { 0 };
 
     UWORD reportid;
     UWORD count;
@@ -764,6 +818,7 @@ void nHidTask()
             Signal(nch->nch_ReadySigTask, 1L<<nch->nch_ReadySignal);
         }
         Permit();
+        clsClockOpen(&clock, EXEC_BASE_NAME);
         sigmask = (1L<<nch->nch_TaskMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
 
         pp = nch->nch_EP0Pipe;
@@ -821,47 +876,45 @@ void nHidTask()
         }
         nFlushEvents(nch);
 
-        Forbid();
-        if(!nch->nch_HCGUITask)
-        {
-            psdSpawnSubTask(CLASS_NAME " Control GUI", nHIDCtrlGUITask, nch);
-        }
-        Permit();
+        nStartControlPanel(nch);
 
         buf = nch->nch_EPInBuf;
-        //nch->nch_CDC->cdc_PollingMode = TRUE;
         if(!nch->nch_HasInItems)
         {
             psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "HID Device has no input items, input polling disabled.");
         }
-        nch->nch_ReloadCfg = FALSE;
         nch->nch_Running = TRUE;
         nch->nch_IOStarted = FALSE;
         do
         {
-            if(nch->nch_CDC->cdc_PollingMode)
+            if(nch->nch_Running && (!nch->nch_IOStarted) && nch->nch_HasInItems)
             {
-                sigs = SetSignal(0, 0);
-#if 0
-                UWORD rptcount;
-                sigs = SetSignal(0, 0);
-                pp = nch->nch_EP0Pipe;
-                for(rptcount = 0; rptcount <= nch->nch_MaxReportID; rptcount++)
+                psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_MaxInSize);
+                nch->nch_IOStarted = TRUE;
+            }
+            sigs = Wait(sigmask);
+            while((pp = (struct PsdPipe *) GetMsg(nch->nch_TaskMsgPort)))
+            {
+                if(pp == nch->nch_EPInPipe)
                 {
-                    if(nch->nch_ReportMap[rptcount])
+                    nch->nch_IOStarted = FALSE;
+                    ioerr = psdGetPipeError(pp);
+                    if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
                     {
-                        if(nch->nch_UsesReportID)
+                        buflen = psdGetPipeActual(pp);
+                        wacomgood = FALSE;
+                        clsFailuresClear(&failures);
+                        if(nch->nch_WacomMode)
                         {
-                            psdPipeSetup(pp, URTF_IN|URTF_CLASS|URTF_INTERFACE,
-                                         UHR_GET_REPORT, (ULONG) rptcount|0x0100, nch->nch_IfNum);
-                        } else {
-                            psdPipeSetup(pp, URTF_IN|URTF_CLASS|URTF_INTERFACE,
-                                         UHR_GET_REPORT, 0x0100, nch->nch_IfNum);
+                            wacomgood = nParseWacom(nch, buf, buflen);
                         }
-                        ioerr = psdDoPipe(pp, buf, nch->nch_MaxInSize);
-                        if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
+                        /*
+                         * A zero-length reply (USB ZLP / buflen=0)
+                         * means "device has nothing to report".
+                         */
+                        if(!wacomgood && buflen > 0)
                         {
-                            buflen = psdGetPipeActual(pp);
+                            // if the parser failed, use standard methods
                             if(nch->nch_UsesReportID)
                             {
                                 reportid = buf[0];
@@ -889,125 +942,45 @@ void nHidTask()
                                             }
                                         } while(--count);
                                     } else {
-                                        KPRINTF(10, ("Report %ld: count %ld or nhiptr == NULL!\n", reportid, count));
+                                        KPRINTF(10, ("Count or nhiptr == NULL!\n"));
                                     }
+
                                 } else {
                                     KPRINTF(10, ("Illegal report ID %ld received!\n", reportid));
                                 }
                             }
-                        } else {
-                            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                           "GET_REPORT(%lx, %ld) failed: %s (%ld)!",
-                                           rptcount, nch->nch_MaxInSize,
-                                           psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                           "Reverting back to interrupt mode instead of polling!");
-
-                            nch->nch_CDC->cdc_PollingMode = FALSE;
-                            if(nch->nch_Running)
-                            {
-                                psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_MaxInSize);
-                                nch->nch_IOStarted = TRUE;
-                            }
-                            break;
                         }
-                    }
-                }
-                psdDelayMS(nch->nch_EPInInterval);
-#endif
-            } else {
-                if(nch->nch_Running && (!nch->nch_IOStarted) && nch->nch_HasInItems)
-                {
-                    psdSendPipe(nch->nch_EPInPipe, buf, nch->nch_MaxInSize);
-                    nch->nch_IOStarted = TRUE;
-                }
-                sigs = Wait(sigmask);
-                while((pp = (struct PsdPipe *) GetMsg(nch->nch_TaskMsgPort)))
-                {
-                    if(pp == nch->nch_EPInPipe)
-                    {
-                        nch->nch_IOStarted = FALSE;
-                        ioerr = psdGetPipeError(pp);
-                        if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
+                        //dumpmem(buf, buflen);
+                    } else {
+                        KPRINTF(10, ("Int Pipe failed %ld\n", ioerr));
+                        if(nch->nch_Running)
                         {
-                            buflen = psdGetPipeActual(pp);
-                            wacomgood = FALSE;
-                            errcount = 0;
-                            if(nch->nch_WacomMode)
+                            if(lastioerr != ioerr)
                             {
-                                wacomgood = nParseWacom(nch, buf, buflen);
+                                /* every unplug ends this way, before
+                                   the hub reports it: an info line;
+                                   a failure that persists gives up
+                                   below */
+                                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                                               "Interrupt pipe failed: %s (%ld)!",
+                                               psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                             }
-                            /*
-                             * A zero-length reply (USB ZLP / buflen=0)
-                             * means "device has nothing to report".
-                             */
-                            if(!wacomgood && buflen > 0)
+                            if(clsFailuresAdd(&failures, clsClockSeconds(&clock), READ_FAILURES_GAP) > READ_FAILURES_MAX)
                             {
-                                // if the parser failed, use standard methods
-                                if(nch->nch_UsesReportID)
-                                {
-                                    reportid = buf[0];
-                                    bufreal = &buf[1];
-                                } else {
-                                    reportid = 0;
-                                    bufreal = buf;
-                                }
-                                if(reportid <= nch->nch_MaxReportID)
-                                {
-                                    if((nhr = nch->nch_ReportMap[reportid]))
-                                    {
-                                        KPRINTF(40, ("Report %ld\n", reportid));
-                                        count = nhr->nhr_InItemCount;
-                                        nhiptr = nhr->nhr_InItemMap;
-                                        if(count && nhiptr)
-                                        {
-                                            do
-                                            {
-                                                if((nhi = *nhiptr++))
-                                                {
-                                                    nProcessItem(nch, nhi, bufreal);
-                                                } else {
-                                                    KPRINTF(10, ("Hole in Item Lookup Map!\n"));
-                                                }
-                                            } while(--count);
-                                        } else {
-                                            KPRINTF(10, ("Count or nhiptr == NULL!\n"));
-                                        }
-
-                                    } else {
-                                        KPRINTF(10, ("Illegal report ID %ld received!\n", reportid));
-                                    }
-                                }
+                                /* Only the reading ends. The task stays until the
+                                   binding is released: a resume, which tries the
+                                   input again, the joyport patches and the control
+                                   panel still use it and the items. */
+                                psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname,
+                                               NEP_GIVEUP_TXT);
+                                nch->nch_Running = FALSE;
+                                clsFailuresClear(&failures);
+                                nReleaseInput(nch);
                             }
-                            //dumpmem(buf, buflen);
-                        } else {
-                            KPRINTF(10, ("Int Pipe failed %ld\n", ioerr));
-                            if(nch->nch_Running)
-                            {
-                                if(lastioerr != ioerr)
-                                {
-                                    /* every unplug ends this way, before
-                                       the hub reports it: an info line;
-                                       a failure that persists gives up
-                                       below */
-                                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                                   "Interrupt pipe failed: %s (%ld)!",
-                                                   psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                                    errcount = 0;
-                                } else {
-                                    errcount++;
-                                    if(errcount > 20)
-                                    {
-                                        psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname,
-                                                       NEP_GIVEUP_TXT);
-                                        sigs |= SIGBREAKF_CTRL_C;
-                                    }
-                                }
-                                lastioerr = ioerr;
-                                /* a STALL is cleared by neptune.library,
-                                   before the resubmit goes out */
-                                psdDelayMS(50);
-                            }
+                            lastioerr = ioerr;
+                            /* a STALL is cleared by neptune.library,
+                               before the resubmit goes out */
+                            psdDelayMS(READ_RETRY_PAUSE);
                         }
                     }
                 }
@@ -1029,50 +1002,11 @@ void nHidTask()
             if(nch->nch_ReloadCfg)
             {
                 psdAddErrorMsg(RETURN_OK, (STRPTR) libname, "Reloading configuration...");
-                Forbid();
-                nch->nch_ReadySignal = SIGB_SINGLE;
-                nch->nch_ReadySigTask = FindTask(NULL);
-                if(nch->nch_GUITask)
-                {
-                    Signal(nch->nch_GUITask, SIGBREAKF_CTRL_C);
-                }
-                Permit();
-                while(nch->nch_GUITask)
-                {
-                    Wait(1L<<nch->nch_ReadySignal);
-                }
-                Forbid();
-                if(nch->nch_HCGUITask)
-                {
-                    Signal(nch->nch_HCGUITask, SIGBREAKF_CTRL_C);
-                }
-                Permit();
-                while(nch->nch_HCGUITask)
-                {
-                    Wait(1L<<nch->nch_ReadySignal);
-                }
-                //FreeSignal(nch->nch_ReadySignal);
-                Forbid();
-                nhr = (struct NepHidReport *) nch->nch_HidReports.lh_Head;
-                while(nhr->nhr_Node.ln_Succ)
-                {
-                    nFreeReport(nch, nhr);
-                    nhr = (struct NepHidReport *) nch->nch_HidReports.lh_Head;
-                }
-                psdFreeVec(nch->nch_ReportMap);
-                nch->nch_ReportMap = NULL;
-                psdFreeVec(nch->nch_HidDesc);
-                nch->nch_HidDesc = NULL;
-                Permit();
-                if(nReadReports(nch))
-                {
-                    nAddExtraReport(nch);
-                    nDetectWacom(nch);
-                } else {
-                    psdAddErrorMsg(RETURN_FAIL, (STRPTR) libname, "Error parsing report descriptors!");
-                    sigs |= SIGBREAKF_CTRL_C;
-                }
-                nch->nch_ReloadCfg = FALSE;
+                nCloseWindow(nch, &nch->nch_GUITask);
+                nCloseWindow(nch, &nch->nch_HCGUITask);
+                nLoadActionConfig(nch);
+                /* again, with the title and the opening mode of the new settings */
+                nStartControlPanel(nch);
             }
         } while(!(sigs & SIGBREAKF_CTRL_C));
         if(nch->nch_XtraQuitItem)
@@ -1091,6 +1025,8 @@ void nHidTask()
             psdAbortPipe(nch->nch_EPInPipe);
             psdWaitPipe(nch->nch_EPInPipe);
         }
+        nReleaseInput(nch);
+        clsClockClose(&clock, EXEC_BASE_NAME);
         nFreeHid(nch);
     }
 
@@ -1294,6 +1230,7 @@ struct NepClassHid * nAllocHid(void)
                                 BOOL fail = FALSE;
                                 nAddExtraReport(nch);
                                 nDetectWacom(nch);
+                                nLoadActionConfig(nch);
                                 if(!nch->nch_EPInPipe)
                                 {
                                     if(nch->nch_HasInItems)
@@ -1396,10 +1333,25 @@ void nFreeHid(struct NepClassHid *nch)
 }
 /* \\\ */
 
+/* /// "nFreeActions()" */
+/**
+ * nFreeActions - empty an action list
+ * @nch: the binding
+ * @lst: the list; it stays usable, and keeps its item ID
+ */
+static void nFreeActions(struct NepClassHid *nch, struct List *lst)
+{
+    struct Node *nha;
+    while((nha = RemHead(lst)))
+    {
+        psdFreeVec(nha);
+    }
+}
+/* \\\ */
+
 /* /// "nFreeItem()" */
 void nFreeItem(struct NepClassHid *nch, struct NepHidItem *nhi)
 {
-    struct NepHidAction *nha;
     struct List *lst;
     ULONG count;
 
@@ -1413,25 +1365,13 @@ void nFreeItem(struct NepClassHid *nch, struct NepHidItem *nhi)
         do
         {
            /* And each list can have several entries */
-           nha = (struct NepHidAction *) lst->lh_Head;
-           while(nha->nha_Node.ln_Succ)
-           {
-               Remove(&nha->nha_Node);
-               psdFreeVec(nha);
-               nha = (struct NepHidAction *) lst->lh_Head;
-           }
+           nFreeActions(nch, lst);
            lst++;
         } while(--count);
         psdFreeVec(nhi->nhi_ActionMap);
     }
     /* Free action list */
-    nha = (struct NepHidAction *) nhi->nhi_ActionList.lh_Head;
-    while(nha->nha_Node.ln_Succ)
-    {
-        Remove(&nha->nha_Node);
-        psdFreeVec(nha);
-        nha = (struct NepHidAction *) nhi->nhi_ActionList.lh_Head;
-    }
+    nFreeActions(nch, &nhi->nhi_ActionList);
     psdFreeVec(nhi->nhi_Buffer);
     psdFreeVec(nhi);
 }
@@ -1441,7 +1381,6 @@ void nFreeItem(struct NepClassHid *nch, struct NepHidItem *nhi)
 void nCleanCollection(struct NepClassHid *nch, struct NepHidCollection *nhc)
 {
     struct NepHidItem *nhi;
-    struct NepHidAction *nha;
     struct List *lst;
     ULONG count;
 
@@ -1456,24 +1395,12 @@ void nCleanCollection(struct NepClassHid *nch, struct NepHidCollection *nhc)
             do
             {
                /* And each list can have several entries */
-               nha = (struct NepHidAction *) lst->lh_Head;
-               while(nha->nha_Node.ln_Succ)
-               {
-                   Remove(&nha->nha_Node);
-                   psdFreeVec(nha);
-                   nha = (struct NepHidAction *) lst->lh_Head;
-               }
+               nFreeActions(nch, lst);
                lst++;
             } while(--count);
         }
         /* Free action list */
-        nha = (struct NepHidAction *) nhi->nhi_ActionList.lh_Head;
-        while(nha->nha_Node.ln_Succ)
-        {
-            Remove(&nha->nha_Node);
-            psdFreeVec(nha);
-            nha = (struct NepHidAction *) nhi->nhi_ActionList.lh_Head;
-        }
+        nFreeActions(nch, &nhi->nhi_ActionList);
         nhi = (struct NepHidItem *) nhi->nhi_Node.ln_Succ;
     }
 }
@@ -1506,22 +1433,18 @@ void nFreeReport(struct NepClassHid *nch, struct NepHidReport *nhr)
 }
 /* \\\ */
 
-/* /// "nAddItemAction()" */
-void nAddItemAction(struct NepClassHid *nch, struct PsdIFFContext *rppic, struct NepHidItem *nhi, UWORD id)
+/* /// "nAddPseudoItem()" */
+/**
+ * nAddPseudoItem - add an item that is in no report descriptor to its collection
+ * @nhi: the item, with nhi_Collection set
+ * @id: its offset from the report's nhr_ItemIDBase; saved settings name the item by it
+ */
+static void nAddPseudoItem(struct NepHidItem *nhi, UWORD id)
 {
     struct NepHidCollection *nhc = nhi->nhi_Collection;
     NewList(&nhi->nhi_ActionList);
-    SET_WTYPE(&nhi->nhi_ActionList, id + 0xf001);
+    SET_WTYPE(&nhi->nhi_ActionList, nhc->nhc_Report->nhr_ItemIDBase + id);
     AddTail(&nhc->nhc_Items, &nhi->nhi_Node);
-    if(rppic)
-    {
-        if(!nLoadItem(nch, rppic, &nhi->nhi_ActionList, 0xf001))
-        {
-            nDetectDefaultAction(nch, nhi, &nhi->nhi_ActionList, nhc, nhi->nhi_Usage);
-        }
-    } else {
-        nDetectDefaultAction(nch, nhi, &nhi->nhi_ActionList, nhc, nhi->nhi_Usage);
-    }
 }
 /* \\\ */
 
@@ -1531,8 +1454,6 @@ BOOL nAddExtraReport(struct NepClassHid *nch)
     struct NepHidCollection *nhc;
     struct NepHidReport *nhr;
     struct NepHidItem *nhi;
-    struct PsdIFFContext *pic;
-    struct PsdIFFContext *rppic = NULL;
     UWORD item;
     ULONG pos;
 
@@ -1546,17 +1467,12 @@ BOOL nAddExtraReport(struct NepClassHid *nch)
         nch->nch_RumbleMotors[1] = nFindItemID(nch, item, REPORT_MAIN_OUTPUT, &pos);
     }
 
-    pic = psdGetUsbDevCfg(libname, nch->nch_DevIDString, nch->nch_IfIDString);
-    if(pic)
-    {
-        rppic = psdFindCfgForm(pic, MAKE_ID('X','R','P','T'));
-    }
     if((nhr = psdAllocVec(sizeof(struct NepHidReport))))
     {
         NewList(&nhr->nhr_Collections);
         AddTail(&nch->nch_HidReports, &nhr->nhr_Node);
-        nhr->nhr_ReportID = 0xffff;
-        nhr->nhr_ItemIDBase = 0xf001;
+        nhr->nhr_ReportID = EXTRA_REPORT_ID;
+        nhr->nhr_ItemIDBase = PSEUDO_ITEM_ID_BASE;
         if((nhc = psdAllocVec(sizeof(struct NepHidCollection))))
         {
             NewList(&nhc->nhc_Items);
@@ -1572,7 +1488,7 @@ BOOL nAddExtraReport(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 1;
                 nhi->nhi_Usage = 0x1fff0;
-                nAddItemAction(nch, rppic, nhi, 0xff0);
+                nAddPseudoItem(nhi, 0xff0);
                 nch->nch_XtraInitItem = nhi;
             }
             if((nhi = psdAllocVec(sizeof(struct NepHidItem))))
@@ -1584,7 +1500,7 @@ BOOL nAddExtraReport(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 1;
                 nhi->nhi_Usage = 0x1fff1;
-                nAddItemAction(nch, rppic, nhi, 0xff1);
+                nAddPseudoItem(nhi, 0xff1);
                 nch->nch_XtraQuitItem = nhi;
             }
         }
@@ -1917,17 +1833,12 @@ BOOL nDetectWacom(struct NepClassHid *nch)
 
     psdAddErrorMsg(RETURN_OK, libname, "Adding Wacom %s support.", wc->wc_Name);
 
-    pic = psdGetUsbDevCfg(libname, nch->nch_DevIDString, nch->nch_IfIDString);
-    if(pic)
-    {
-        rppic = psdFindCfgForm(pic, MAKE_ID('W','C','O','M'));
-    }
     if((nhr = psdAllocVec(sizeof(struct NepHidReport))))
     {
         NewList(&nhr->nhr_Collections);
         AddTail(&nch->nch_HidReports, &nhr->nhr_Node);
-        nhr->nhr_ReportID = 0xfffe;
-        nhr->nhr_ItemIDBase = 0xf001;
+        nhr->nhr_ReportID = WACOM_REPORT_ID;
+        nhr->nhr_ItemIDBase = PSEUDO_ITEM_ID_BASE;
         if((nhc = psdAllocVec(sizeof(struct NepHidCollection))))
         {
             NewList(&nhc->nhc_Items);
@@ -1951,7 +1862,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                     nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                     nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 1;
                     nhi->nhi_Usage = 0x090001+butno;
-                    nAddItemAction(nch, rppic, nhi, 0xfd0+butno);
+                    nAddPseudoItem(nhi, 0xfd0+butno);
                 }
             }
             // absolute X
@@ -1966,7 +1877,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = wc->wc_ResX-1;
                 nhi->nhi_Usage = 0x010030;
-                nAddItemAction(nch, rppic, nhi, 0xfe1);
+                nAddPseudoItem(nhi, 0xfe1);
             }
             // absolute Y
             if((nhi = psdAllocVec(sizeof(struct NepHidItem))))
@@ -1980,7 +1891,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = wc->wc_ResY-1;
                 nhi->nhi_Usage = 0x010031;
-                nAddItemAction(nch, rppic, nhi, 0xfe2);
+                nAddPseudoItem(nhi, 0xfe2);
             }
             // wheel
             if((caps & WACOM_HASWHEEL) && ((nhi = psdAllocVec(sizeof(struct NepHidItem)))))
@@ -1995,7 +1906,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 127;
                 nhi->nhi_IsSigned = TRUE;
                 nhi->nhi_Usage = 0x010038;
-                nAddItemAction(nch, rppic, nhi, 0xfe0);
+                nAddPseudoItem(nhi, 0xfe0);
             }
             // pressure
             if((nhi = psdAllocVec(sizeof(struct NepHidItem))))
@@ -2009,7 +1920,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = (1UL<<wc->wc_PressBits)-1;
                 nhi->nhi_Usage = 0x0d0030;
-                nAddItemAction(nch, rppic, nhi, 0xfe4);
+                nAddPseudoItem(nhi, 0xfe4);
             }
             // in proximity
             if((nhi = psdAllocVec(sizeof(struct NepHidItem))))
@@ -2023,7 +1934,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 1;
                 nhi->nhi_Usage = 0x0d0032;
-                nAddItemAction(nch, rppic, nhi, 0xfe5);
+                nAddPseudoItem(nhi, 0xfe5);
             }
             // x tilt
             if((caps & WACOM_HASTILT) && ((nhi = psdAllocVec(sizeof(struct NepHidItem)))))
@@ -2037,7 +1948,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 127;
                 nhi->nhi_Usage = 0x0d003d;
-                nAddItemAction(nch, rppic, nhi, 0xfe6);
+                nAddPseudoItem(nhi, 0xfe6);
             }
             // y tilt
             if((caps & WACOM_HASTILT) && ((nhi = psdAllocVec(sizeof(struct NepHidItem)))))
@@ -2051,7 +1962,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                 nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                 nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 127;
                 nhi->nhi_Usage = 0x0d003e;
-                nAddItemAction(nch, rppic, nhi, 0xfe7);
+                nAddPseudoItem(nhi, 0xfe7);
             }
             // pad buttons
             if(caps & WACOM_HASBUTTONS)
@@ -2069,7 +1980,7 @@ BOOL nDetectWacom(struct NepClassHid *nch)
                         nhi->nhi_PhysicalMin = nhi->nhi_LogicalMin = 0;
                         nhi->nhi_PhysicalMax = nhi->nhi_LogicalMax = 1;
                         nhi->nhi_Usage = 0x090009+butno;
-                        nAddItemAction(nch, rppic, nhi, 0xfd8+butno);
+                        nAddPseudoItem(nhi, 0xfd8+butno);
                     }
                 }
             }
@@ -2489,86 +2400,89 @@ BOOL nReadReports(struct NepClassHid *nch)
             }
             nhr = (struct NepHidReport *) nhr->nhr_Node.ln_Succ;
         }
-
-        nLoadActionConfig(nch);
     }
     return(res);
 }
 /* \\\ */
 
+/* /// "nReportFormID()" */
+/**
+ * nReportFormID - the configuration form with the changed actions of a report
+ * @nhr: the report
+ *
+ * Return: the form's ID.
+ */
+ULONG nReportFormID(struct NepHidReport *nhr)
+{
+    switch(nhr->nhr_ReportID)
+    {
+        case EXTRA_REPORT_ID:
+            return MAKE_ID('X','R','P','T');
+
+        case WACOM_REPORT_ID:
+            return MAKE_ID('W','C','O','M');
+    }
+    return MAKE_ID('R','P','T','0') + nhr->nhr_ReportID;
+}
+/* \\\ */
+
+/* /// "nAssignActions()" */
+/**
+ * nAssignActions - fill an action list: with the saved actions, or else the default ones
+ * @nch: the binding
+ * @rppic: the configuration form of the item's report, NULL if nothing of it is saved
+ * @nhi: the item
+ * @lst: its action list, or that of one value of an array; what it holds is freed
+ * @uid: the usage that the list is for
+ */
+static void nAssignActions(struct NepClassHid *nch, struct PsdIFFContext *rppic,
+                           struct NepHidItem *nhi, struct List *lst, ULONG uid)
+{
+    struct NepHidCollection *nhc = nhi->nhi_Collection;
+
+    nFreeActions(nch, lst);
+    if(!rppic || !nLoadItem(nch, rppic, lst, nhc->nhc_Report->nhr_ItemIDBase))
+    {
+        nDetectDefaultAction(nch, nhi, lst, nhc, uid);
+    }
+}
+/* \\\ */
+
 /* /// "nLoadActionConfig()" */
+/**
+ * nLoadActionConfig - give every item its actions, at the binding and after a change
+ * @nch: the binding, with all its reports
+ */
 void nLoadActionConfig(struct NepClassHid *nch)
 {
-    struct NepHidReport *nhr;
-    struct NepHidCollection *nhc;
-    struct NepHidItem *nhi;
+    /* before the reading: a change that comes meanwhile asks for another loading */
+    nch->nch_ReloadCfg = FALSE;
 
-    ULONG count;
-    struct List *alistptr;
-    ULONG *usageptr;
-    struct PsdIFFContext *pic;
-    struct PsdIFFContext *rppic;
+    struct PsdIFFContext *pic = psdGetUsbDevCfg(libname, nch->nch_DevIDString, nch->nch_IfIDString);
 
-    pic = psdGetUsbDevCfg(libname, nch->nch_DevIDString, nch->nch_IfIDString);
-    if(pic)
-    {
-        nch->nch_LastCfgCRC = nCalcConfigCRC(nch, nch->nch_Base, pic);
-    } else {
-        nch->nch_LastCfgCRC = 0;
-    }
+    nch->nch_LastCfgCRC = pic ? nCalcConfigCRC(nch, nch->nch_Base, pic) : 0;
 
-    /* Create default action mapping */
-    nhr = (struct NepHidReport *) nch->nch_HidReports.lh_Head;
+    struct NepHidReport *nhr = (struct NepHidReport *) nch->nch_HidReports.lh_Head;
     while(nhr->nhr_Node.ln_Succ)
     {
-        KPRINTF(1, ("Report %ld:\n", nhr->nhr_ReportID));
-        if(pic)
-        {
-            rppic = psdFindCfgForm(pic, MAKE_ID('R','P','T','0')+nhr->nhr_ReportID);
-        } else {
-            rppic = NULL;
-        }
-        nhc = (struct NepHidCollection *) nhr->nhr_Collections.lh_Head;
+        struct PsdIFFContext *rppic = pic ? psdFindCfgForm(pic, nReportFormID(nhr)) : NULL;
+
+        struct NepHidCollection *nhc = (struct NepHidCollection *) nhr->nhr_Collections.lh_Head;
         while(nhc->nhc_Node.ln_Succ)
         {
-            KPRINTF(1, ("  Collection %s:\n", nhc->nhc_Name));
-            nhi = (struct NepHidItem *) nhc->nhc_Items.lh_Head;
+            struct NepHidItem *nhi = (struct NepHidItem *) nhc->nhc_Items.lh_Head;
             while(nhi->nhi_Node.ln_Succ)
             {
-                usageptr = &nhi->nhi_Usage;
-                alistptr = &nhi->nhi_ActionList;
-                if(rppic)
-                {
-                    if(!(nLoadItem(nch, rppic, alistptr, nhr->nhr_ItemIDBase)))
-                    {
-                        nDetectDefaultAction(nch, nhi, alistptr, nhc, *usageptr);
-                    }
-                } else {
-                    nDetectDefaultAction(nch, nhi, alistptr, nhc, *usageptr);
-                }
+                nAssignActions(nch, rppic, nhi, &nhi->nhi_ActionList, nhi->nhi_Usage);
 
-                if(nhi->nhi_Flags & RPF_MAIN_VARIABLE)
+                /* an array has a list for each of its values besides */
+                if(!(nhi->nhi_Flags & RPF_MAIN_VARIABLE))
                 {
-                    KPRINTF(1, ("    Variable %lx: %s\n", nhi->nhi_Usage, nNumToStr(nch, NTS_USAGEID, nhi->nhi_Usage, "unknown")));
-                } else {
-                    usageptr = nhi->nhi_UsageMap;
-                    alistptr = nhi->nhi_ActionMap;
-                    count = nhi->nhi_MapSize;
-                    KPRINTF(1, ("    Array %lx: %s\n", *usageptr, nNumToStr(nch, NTS_USAGEID, *usageptr, "unknown")));
-                    do
+                    ULONG value;
+                    for(value = 0; value < nhi->nhi_MapSize; value++)
                     {
-                        if(rppic)
-                        {
-                            if(!(nLoadItem(nch, rppic, alistptr, nhr->nhr_ItemIDBase)))
-                            {
-                                nDetectDefaultAction(nch, nhi, alistptr, nhc, *usageptr);
-                            }
-                        } else {
-                            nDetectDefaultAction(nch, nhi, alistptr, nhc, *usageptr);
-                        }
-                        alistptr++;
-                        usageptr++;
-                    } while(--count);
+                        nAssignActions(nch, rppic, nhi, &nhi->nhi_ActionMap[value], nhi->nhi_UsageMap[value]);
+                    }
                 }
                 nhi = (struct NepHidItem *) nhi->nhi_Node.ln_Succ;
             }
@@ -3777,7 +3691,7 @@ BOOL nDetectDefaultAction(struct NepClassHid *nch,  struct NepHidItem *nhi, stru
                 if((vendid == 0x08ca) &&
                    ((prodid == 0x0001) || (prodid == 0x0010) ||
                     ((prodid >= 0x0020) && (prodid <= 0x0024))) &&
-                   (!nhi->nhi_ActionList.lh_Head->ln_Succ))
+                   (!lst->lh_Head->ln_Succ))
                 {
                     psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
                                    "Generating special AipTek USB Tablet init sequence.");
@@ -3922,7 +3836,7 @@ BOOL nDetectDefaultAction(struct NepClassHid *nch,  struct NepHidItem *nhi, stru
                 }
 
                 if((vendid == 0x046d) &&
-                   (!nhi->nhi_ActionList.lh_Head->ln_Succ))
+                   (!lst->lh_Head->ln_Succ))
                 {
                     command = nFindItemUsage(nch, 0xff000001, REPORT_MAIN_OUTPUT);
                     if(command)
@@ -4470,44 +4384,35 @@ BOOL nDetectDefaultAction(struct NepClassHid *nch,  struct NepHidItem *nhi, stru
 /* \\\ */
 
 /* /// "nCheckForDefaultAction()" */
+/**
+ * nCheckForDefaultAction - tell if an action list is what the class makes itself
+ * @nch: the binding
+ * @nhi: the item
+ * @lst: its action list, or that of one value of an array
+ * @nhc: the item's collection
+ * @uid: the usage that the list is for
+ *
+ * Return: TRUE if the list has the default actions, all of them, unchanged and in order.
+ */
 BOOL nCheckForDefaultAction(struct NepClassHid *nch,  struct NepHidItem *nhi, struct List *lst, struct NepHidCollection *nhc, ULONG uid)
 {
-    BOOL res = TRUE;
-    struct NepHidAction *nha;
-    struct NepHidAction *nhadef;
     struct List tmplist;
-
     NewList(&tmplist);
-    nDetectDefaultAction(nch, nhi, &tmplist, nhc, nhi->nhi_Usage);
-    nha = (struct NepHidAction *) nhi->nhi_ActionList.lh_Head;
-    nhadef = (struct NepHidAction *) tmplist.lh_Head;
-    while(nha->nha_Node.ln_Succ)
+    nDetectDefaultAction(nch, nhi, &tmplist, nhc, uid);
+
+    struct NepHidAction *nha = (struct NepHidAction *) lst->lh_Head;
+    struct NepHidAction *nhadef = (struct NepHidAction *) tmplist.lh_Head;
+    while(nha->nha_Node.ln_Succ && nhadef->nha_Node.ln_Succ &&
+          !memcmp(&nha->nha_Type, &nhadef->nha_Type, sizeof(struct NepHidAction) - offsetof(struct NepHidAction, nha_Type)))
     {
-        if(nhadef->nha_Node.ln_Succ)
-        {
-            nhadef->nha_IsDefault = nha->nha_IsDefault;
-            if(memcmp(&nha->nha_Type, &nhadef->nha_Type, sizeof(struct NepHidAction)-offsetof(struct NepHidAction, nha_Type)))
-            {
-                nha->nha_IsDefault = FALSE;
-                res = FALSE;
-            } else {
-                nha->nha_IsDefault = TRUE;
-            }
-            nhadef = (struct NepHidAction *) nhadef->nha_Node.ln_Succ;
-        } else {
-            res = FALSE;
-            nha->nha_IsDefault = FALSE;
-        }
         nha = (struct NepHidAction *) nha->nha_Node.ln_Succ;
+        nhadef = (struct NepHidAction *) nhadef->nha_Node.ln_Succ;
     }
-    nhadef = (struct NepHidAction *) tmplist.lh_Head;
-    while(nhadef->nha_Node.ln_Succ)
-    {
-        Remove(&nhadef->nha_Node);
-        psdFreeVec(nhadef);
-        nhadef = (struct NepHidAction *) tmplist.lh_Head;
-    }
-    return(res);
+    /* the same only if both came to their end */
+    BOOL res = !nha->nha_Node.ln_Succ && !nhadef->nha_Node.ln_Succ;
+
+    nFreeActions(nch, &tmplist);
+    return res;
 }
 /* \\\ */
 
@@ -5191,6 +5096,41 @@ BOOL nProcessItem(struct NepClassHid *nch, struct NepHidItem *nhi, UBYTE *buf)
 static const ULONG LLHatswitchEncoding[8] = { JPF_JOY_UP, JPF_JOY_UP|JPF_JOY_RIGHT, JPF_JOY_RIGHT, JPF_JOY_RIGHT|JPF_JOY_DOWN,
                                         JPF_JOY_DOWN, JPF_JOY_DOWN|JPF_JOY_LEFT, JPF_JOY_LEFT, JPF_JOY_LEFT|JPF_JOY_UP };
 
+/* /// "nDeferAction()" */
+/**
+ * nDeferAction - have the dispatcher task run an action that would hold up the input
+ * @nch: the binding
+ * @nha: the action
+ *
+ * The message carries a copy of the action and of the settings. The dispatcher may come to
+ * it much later, after a requester or a shell command: the device can be unplugged by then,
+ * or the action deleted in the editor.
+ */
+static void nDeferAction(struct NepClassHid *nch, struct NepHidAction *nha)
+{
+    struct NepHidBase *nh = nch->nch_ClsBase;
+
+    if(!nh->nh_DTaskMsgPort)
+    {
+        nInstallLastActionHero(nch);
+    }
+    if(!nh->nh_DTaskMsgPort)
+    {
+        return;
+    }
+    struct ActionMsg *am = AllocVec(sizeof(struct ActionMsg), MEMF_PUBLIC);
+    if(!am)
+    {
+        return;
+    }
+    am->am_Msg.mn_Length = sizeof(struct ActionMsg);
+    am->am_Msg.mn_ReplyPort = NULL;
+    am->am_Action = *nha;
+    am->am_Config = *nch->nch_CDC;
+    PutMsg(nh->nh_DTaskMsgPort, &am->am_Msg);
+}
+/* \\\ */
+
 /* /// "nDoAction()" */
 BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidItem *nhi, ULONG uid, LONG value, BOOL downevent)
 {
@@ -5617,25 +5557,8 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
         case HUA_KEYSTRING:
         case HUA_VANILLA:
         case HUA_SOUND:
-        {
-            struct ActionMsg *am;
-            if(!nch->nch_ClsBase->nh_DTaskMsgPort)
-            {
-                nInstallLastActionHero(nch);
-            }
-            if(nch->nch_ClsBase->nh_DTaskMsgPort)
-            {
-                if((am = AllocVec(sizeof(struct ActionMsg), MEMF_PUBLIC)))
-                {
-                    am->am_Msg.mn_Length = sizeof(struct ActionMsg);
-                    am->am_Msg.mn_ReplyPort = NULL;
-                    am->am_NCH = nch;
-                    am->am_Action = nha;
-                    PutMsg(nch->nch_ClsBase->nh_DTaskMsgPort, &am->am_Msg);
-                }
-            }
+            nDeferAction(nch, nha);
             break;
-        }
 
         case HUA_RAWKEY:
             nSendRawKey(nch, nha->nha_RawKey);
@@ -5646,10 +5569,8 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
             {
                 UWORD iecode = nch->nch_KeymapCfg.kmc_Keymap[uid & 0xff];
                 KPRINTF(1,("Key %ld %s\n", iecode, downevent ? "DOWN" : "UP"));
-                /* 0xff = no Amiga key for this usage. Its up code would equal its
-                   down code (0xff|IECODE_UP_PREFIX == 0xff), which IND_ADDEVENT
-                   would take for a key that is never released. */
-                if(iecode != 0xff)
+                /* not a key: it would reach the programs as the release of one */
+                if(iecode != RAWKEY_NONE)
                 {
                     nSendRawKey(nch, downevent ? iecode : iecode|IECODE_UP_PREFIX);
                 }
@@ -5839,20 +5760,7 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
                     nch->nch_InpIOReq->io_Command = IND_WRITEEVENT;
                     DoIO((struct IORequest *) nch->nch_InpIOReq);
                 } else {
-                    nch->nch_FakeEvent.ie_X = nch->nch_MouseDeltaX;
-                    nch->nch_FakeEvent.ie_Y = nch->nch_MouseDeltaY;
-                    nch->nch_FakeEvent.ie_Class = IECLASS_RAWMOUSE;
-                    nch->nch_FakeEvent.ie_SubClass = 0;
-                    nch->nch_FakeEvent.ie_Code = iecode;
-                    nch->nch_FakeEvent.ie_NextEvent = NULL;
-                    nch->nch_FakeEvent.ie_Qualifier = nch->nch_KeyQualifiers|IEQUALIFIER_RELATIVEMOUSE;
-                    nch->nch_InpIOReq->io_Data = &nch->nch_FakeEvent;
-                    nch->nch_InpIOReq->io_Length = sizeof(struct InputEvent);
-                    nch->nch_InpIOReq->io_Command = nch->nch_OS4Hack ? IND_ADDEVENT : IND_WRITEEVENT;
-                    DoIO((struct IORequest *) nch->nch_InpIOReq);
-                    nch->nch_NewMouseRel = FALSE;
-                    nch->nch_MouseDeltaX = 0;
-                    nch->nch_MouseDeltaY = 0;
+                    nSendMouseButton(nch, iecode);
                 }
             }
             break;
@@ -6198,25 +6106,8 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
                 case HUAT_SCREENCYCLE:
                 case HUAT_WB2FRONT:
                 case HUAT_ACTWINDOW:
-                {
-                    struct ActionMsg *am;
-                    if(!nch->nch_ClsBase->nh_DTaskMsgPort)
-                    {
-                        nInstallLastActionHero(nch);
-                    }
-                    if(nch->nch_ClsBase->nh_DTaskMsgPort)
-                    {
-                        if((am = AllocVec(sizeof(struct ActionMsg), MEMF_PUBLIC)))
-                        {
-                            am->am_Msg.mn_Length = sizeof(struct ActionMsg);
-                            am->am_Msg.mn_ReplyPort = NULL;
-                            am->am_NCH = nch;
-                            am->am_Action = nha;
-                            PutMsg(nch->nch_ClsBase->nh_DTaskMsgPort, &am->am_Msg);
-                        }
-                    }
+                    nDeferAction(nch, nha);
                     break;
-                }
 
                 case HUAT_CLOSEWINDOW:
                     nch->nch_FakeEvent.ie_Class = IECLASS_CLOSEWINDOW;
@@ -6276,6 +6167,10 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
                     *tarvarptr = value;
                     break;
 
+                case HUAT_ASSNOT:
+                    *tarvarptr = !value;
+                    break;
+
                 case HUAT_ADD:
                     *tarvarptr += value;
                     break;
@@ -6298,7 +6193,7 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
                 case HUAT_MODULO:
                     if(value)
                     {
-                        *tarvarptr = value;
+                        *tarvarptr %= value;
                     }
                     break;
 
@@ -6375,83 +6270,73 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
 }
 /* \\\ */
 
+/* /// "nSendReport()" */
+/**
+ * nSendReport - send an output or a feature report with the values its items have now
+ * @nch: the binding
+ * @nhr: the report
+ * @type: REPORT_TYPE_OUTPUT or REPORT_TYPE_FEATURE
+ *
+ * The touched flag goes before the values are read, not after the transfer: a value that
+ * another task sets while the transfer runs sets the flag again, and the next flush sends it.
+ */
+static void nSendReport(struct NepClassHid *nch, struct NepHidReport *nhr, UWORD type)
+{
+    UBYTE *bufptr = nch->nch_EPOutBuf;
+
+    if(nch->nch_UsesReportID)
+    {
+        *bufptr++ = nhr->nhr_ReportID;
+    }
+    Forbid();
+    if(type == REPORT_TYPE_OUTPUT)
+    {
+        nhr->nhr_OutTouched = FALSE;
+        nGenerateOutReport(nch, nhr, bufptr);
+        bufptr += (nhr->nhr_ReportOutSize+7)>>3;
+    } else {
+        nhr->nhr_FeatTouched = FALSE;
+        nGenerateFeatReport(nch, nhr, bufptr);
+        bufptr += (nhr->nhr_ReportFeatSize+7)>>3;
+    }
+    Permit();
+
+    ULONG buflen = bufptr - nch->nch_EPOutBuf;
+    ULONG typeandid = nhr->nhr_ReportID|type;
+    KPRINTF(1, ("Report %lx: %ld bytes [%02lx %02lx]", typeandid, buflen, nch->nch_EPOutBuf[0], nch->nch_EPOutBuf[1]));
+
+    psdPipeSetup(nch->nch_EP0Pipe, URTF_OUT|URTF_CLASS|URTF_INTERFACE,
+                 UHR_SET_REPORT, typeandid, nch->nch_IfNum);
+    LONG ioerr = psdDoPipe(nch->nch_EP0Pipe, nch->nch_EPOutBuf, buflen);
+    if(ioerr)
+    {
+        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                       "SET_REPORT(%lx, %ld) failed: %s (%ld)!",
+                       typeandid, buflen,
+                       psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+    }
+}
+/* \\\ */
+
 /* /// "nFlushEvents()" */
 void nFlushEvents(struct NepClassHid *nch)
 {
-    struct PsdPipe *pp;
-    ULONG buflen;
-    LONG ioerr;
-
     struct NepHidReport *nhr;
 
     /* output/feature pipes */
     if(nch->nch_OutFeatTouched)
     {
         nch->nch_OutFeatTouched = FALSE;
-        pp = nch->nch_EP0Pipe;
         nhr = (struct NepHidReport *) nch->nch_HidReports.lh_Head;
         while(nhr->nhr_Node.ln_Succ)
         {
             if(nhr->nhr_OutTouched)
             {
-                KPRINTF(1, ("Out Report %ld touched...\n", nhr->nhr_ReportID));
-                buflen = (nhr->nhr_ReportOutSize+7)>>3;
-                if(nch->nch_UsesReportID)
-                {
-                    *nch->nch_EPOutBuf = nhr->nhr_ReportID;
-                    nGenerateOutReport(nch, nhr, nch->nch_EPOutBuf+1);
-                    buflen++;
-                    psdPipeSetup(pp, URTF_OUT|URTF_CLASS|URTF_INTERFACE,
-                                 UHR_SET_REPORT, (ULONG) nhr->nhr_ReportID|0x0200, nch->nch_IfNum);
-                } else {
-                    nGenerateOutReport(nch, nhr, nch->nch_EPOutBuf);
-                    psdPipeSetup(pp, URTF_OUT|URTF_CLASS|URTF_INTERFACE,
-                                 UHR_SET_REPORT, 0x0200, nch->nch_IfNum);
-                }
-                KPRINTF(1, ("Len: %ld [%02lx %02lx]", buflen, nch->nch_EPOutBuf[0], nch->nch_EPOutBuf[1]));
-                /*psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                              "HID OUT Report %02lx Debug (%ld bytes):", nhr->nhr_ReportID, buflen);
-                nDebugMem(nch, nch->nch_EPOutBuf, buflen);*/
-
-                if((ioerr = psdDoPipe(pp, nch->nch_EPOutBuf, buflen)))
-                {
-                    psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                   "SET_REPORT(%lx, %ld) failed: %s (%ld)!",
-                                   nhr->nhr_ReportID|0x0200, buflen,
-                                   psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                }
-                nhr->nhr_OutTouched = FALSE;
+                nSendReport(nch, nhr, REPORT_TYPE_OUTPUT);
             }
             if(nhr->nhr_FeatTouched)
             {
-                KPRINTF(1, ("Feat Report %ld touched...\n", nhr->nhr_ReportID));
-                buflen = (nhr->nhr_ReportFeatSize+7)>>3;
-                if(nch->nch_UsesReportID)
-                {
-                    *nch->nch_EPOutBuf = nhr->nhr_ReportID;
-                    nGenerateFeatReport(nch, nhr, nch->nch_EPOutBuf+1);
-                    buflen++;
-                    psdPipeSetup(pp, URTF_OUT|URTF_CLASS|URTF_INTERFACE,
-                                 UHR_SET_REPORT, (ULONG) nhr->nhr_ReportID|0x0300, nch->nch_IfNum);
-                } else {
-                    nGenerateFeatReport(nch, nhr, nch->nch_EPOutBuf);
-                    psdPipeSetup(pp, URTF_OUT|URTF_CLASS|URTF_INTERFACE,
-                                 UHR_SET_REPORT, 0x0300, nch->nch_IfNum);
-                }
-                KPRINTF(1, ("Len: %ld [%02lx %02lx]", buflen, nch->nch_EPOutBuf[0], nch->nch_EPOutBuf[1]));
-                if((ioerr = psdDoPipe(pp, nch->nch_EPOutBuf, buflen)))
-                {
-                    psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                   "SET_REPORT(%lx, %ld) failed: %s (%ld)!",
-                                   nhr->nhr_ReportID|0x0300, buflen,
-                                   psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                }/* else {
-                    psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                   "SET_REPORT(%lx, %ld)=%02lx%02lx okay!",
-                                   nhr->nhr_ReportID|0x0300, buflen,
-                                   nch->nch_EPOutBuf[1], nch->nch_EPOutBuf[2]);
-                }*/
-                nhr->nhr_FeatTouched = FALSE;
+                nSendReport(nch, nhr, REPORT_TYPE_FEATURE);
             }
             nhr = (struct NepHidReport *) nhr->nhr_Node.ln_Succ;
         }
@@ -6540,6 +6425,34 @@ void nFlushEvents(struct NepClassHid *nch)
 }
 /* \\\ */
 
+/* /// "nSendMouseButton()" */
+/**
+ * nSendMouseButton - send the edge of one of the three mouse buttons
+ * @nch: the binding
+ * @code: its IECODE, with IECODE_UP_PREFIX for the release
+ *
+ * The event takes along the movement collected so far, so a click lands where the
+ * pointer was at that moment.
+ */
+void nSendMouseButton(struct NepClassHid *nch, UWORD code)
+{
+    nch->nch_FakeEvent.ie_X = nch->nch_MouseDeltaX;
+    nch->nch_FakeEvent.ie_Y = nch->nch_MouseDeltaY;
+    nch->nch_FakeEvent.ie_Class = IECLASS_RAWMOUSE;
+    nch->nch_FakeEvent.ie_SubClass = 0;
+    nch->nch_FakeEvent.ie_Code = code;
+    nch->nch_FakeEvent.ie_NextEvent = NULL;
+    nch->nch_FakeEvent.ie_Qualifier = nch->nch_KeyQualifiers|IEQUALIFIER_RELATIVEMOUSE;
+    nch->nch_InpIOReq->io_Data = &nch->nch_FakeEvent;
+    nch->nch_InpIOReq->io_Length = sizeof(struct InputEvent);
+    nch->nch_InpIOReq->io_Command = nch->nch_OS4Hack ? IND_ADDEVENT : IND_WRITEEVENT;
+    DoIO((struct IORequest *) nch->nch_InpIOReq);
+    nch->nch_NewMouseRel = FALSE;
+    nch->nch_MouseDeltaX = 0;
+    nch->nch_MouseDeltaY = 0;
+}
+/* \\\ */
+
 /* /// "nSendRawKeyCmd()" */
 void nSendRawKeyCmd(struct NepClassHid *nch, UWORD key, UWORD cmd)
 {
@@ -6561,8 +6474,61 @@ void nSendRawKeyCmd(struct NepClassHid *nch, UWORD key, UWORD cmd)
    reads: the event itself is destroyed by the DoIO (input.doc). */
 void nSendRawKey(struct NepClassHid *nch, UWORD key)
 {
+    UWORD code = key & (RAWKEY_COUNT - 1);
+    UBYTE mask = 1 << (code & 7);
+
+    if(key & IECODE_UP_PREFIX)
+    {
+        nch->nch_KeysDown[code>>3] &= ~mask;
+    } else {
+        nch->nch_KeysDown[code>>3] |= mask;
+    }
     nch->nch_LastRawKey = key;
     nSendRawKeyCmd(nch, key, nch->nch_OS4Hack ? IND_ADDEVENT : IND_WRITEEVENT);
+}
+/* \\\ */
+
+/* /// "nReleaseInput()" */
+/**
+ * nReleaseInput - let go of the keys and mouse buttons a device still holds
+ * @nch: the binding
+ *
+ * A keyboard pulled with a key down never reports the release: input.device
+ * would go on repeating that key, or keep a Shift or a mouse button pressed,
+ * until another device presses and releases the same one.
+ */
+void nReleaseInput(struct NepClassHid *nch)
+{
+    static const struct
+    {
+        UWORD qualifier;
+        UWORD code;
+    } buttons[] =
+    {
+        { IEQUALIFIER_LEFTBUTTON, IECODE_LBUTTON },
+        { IEQUALIFIER_RBUTTON,    IECODE_RBUTTON },
+        { IEQUALIFIER_MIDBUTTON,  IECODE_MBUTTON },
+    };
+
+    for(UWORD count = 0; count < sizeof(buttons)/sizeof(buttons[0]); count++)
+    {
+        if(nch->nch_KeyQualifiers & buttons[count].qualifier)
+        {
+            nch->nch_KeyQualifiers &= ~(ULONG) buttons[count].qualifier;
+            nSendMouseButton(nch, buttons[count].code|IECODE_UP_PREFIX);
+        }
+    }
+    nch->nch_MouseButtons = 0;
+
+    /* the qualifier keys are among them */
+    nch->nch_KeyQualifiers = 0;
+    for(UWORD code = 0; code < RAWKEY_COUNT; code++)
+    {
+        if(nch->nch_KeysDown[code>>3] & (1 << (code & 7)))
+        {
+            nSendRawKey(nch, code|IECODE_UP_PREFIX);
+        }
+    }
 }
 /* \\\ */
 
@@ -6712,34 +6678,35 @@ BOOL nLoadItem(struct NepClassHid *nch, struct PsdIFFContext *rppic, struct List
 /* \\\ */
 
 /* /// "nSaveItem()" */
-struct PsdIFFContext * nSaveItem(struct NepClassHid *nch, struct PsdIFFContext *rppic, struct List *lst, UWORD idbase)
+/**
+ * nSaveItem - save an action list, unless it has just the default actions
+ * @nch: the binding
+ * @rppic: the configuration form of the item's report
+ * @nhi: the item
+ * @lst: its action list, or that of one value of an array
+ * @uid: the usage that the list is for
+ *
+ * A list that the user emptied is saved too, as a form without actions: without it, the
+ * next loading would bring the default actions back.
+ *
+ * Return: the item's form; NULL if there is nothing to save, or no memory.
+ */
+struct PsdIFFContext * nSaveItem(struct NepClassHid *nch, struct PsdIFFContext *rppic,
+                                 struct NepHidItem *nhi, struct List *lst, ULONG uid)
 {
+    struct NepHidCollection *nhc = nhi->nhi_Collection;
     struct PsdIFFContext *itpic;
     struct PsdIFFContext *actpic;
     struct NepHidAction *nha;
     ULONG newform[3];
     ULONG buf[2];
     struct NepHidActionChunk nhac;
-    BOOL isdefault = TRUE;
 
-    if(!lst->lh_Head->ln_Succ)
+    if(nCheckForDefaultAction(nch, nhi, lst, nhc, uid))
     {
         return(NULL);
     }
-    nha = (struct NepHidAction *) lst->lh_Head;
-    while(nha->nha_Node.ln_Succ)
-    {
-        if(!nha->nha_IsDefault)
-        {
-            isdefault = FALSE;
-        }
-        nha = (struct NepHidAction *) nha->nha_Node.ln_Succ;
-    }
-    if(isdefault)
-    {
-        return(NULL);
-    }
-    psdSafeRawDoFmt((STRPTR) buf, 8, "I%03lx", GET_WTYPE(lst) - idbase + 1);
+    psdSafeRawDoFmt((STRPTR) buf, 8, "I%03lx", GET_WTYPE(lst) - nhc->nhc_Report->nhr_ItemIDBase + 1);
     newform[0] = AROS_LONG2BE(ID_FORM);
     newform[1] = AROS_LONG2BE(4);
     newform[2] = *buf;
@@ -6757,10 +6724,6 @@ struct PsdIFFContext * nSaveItem(struct NepClassHid *nch, struct PsdIFFContext *
     nha = (struct NepHidAction *) lst->lh_Head;
     while(nha->nha_Node.ln_Succ)
     {
-        if(!nha->nha_IsDefault)
-        {
-            isdefault = FALSE;
-        }
         newform[2] = AROS_LONG2BE(MAKE_ID('A','C','T','N'));
         actpic = psdAddCfgEntry(itpic, newform);
         if(!actpic)
@@ -6975,10 +6938,19 @@ ULONG (nSetJoyPortAttrsA)(ULONG port asm("d0"), struct TagItem * tags asm("a1"),
 /* \\\ */
 
 /* /// "nInstallLastActionHero()" */
+/**
+ * nInstallLastActionHero - start the dispatcher task, unless it runs
+ * @nch: the binding whose task asks
+ *
+ * One at a time: the new task has one field for the task that it reports to, and it takes a
+ * while, because it opens libraries from the disk. Two devices can get here together, for
+ * example when each plays a sound as it is bound.
+ */
 void nInstallLastActionHero(struct NepClassHid *nch)
 {
     struct NepHidBase *nh = nch->nch_ClsBase;
 
+    ObtainSemaphore(&nh->nh_DispatcherLock);
     if(!nh->nh_DispatcherTask)
     {
         nh->nh_ReadySignal = SIGB_SINGLE;
@@ -7002,6 +6974,7 @@ void nInstallLastActionHero(struct NepClassHid *nch)
         nh->nh_ReadySigTask = NULL;
         //FreeSignal(nh->nh_ReadySignal);
     }
+    ReleaseSemaphore(&nh->nh_DispatcherLock);
 }
 /* \\\ */
 
@@ -7142,7 +7115,6 @@ void nLastActionHero(struct NepHidBase *nh)
     ULONG sigs;
     struct ActionMsg *am;
     struct NepHidAction *nha;
-    struct NepClassHid *nch;
     struct Window *actwindow;
     struct Screen *actscreen;
     char buf[128];
@@ -7152,8 +7124,7 @@ void nLastActionHero(struct NepHidBase *nh)
     {
         while((am = (struct ActionMsg *) GetMsg(nh->nh_DTaskMsgPort)))
         {
-            nch = am->am_NCH;
-            nha = am->am_Action;
+            nha = &am->am_Action;
             switch(nha->nha_Type & HUA_ATYPEMASK)
             {
                 case HUA_VANILLA:
@@ -7181,13 +7152,13 @@ void nLastActionHero(struct NepHidBase *nh)
                 {
                     BPTR fhandle;
                     LONG ioerr;
-                    if((fhandle = Open(nch->nch_CDC->cdc_ShellCon, MODE_READWRITE)))
+                    if((fhandle = Open(am->am_Config.cdc_ShellCon, MODE_READWRITE)))
                     {
                         ioerr = SystemTags(nha->nha_ExeString,
                                            SYS_Input, fhandle,
                                            SYS_Output, NULL,
                                            SYS_Asynch, nha->nha_ShellAsync,
-                                           NP_StackSize, nch->nch_CDC->cdc_ShellStack,
+                                           NP_StackSize, am->am_Config.cdc_ShellStack,
                                            TAG_END);
                         if(ioerr)
                         {
@@ -7199,7 +7170,7 @@ void nLastActionHero(struct NepHidBase *nh)
                         }
                     } else {
                         nEasyRequest(nh, "'%s'\nis not a usable console window specification.",
-                                       "OK", nch->nch_CDC->cdc_ShellCon);
+                                       "OK", am->am_Config.cdc_ShellCon);
                     }
                     break;
                 }
@@ -7466,12 +7437,37 @@ void nFreeIEvents(struct NepHidBase *nh, struct InputEvent *event)
 }
 /* \\\ */
 
+/* /// "nSendKeyEvent()" */
+/**
+ * nSendKeyEvent - send a key event from the dispatcher task
+ * @nh: the class base
+ * @key: the event; it is copied, since input.device destroys what it gets
+ * @prefix: IECODE_UP_PREFIX for the key's release, or 0
+ */
+static void nSendKeyEvent(struct NepHidBase *nh, const struct InputEvent *key, UWORD prefix)
+{
+    nh->nh_FakeEvent = *key;
+    nh->nh_FakeEvent.ie_NextEvent = NULL;
+    nh->nh_FakeEvent.ie_Code |= prefix;
+    nh->nh_InpIOReq->io_Data = &nh->nh_FakeEvent;
+    nh->nh_InpIOReq->io_Length = sizeof(struct InputEvent);
+    nh->nh_InpIOReq->io_Command = nh->nh_OS4Hack ? IND_ADDEVENT : IND_WRITEEVENT;
+    DoIO((struct IORequest *) nh->nh_InpIOReq);
+}
+/* \\\ */
+
 /* /// "nSendKeyString()" */
+/**
+ * nSendKeyString - type a string
+ * @nh: the class base
+ * @str: the characters, and key names in angle brackets
+ *
+ * Return: FALSE if a key name in it is unknown; nothing is typed then.
+ */
 BOOL nSendKeyString(struct NepHidBase *nh, STRPTR str)
 {
     struct InputEvent *events = nInvertString(nh, str, NULL);
     struct InputEvent *eptr = events;
-    struct InputEvent lastevent;
     int count = 0;
     int lstpos;
     if(!events)
@@ -7489,28 +7485,14 @@ BOOL nSendKeyString(struct NepHidBase *nh, STRPTR str)
         for(lstpos = --count; lstpos; lstpos--)
             eptr = eptr->ie_NextEvent;
 
-        nh->nh_FakeEvent = *eptr;
-        nh->nh_FakeEvent.ie_NextEvent = NULL;
-        nh->nh_InpIOReq->io_Data = &nh->nh_FakeEvent;
-        nh->nh_InpIOReq->io_Length = sizeof(struct InputEvent);
-        nh->nh_InpIOReq->io_Command = nh->nh_OS4Hack ? IND_ADDEVENT : IND_WRITEEVENT;
-        DoIO((struct IORequest *) nh->nh_InpIOReq);
-
-        nh->nh_FakeEvent.ie_Code |= IECODE_UP_PREFIX;
-        nh->nh_InpIOReq->io_Data = &nh->nh_FakeEvent;
-        nh->nh_InpIOReq->io_Length = sizeof(struct InputEvent);
-        nh->nh_InpIOReq->io_Command = nh->nh_OS4Hack ? IND_ADDEVENT : IND_WRITEEVENT;
-        DoIO((struct IORequest *) nh->nh_InpIOReq);
+        nSendKeyEvent(nh, eptr, 0);
+        nSendKeyEvent(nh, eptr, IECODE_UP_PREFIX);
     }
-    lastevent.ie_Class = IECLASS_RAWKEY;
-    lastevent.ie_SubClass = 0;
-    lastevent.ie_Code = 0xFF;
-    lastevent.ie_NextEvent = NULL;
-    lastevent.ie_Qualifier = 0;
-    nh->nh_InpIOReq->io_Data = &lastevent;
-    nh->nh_InpIOReq->io_Length = sizeof(struct InputEvent);
-    nh->nh_InpIOReq->io_Command = nh->nh_OS4Hack ? IND_ADDEVENT : IND_WRITEEVENT;
-    DoIO((struct IORequest *) nh->nh_InpIOReq);
+    /* With IND_ADDEVENT, input.device keeps the qualifiers of the last key event as the
+       state of the keyboard. An event without any ends the string, or a mouse click after
+       a capital letter would be a click with Shift. */
+    struct InputEvent noqualifiers = { .ie_Class = IECLASS_RAWKEY, .ie_Code = RAWKEY_NONE };
+    nSendKeyEvent(nh, &noqualifiers, 0);
     nFreeIEvents(nh, events);
     return(TRUE);
 }

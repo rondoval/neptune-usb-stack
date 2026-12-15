@@ -147,7 +147,8 @@ LONG nOpenBindingCfgWindow(struct NepVideoBase *nh, struct NepClassVideo *ncv)
 /* /// "nGuiRequest()" */
 /* One command to the binding's subtask, done before this returns. The
    subtask is there for as long as the window is: a release ends the window
-   first. */
+   first, and lends it the device's lock meanwhile. The window lends it on: the
+   subtask may need it to finish what it is at. */
 static LONG nGuiRequest(struct UvcGui *gui, ULONG command, APTR data, ULONG len)
 {
     struct IOStdReq *ioreq = &gui->ug_Req;
@@ -159,8 +160,10 @@ static LONG nGuiRequest(struct UvcGui *gui, ULONG command, APTR data, ULONG len)
     ioreq->io_Actual = 0;
     ioreq->io_Error = 0;
     PutMsg(gui->ug_Binding->ncv_CmdPort, &ioreq->io_Message);
-    WaitPort(gui->ug_ReqPort);
-    GetMsg(gui->ug_ReqPort);
+    while(!GetMsg(gui->ug_ReqPort))
+    {
+        psdBorrowLocksWait(gui->ug_Binding->ncv_Task, 1UL<<gui->ug_ReqPort->mp_SigBit);
+    }
     return ioreq->io_Error;
 }
 /* \\\ */

@@ -12,7 +12,7 @@ BLOCKS = FRAMEWORK / 'common'
 INCLUDE = NEPTUNE / 'include'
 
 # The blocks that run on the Amiga only: they call Exec or neptune.library, and no host build takes them
-AMIGA_BLOCKS = {'ep0_psd', 'iso', 'status_psd', 'task', 'timer'}
+AMIGA_BLOCKS = {'clock', 'ep0_psd', 'iso', 'status_psd', 'task', 'timer'}
 
 # add_neptune_class()'s keywords: a word that is one ends the BLOCKS list
 KEYWORDS = {'GUI', 'AMIGALIB', 'BASETYPE', 'PRI', 'INCLUDE', 'SOURCES', 'BLOCKS', 'DEFINES', 'DEPS'}

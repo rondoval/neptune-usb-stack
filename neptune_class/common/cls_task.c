@@ -114,9 +114,11 @@ void clsTaskReady(struct ClsTask *task)
 }
 
 /**
- * clsTaskStop() - Send a running task CTRL-C and wait until it is gone.
+ * clsTaskStop() - Send a running task CTRL-C and wait until it is gone,
+ * lending it the caller's Neptune locks meanwhile: a release holds the
+ * device's, and the task may need it to finish what it is at.
  * @task: its record.
- * @ps: neptune.library, to poll with when no signal is free.
+ * @ps: neptune.library.
  */
 void clsTaskStop(struct ClsTask *task, struct Library *ps)
 {
@@ -128,7 +130,7 @@ void clsTaskStop(struct ClsTask *task, struct Library *ps)
     {
         if(bit >= 0)
         {
-            Wait(task->ct_WaitMask);
+            psdBorrowLocksWait(task->ct_Task, task->ct_WaitMask);
         }
         else
         {

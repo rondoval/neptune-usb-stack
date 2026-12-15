@@ -484,8 +484,12 @@ IPTR HCActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Ms
                 case NHGIOT_SHOTBUTTON:
                     nhgi->nhgi_Item->nhi_OldValue = 1;
                     nhgi->nhgi_Item->nhi_Collection->nhc_Report->nhr_OutTouched = TRUE;
+                    nch->nch_OutFeatTouched = TRUE;
                     Signal(nch->nch_Task, (1L<<nch->nch_TaskMsgPort->mp_SigBit));
-                    while(nhgi->nhgi_Item->nhi_Collection->nhc_Report->nhr_OutTouched)
+                    /* The 1 has to be in a report before the 0 replaces it. Not when the
+                       panel is told to end: the HID task may be the one that waits for that. */
+                    while(nhgi->nhgi_Item->nhi_Collection->nhc_Report->nhr_OutTouched &&
+                          !(SetSignal(0, 0) & SIGBREAKF_CTRL_C))
                     {
                         psdDelayMS(10);
                     }

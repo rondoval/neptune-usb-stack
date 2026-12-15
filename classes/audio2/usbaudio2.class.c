@@ -259,7 +259,7 @@ void usbReleaseInterfaceBinding(struct NepAudio2Base *base, struct UacUnit *unit
     struct Library *ps = OpenLibrary(NEPTUNENAME, NEPTUNE_LIB_MIN_VERSION);
     STRPTR name = NULL;
 
-    uacGuiCloseDevice(unit);
+    uacGuiCloseDevice(unit, ps);
     ObtainSemaphore(&base->nh_Lock);
     uacBindingEvent(&unit->uu_Binding, UACBE_RELEASE);
     ReleaseSemaphore(&base->nh_Lock);

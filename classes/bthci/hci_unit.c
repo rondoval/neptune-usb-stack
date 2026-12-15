@@ -173,6 +173,7 @@ static BOOL hciUnitSetUp(struct NepHciUnit *unit)
     {
         return FALSE;
     }
+    clsClockOpen(&unit->hu_Clock, SysBase);
     port->mp_Node.ln_Type = NT_MSGPORT;
     port->mp_Flags = PA_SIGNAL;
     port->mp_SigTask = FindTask(NULL);
@@ -211,6 +212,7 @@ static void hciUnitTearDown(struct NepHciUnit *unit)
     port->mp_SigTask = NULL;
     port->mp_Flags = PA_IGNORE;
     Permit();
+    clsClockClose(&unit->hu_Clock, SysBase);
     FreeSignal((BYTE) port->mp_SigBit);
     CloseLibrary(unit->hu_Neptune);
     unit->hu_Neptune = NULL;

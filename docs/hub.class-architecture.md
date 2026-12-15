@@ -175,10 +175,15 @@ When EP1 completes, the task reads the change bitmap:
 
 - **Hub bit:** over-current unpowers all ports; a local-power change flips the hub between self-
   and bus-powered and recalculates the stack's power budget.
-- **Port bits:** read and acknowledge the port's status, then act on each change:
-  - **disconnect:** free the device, send `EHMB_REMDEVICE`, clear the slot;
+- **Port bits:** read and acknowledge the port's changes (`nTakePortChange`), then act on each one.
+  After a connection change the status is read once more, behind the acknowledge (rule 10):
+  - **disconnect:** free the device, send `EHMB_REMDEVICE`, clear the slot. A port that reads
+    "connected" can have lost its device too: unplugged and plugged in again, or replaced, before the
+    task came to look. `nDeviceLeftPort` tells: the port is no longer enabled, or the device no
+    longer answers at its address. The connect below then follows in the same pass;
   - **connect:** debounce, then `nConfigurePort` and class scan;
-  - **suspend change:** a remote wake-up resumes the device's bindings; a port parked behind the
+  - **suspend change:** a remote wake-up resumes the device's bindings, under the device's lock, as
+    a resume of it may be waiting for this very task (core doc §5.9); a port parked behind the
     stack's back is mirrored into the device's suspended flag;
   - **over-current:** unpower that port.
 - **EP1 timeout:** the hub itself is gone. The task marks its device disconnected and stops. On the
@@ -227,7 +232,8 @@ which serialise on the device lock (core doc §5.5). The handlers remain for ABI
 
 ### 5.6 Suspend and resume
 
-- **Per device** (`UCM_HubSuspendDevice` / `ResumeDevice`): park or unpark the device's port. The
+- **Per device** (`UCM_HubSuspendDevice` / `ResumeDevice`): park or unpark the device's port. A park
+  that fails is undone here, as the request may have reached the port. The
   library's `psdSuspendDevice`/`psdResumeDevice` own the policy (bindings, controller rings,
   rollback on failure). The hub class owns the port operation and is the **only writer** of the
   device's suspended flag (rule 4).
@@ -241,6 +247,9 @@ which serialise on the device lock (core doc §5.5). The handlers remain for ABI
 When the hub task stops (released, or the hub is gone), `nFreeHub` frees every device in the port
 table: suspended or not, connected or not. If the hub is still there it also unpowers the ports.
 This is the safety net: nothing else guarantees children are released.
+A device that is suspended is woken first (`nWakeDevice`), because its class may talk to it while it
+lets go. Only the hub's task can do that: its binding field is already cleared, and the library
+reaches a hub's class through that (core doc §5.5).
 
 ---
 
@@ -276,6 +285,12 @@ Each rule exists because breaking it caused, or would cause, a real failure.
    leave USB 3 hubs on legacy HCDs unbound and break pairing.
 9. **Hub-gone detection depends on the HCD.** The HCD must return `UHIOERR_TIMEOUT` promptly on
    EP1 when a hub disappears.
+10. **"Connected" does not mean "the same device".** The change bits say that something happened, not
+    how often, and the task can be busy for seconds with another port. A connection change on a port
+    with a known device therefore asks whether that device is still there: a device that was plugged in
+    again is in its default state, and keeping the old device object leaves it dead until the next
+    unplug. For the same reason the status that decides is one read after the change bit was cleared:
+    a device that comes or goes between the read and the clear is not reported again.
 
 ---
 

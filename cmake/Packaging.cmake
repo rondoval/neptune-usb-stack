@@ -46,29 +46,29 @@ install(TARGETS USBStart USBAddHardware USBAddClasses USBList USBErrorlog
 # read-only bank, and the script no longer checks - the build is the check.
 if(NOT NEPTUNE_DEBUG_BACKEND STREQUAL "serial")
     install(TARGETS usbromstart RUNTIME DESTINATION ROM)
-    install(PROGRAMS ${CMAKE_SOURCE_DIR}/scripts/build-kickstart.py DESTINATION ROM)
-    install(FILES ${CMAKE_SOURCE_DIR}/dist/ROM-ReadMe.md DESTINATION ROM)
+    install(PROGRAMS ${PROJECT_SOURCE_DIR}/scripts/build-kickstart.py DESTINATION ROM)
+    install(FILES ${PROJECT_SOURCE_DIR}/dist/ROM-ReadMe.md DESTINATION ROM)
 endif()
 
 install(TARGETS NeptuneUSB RUNTIME DESTINATION Prefs)
 
 # NeptuneUSB's own Workbench icon (a ColorIcon - the AROS Gorilla USB-plug, GPL; see LEGAL).
 # Lands next to the NeptuneUSB executable; the Install script's `copyfiles Prefs (all)` carries it.
-install(FILES ${CMAKE_SOURCE_DIR}/dist/NeptuneUSB.info DESTINATION Prefs)
+install(FILES ${PROJECT_SOURCE_DIR}/dist/NeptuneUSB.info DESTINATION Prefs)
 
 # Settings-file datatype + default icon. DefIcons (a standard 3.2 WBStartup component)
 # identifies FORM..NEPC settings files via the Neptune datatype and paints def_Neptune.info on
 # the ones that lack their own icon. Descriptor -> DEVS:DataTypes/Neptune ;
 # def_Neptune.info -> ENV(ARC):SYS/.
-install(FILES ${CMAKE_SOURCE_DIR}/dist/datatypes/Neptune DESTINATION DEVS/DataTypes)
-install(FILES ${CMAKE_SOURCE_DIR}/dist/def_Neptune.info DESTINATION Icons)
+install(FILES ${PROJECT_SOURCE_DIR}/dist/datatypes/Neptune DESTINATION DEVS/DataTypes)
+install(FILES ${PROJECT_SOURCE_DIR}/dist/def_Neptune.info DESTINATION Icons)
 
 # Default USB attach/detach sounds -> SYS:Prefs/Presets/Neptune/ (NEP_PRESETDRAWER, include/nep_paths.h:
 # the library's default Insert/Remove sound files). Capitalised to match the code's path (FFS is
 # case-insensitive, but keep it tidy).
-install(FILES ${CMAKE_SOURCE_DIR}/presets/Neptune/connect.iff
+install(FILES ${PROJECT_SOURCE_DIR}/presets/Neptune/connect.iff
         DESTINATION Prefs/Presets/Neptune RENAME Connect.iff)
-install(FILES ${CMAKE_SOURCE_DIR}/presets/Neptune/disconnect.iff
+install(FILES ${PROJECT_SOURCE_DIR}/presets/Neptune/disconnect.iff
         DESTINATION Prefs/Presets/Neptune RENAME Disconnect.iff)
 
 # NeptuneUSB catalogs (built by the neptuneusb_catalogs target) -> Catalogs/<locale-language>/System/Prefs/
@@ -87,12 +87,12 @@ math(EXPR _n "${_n} - 1")
 foreach(i RANGE ${_n})
     list(GET _cat_files ${i} _f)
     list(GET _cat_langs ${i} _l)
-    install(FILES ${CMAKE_BINARY_DIR}/neptuneusb/catalogs/${_f}.catalog
+    install(FILES ${PROJECT_BINARY_DIR}/neptuneusb/catalogs/${_f}.catalog
             DESTINATION "Catalogs/${_l}/System/Prefs"
             RENAME NeptuneUSB.catalog)
     # USBEject lives in SYS:WBStartup, so its catalog goes by plain name:
     # OpenCatalog(NULL, "USBEject.catalog") -> LOCALE:Catalogs/<lang>/USBEject.catalog
-    install(FILES ${CMAKE_BINARY_DIR}/usbeject/catalogs/${_f}.catalog
+    install(FILES ${PROJECT_BINARY_DIR}/usbeject/catalogs/${_f}.catalog
             DESTINATION "Catalogs/${_l}"
             RENAME USBEject.catalog)
 endforeach()
@@ -101,7 +101,7 @@ endforeach()
 # USBVideoTest, the test bench of usbvideo.class, is built but not shipped.
 install(TARGETS USBRadio USBPencam USBPowMan USBRocket USBSonixcam USBUPS USBVideo
         RUNTIME DESTINATION Tools)
-install(FILES ${CMAKE_SOURCE_DIR}/dist/USBVideo.info DESTINATION Tools)  # it has a window
+install(FILES ${PROJECT_SOURCE_DIR}/dist/USBVideo.info DESTINATION Tools)  # it has a window
 
 # The VHI driver for USB video cameras - opt-in at install time; VHI applications look for
 # drivers in LIBS:VHI/, and the drawer mirrors that.
@@ -109,14 +109,14 @@ install(TARGETS neptune_vhi RUNTIME DESTINATION LIBS/VHI)
 
 # USBEject safe-eject daemon -> SYS:WBStartup (the Installer asks; icon carries DONOTWAIT).
 install(TARGETS USBEject RUNTIME DESTINATION WBStartup)
-install(FILES ${CMAKE_SOURCE_DIR}/dist/USBEject.info DESTINATION WBStartup)
+install(FILES ${PROJECT_SOURCE_DIR}/dist/USBEject.info DESTINATION WBStartup)
 
 # --- the installer ------------------------------------------------------------
 # Install + Install.info land in the drawer root: double-click the icon (DefaultTool
 # "Installer") or run from a Shell: `Installer Install`. Install.info is a committed
 # static asset (a classic project icon) - see dist/icons/ to regenerate it.
-install(FILES ${CMAKE_SOURCE_DIR}/dist/Install
-              ${CMAKE_SOURCE_DIR}/dist/Install.info
+install(FILES ${PROJECT_SOURCE_DIR}/dist/Install
+              ${PROJECT_SOURCE_DIR}/dist/Install.info
         DESTINATION .)
 
 # --- generated ReadMe (self-describes the build variant, per archive) ---------
@@ -159,15 +159,15 @@ if(NEPTUNE_BUILD_STAMP)
     set(BUILD_NOTICE
         "*** LOCAL DEVELOPMENT BUILD ${NEPTUNE_BUILD_STAMP}\n*** Not an official release.\n\n")
 endif()
-configure_file("${CMAKE_SOURCE_DIR}/dist/ReadMe.in" "${CMAKE_BINARY_DIR}/ReadMe" @ONLY)
-install(FILES "${CMAKE_BINARY_DIR}/ReadMe" DESTINATION .)
+configure_file("${PROJECT_SOURCE_DIR}/dist/ReadMe.in" "${PROJECT_BINARY_DIR}/ReadMe" @ONLY)
+install(FILES "${PROJECT_BINARY_DIR}/ReadMe" DESTINATION .)
 
 # Licensing in the drawer root: LICENSE is the full AROS Public License text;
 # LEGAL records the primary license + third-party attributions (lan78xx ISC, the
 # mounter submodule, the GPL NeptuneUSB icon). The whole stack is one license, so a
 # single pair of files at the root suffices (no per-component summary needed).
-install(FILES ${CMAKE_SOURCE_DIR}/LICENSE
-              ${CMAKE_SOURCE_DIR}/LEGAL
+install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
+              ${PROJECT_SOURCE_DIR}/LEGAL
         DESTINATION .)
 
 # --- the .lha distribution (`make package`) -----------------------------------
@@ -212,19 +212,25 @@ if(NEPTUNE_BUILD_STAMP)
 endif()
 
 set(_pkg_name    "Neptune-${NEPTUNE_PKG_VERSION}-${_cpu_tag}${_pkg_suffix}")
-set(_pkg_root    "${CMAKE_BINARY_DIR}/package")
+set(_pkg_root    "${PROJECT_BINARY_DIR}/package")
 set(_pkg_stage   "${_pkg_root}/${_pkg_name}")
-set(_pkg_archive "${CMAKE_BINARY_DIR}/${_pkg_name}.lha")
+set(_pkg_archive "${PROJECT_BINARY_DIR}/${_pkg_name}.lha")
 
-add_custom_target(package
+# Inside a bigger project the name "package" is that project's (see the top CMakeLists.txt).
+if(NEPTUNE_TOP_LEVEL)
+    set(_pkg_target package)
+else()
+    set(_pkg_target neptune_package)
+endif()
+add_custom_target(${_pkg_target}
     # Re-stage cleanly from the install() rules into the versioned drawer.
     COMMAND ${CMAKE_COMMAND} -E rm -rf "${_pkg_stage}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${_pkg_stage}"
-    COMMAND ${CMAKE_COMMAND} --install "${CMAKE_BINARY_DIR}" --prefix "${_pkg_stage}"
+    COMMAND ${CMAKE_COMMAND} --install "${PROJECT_BINARY_DIR}" --prefix "${_pkg_stage}"
     # Archive the drawer (chdir into package/ so the path inside the .lha is <_pkg_name>/...).
     COMMAND ${CMAKE_COMMAND} -E rm -f "${_pkg_archive}"
     COMMAND ${CMAKE_COMMAND} -E chdir "${_pkg_root}"
             "${LHA_EXECUTABLE}" a ${LHA_FILENAME_ARGS} "${_pkg_archive}" "${_pkg_name}"
-    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+    WORKING_DIRECTORY "${PROJECT_BINARY_DIR}"
     COMMENT "Packaging ${_pkg_name}.lha"
     VERBATIM)

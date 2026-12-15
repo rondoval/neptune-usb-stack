@@ -41,7 +41,7 @@ flowchart TB
     subgraph MS["massstorage.usbclass binary"]
         DEV["usbscsi.device: one unit per LUN"]
         CORE["unit tasks: SCSI layer + BOT / CBI / UAS"]
-        RT["removable task"]
+        MT["media task"]
         MNT["mounter (submodule)"]
     end
     LIB["neptune.library"]
@@ -50,8 +50,8 @@ flowchart TB
 
     FS -->|"trackdisk, TD64, NSD, HD_SCSICMD"| DEV
     DEV --> CORE
-    RT -->|"TEST UNIT READY via the unit task"| CORE
-    RT --> MNT
+    MT -->|"TEST UNIT READY via the unit task"| CORE
+    MT --> MNT
     MNT -->|"reads the medium through usbscsi.device"| DEV
     MNT -->|"MakeDosNode, AddBootNode"| DOS
     CORE -->|"pipes, streams, device reset"| LIB
@@ -75,7 +75,7 @@ flowchart TB
 
 | Block | Responsibility | Anchors |
 |---|---|---|
-| **Class base** | Unit list, the removable task handle, class-default config, method dispatch | `NepMSBase`, `libInit`, `usbDoMethodA` |
+| **Class base** | Unit list, the media task handle, class-default config, method dispatch | `NepMSBase`, `libInit`, `usbDoMethodA` |
 | **Embedded device** | Exec device vectors; classifies each command as inline, queued or NSD | `NepMSDevBase`, `devBeginIO`, `devAbortIO`, `cmdNSDeviceQuery` (`dev.c`) |
 | **Unit** | One LUN; embeds `struct Unit` as its first field, so a unit pointer *is* the binding | `NepClassMS`, `usbForceInterfaceBinding`, `usbReleaseInterfaceBinding` |
 | **Unit task** | The only executor of a LUN's USB I/O; owns its pipes and the request FIFO | `nMSTask`, `nAllocMS`, `nFreeMS`, `nWakeUnitTask`, `nWakeTransport` |
@@ -84,7 +84,7 @@ flowchart TB
 | **BOT transport** | CBW / data / CSW, and the reset ladder shared with CBI | `nScsiDirectBulk`, `nBulkReset`, `nBulkOnlyReset`, `nPortResetRecovery`, `nBulkClear`, `nClearEndpointHalt` |
 | **CBI transport** | ADSC command on EP0, data on bulk, status on interrupt | `nScsiDirectCBI`, `nCBIRequestSense` |
 | **UAS transport** | Tagged IUs over stream pipes; async tag engine plus a synchronous path; ABORT TASK ladder | `nScsiDirectUAS`, `nUasDoCommand`, `nUasSubmitTag`, `nUasReapTags`, `nUasProcessQuarantine`, `nUasDrainTags`, `nUasInitTags`, `struct UasTag` |
-| **Removable task** | Media polling, disk-change edges, mount dispatch, boot-gate verdict, auto-unmount | `nRemovableTask`, `nRTPollMedia`, `nRTMountPass`, `nRTDOSArrived`, `nIOCmdTunnel` (`massstorage_removable.c`) |
+| **Media task** | Media polling, disk-change edges, mount dispatch, boot-gate verdict, auto-unmount | `nMediaTask`, `nMTPollMedia`, `nMTMountPass`, `nMTDOSArrived`, `nIOCmdTunnel` (`massstorage_media.c`) |
 | **Mount glue** | Builds one recipe per filesystem from config and calls the mounter | `nMountDrive`, `MSFsTable`, `nFillMountFS`, `nCDFSCaps` |
 | **Mounter** | Partition parsing, filesystem resolution, naming, node creation | `MountDrive`, `probe_unit`, `mnt_read_table`, `mnt_scan_rdb`, `mnt_scan_legacy`, `mnt_scan_cd`, `mnt_mount_volume`, `mnt_attach_fs` (`mounter/mount/`) |
 | **Virtual drives** | `usbscsivd.device`: one unit per Emu68 virtual drive on a medium, forwarding to `usbscsi.device`; the write fence on the parent unit | `nh_VDrive`, `ncm_VDriveParent` (the unit's handle there), `nVDriveMediaChanged`, `nVDriveFence` (`dev.c`), `nReplyIO` (every reply), `VDriveRefresh` (`mounter/vdrive/vdrive.c`), `VDriveWriteAllowed`, `VDriveScsiAllowed` (`mounter/vdrive/vdrive_fence.c`), `VDriveComplete` (`mounter/vdrive/vdrive_forward.c`) |
@@ -102,7 +102,7 @@ separates a live unit from a dead one (rule 1).
 | Task | Count | Waits on | Owns |
 |---|---|---|---|
 | Unit task (`nMSTask`) | one per LUN | unit port, task port, CTRL-C | the LUN's pipes, its FIFO, its UAS tags |
-| Removable task (`nRemovableTask`) | one per class | timer, CTRL-C | the polling tick, the mount dispatch, its tunnel request |
+| Media task (`nMediaTask`) | one per class | timer, CTRL-C | the polling tick, the mount dispatch, its tunnel request |
 | GUI task (`nGUITask`) | on demand | MUI | the config window |
 | Caller tasks | any | - | inline device commands, safe eject, the suspend probe |
 
@@ -110,7 +110,7 @@ separates a live unit from a dead one (rule 1).
 
 - The **unit port** (`ncm_Unit.unit_MsgPort`, embedded, never freed) is the inbox. `devBeginIO`
   `PutMsg`s queued commands to it, and `nWakeUnitTask` raises its signal for flags the main loop
-  services (config reload, removable-task restart, resume). Only the main loop waits on it.
+  services (config reload, media-task restart, resume). Only the main loop waits on it.
 - The **task port** (`ncm_TaskMsgPort`) is the reply port of every pipe. `nWakeTransport` raises
   it for the UAS abort flag. Everything that waits on it either pumps the UAS engine afterwards or
   is `psdWaitPipe`, which restores the signal.
@@ -119,7 +119,7 @@ separates a live unit from a dead one (rule 1).
 flowchart TD
     START["nAllocMS: endpoints, pipes, UAS engine; open the unit, signal ready"] --> INIT["startup delay, optional reset, INQUIRY, removable or fixed"]
     INIT --> LOOP["main loop"]
-    LOOP --> FLAGS["reapply NAK timeouts if config changed; ensure the removable task runs"]
+    LOOP --> FLAGS["reapply NAK timeouts if config changed; ensure the media task runs"]
     FLAGS --> PUMP["UAS: process aborts, reap tags, drive the quarantine ladder"]
     PUMP --> FIFO["move unit port to FIFO; drain FIFO from the head"]
     FIFO -->|"eligible block I/O and a free tag"| ASYNC["submit on a tag, continue"]
@@ -141,18 +141,19 @@ flowchart TD
 - **Across LUNs** of one device, `ncm_XFerLock` in the LUN-0 unit is taken around each synchronous
   transport call, and only when the device has more than one LUN. UAS binds LUN 0 only, so the lock
   is inert there and the async tag path takes no lock at all.
-- **Background I/O tunnels.** The removable task never touches a unit's pipes. `nIOCmdTunnel`
+- **Background I/O tunnels.** The media task never touches a unit's pipes. `nIOCmdTunnel`
   `PutMsg`s a request to the unit port and waits for the reply, so even polling and geometry
   refreshes run in the unit task.
 
 **Lifetimes.** Release sets `ncm_DenyRequests`, sends CTRL-C and waits (`psdBorrowLocksWait`);
 the unit task drains its tags, fires the disk-change interrupts, fails everything queued and frees
-its pipes. The removable task is (re)started by every unit task whose unit is removable or flagged
-`ncm_ForceRTCheck` (`nStartRemovableTask` is idempotent). Pre-DOS it is a plain Task that never
-exits; when `dos.library` appears it retires and the unit tasks respawn it as a Process, which makes
-`DoPkt` legal. After that it runs until the class is expunged, also with no unit left: a unit
-bound while it was leaving would find it still there and never be mounted, and a fixed disk asks
-only once. A fixed disk's teardown starts it when nothing has since DOS arrived, so the
+its pipes. The media task is (re)started by every unit task whose unit is removable or flagged
+`ncm_StartMediaTask` (`nStartMediaTask` is idempotent). Pre-DOS it is a plain Task that never
+exits; when `dos.library` appears it retires and every unit task respawns it as a Process, which
+makes `DoPkt` legal. A fixed disk's does too, though it may have nothing left to mount: safe eject
+uses the task's library bases (§5.9). After that it runs until the class is expunged, also with no
+unit left: a unit bound while it was leaving would find it still there and never be mounted, and a
+fixed disk asks only once. A fixed disk's teardown starts it too, if it is not running, so the
 auto-unmount runs.
 
 ---
@@ -195,7 +196,7 @@ sequenceDiagram
 - **What runs after ready.** The bind returns once the pipes exist. The startup delay, the optional
   Bulk-Only reset and INQUIRY run in the unit task afterwards. INQUIRY decides the peripheral type
   (optical units get 2048-byte blocks and a NAK-timeout floor) and removable versus fixed: a fixed
-  unit is marked ready with a change pending, so the removable task mounts it (§5.8).
+  unit is marked ready with a change pending, so the media task mounts it (§5.8).
 - **Release** stops every unit whose `ncm_UnitLUN0` is the binding. Unit memory is kept.
 
 ### 5.2 Request path
@@ -227,7 +228,7 @@ everything queued.
 
 ### 5.3 The SCSI layer and learned quirks
 
-Every command, whether from a block handler, `HD_SCSICMD`, the removable task or the mounter,
+Every command, whether from a block handler, `HD_SCSICMD`, the media task or the mounter,
 goes through `nScsiDirect`. The transports receive an already-adjusted `SCSICmd`:
 
 ```mermaid
@@ -387,7 +388,7 @@ replugged: every request then fails at once, where each would otherwise wait out
 
 ### 5.8 Media change and mounting
 
-The removable task runs a timer tick. Each tick visits every unit:
+The media task runs a timer tick. Each tick visits every unit:
 
 ```mermaid
 flowchart TD
@@ -420,7 +421,7 @@ flowchart TD
   budget too; a mount that only *deferred* is not.
 - **Two passes.** Pre-DOS, the mounter creates only nodes it can service, which means a
   `FileSystem.resource` entry. A partition whose handler must come from `L:` is **deferred**
-  (`ncm_MountDeferred`). When DOS appears, `nRTDOSArrived` sets `ncm_RemountPending` on units with
+  (`ncm_MountDeferred`). When DOS appears, `nMTDOSArrived` sets `ncm_RemountPending` on units with
   something left to gain, and the next pass mounts them under their own names (rule 13).
 - **The mounter** (`MountDrive`) dispatches on device type: RDB first (filesystems from
   `FileSystem.resource` or relocated from the RDB's own filesystem blocks), then MBR/GPT/superfloppy
@@ -461,7 +462,7 @@ flowchart TD
   never is; and a buffer that fails the mask goes through the filesystem's own buffers: fat95 fell
   back to its cache, one cluster at a time, FFS reads 512 bytes at a time, and PFS3, whose pool
   buffers can never be 64-byte aligned, raises a requester on every such read and stops responding.
-- **Auto-unmount** (`nUnmountPartition`) runs on every removable-task pass while a unit is gone and
+- **Auto-unmount** (`nUnmountPartition`) runs on every media-task pass while a unit is gone and
   has mounts. Each DOS node riding the unit leaves the DOS list, found and removed under one write
   lock (`nUnlistNextNode`), and its handler is inhibited; a node with nothing in use is then retired
   (die, any stale boot node unlinked). A handler rides the unit if its node names `usbscsi.device`
@@ -499,10 +500,11 @@ flowchart TD
 ### 5.9 Safe eject
 
 `UCM_SafeEject` (`nSafeEjectDevice`) runs on the **caller's** task, which must be a Process, and
-may block for seconds. It is **device-scoped**: every unit of the binding's `PsdDevice` takes part,
+may block for seconds. It calls through the media task's library bases, so that task must be
+running (§4). It is **device-scoped**: every unit of the binding's `PsdDevice` takes part,
 covering extra LUNs and extra storage interfaces.
 
-- **Latch first.** `ncm_Ejected` is set on all of the device's units, so the removable task cannot
+- **Latch first.** `ncm_Ejected` is set on all of the device's units, so the media task cannot
   mount behind the operation. It vetoes only mounting; change counts are still consumed.
 - **All or nothing.** Every DOS node riding one of the units is collected and taken out of the DOS
   list under one write lock, released before any packet is sent. Each handler gets a flush and a
@@ -523,7 +525,7 @@ covering extra LUNs and extra storage interfaces.
   desktop look again.
 - **Then the point of no return:** each handler is told to die and its node finished, then per
   unit synchronize cache, allow medium removal and stop, through a `usbscsi.device` request of the
-  eject's own (the tunnel belongs to the removable task). Stop goes through the unit task, so it
+  eject's own (the tunnel belongs to the media task). Stop goes through the unit task, so it
   gets the UAS drain.
 - The library disables the hub port afterwards; the class never touches the bus.
 
@@ -568,7 +570,7 @@ Each rule exists because breaking it caused, or would cause, a real failure.
    task clears it before its startup reset, which bails on the flag (clearing it later skipped the
    reset on every rebind and persisted `NO_RESET`); release, teardown and a failed `nAllocMS` set it.
 2. **One executor per LUN; background I/O tunnels.** Only the unit task touches its pipes.
-   The removable task uses `nIOCmdTunnel`; safe eject and the transfer benchmark use their own
+   The media task uses `nIOCmdTunnel`; safe eject and the transfer benchmark use their own
    `usbscsi.device` requests. Touching pipes from another task brings back cross-task pipe races.
 3. **Wake a flag on the port of the loop that services it.** Main-loop flags go through
    `nWakeUnitTask`, the UAS abort flag through `nWakeTransport`. A signal raised on the other port

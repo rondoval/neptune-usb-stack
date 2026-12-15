@@ -231,7 +231,7 @@ void usbReleaseInterfaceBinding(struct NepVideoBase *nh, struct NepClassVideo *n
     Permit();
     while(ncv->ncv_GUITask)
     {
-        Wait(1UL<<ncv->ncv_ReadySignal);
+        psdBorrowLocksWait(ncv->ncv_GUITask, 1UL<<ncv->ncv_ReadySignal);
     }
     Forbid();
     if(ncv->ncv_Task)
@@ -241,7 +241,7 @@ void usbReleaseInterfaceBinding(struct NepVideoBase *nh, struct NepClassVideo *n
     Permit();
     while(ncv->ncv_Task)
     {
-        Wait(1UL<<ncv->ncv_ReadySignal);
+        psdBorrowLocksWait(ncv->ncv_Task, 1UL<<ncv->ncv_ReadySignal);
     }
     psdGetAttrs(PGA_DEVICE, ncv->ncv_Device, DA_ProductName, &devname, TAG_END);
     psdAddErrorMsg(RETURN_OK, (STRPTR) libname,

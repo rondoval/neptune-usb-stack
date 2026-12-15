@@ -1,7 +1,8 @@
 # bthci tests
 
 The host suite of `bthci.usbclass`: its pure files, the frame (`hci_frame.c`, HCI packets put together
-from USB transfers) and the ring (`hci_ring.c`, received packets waiting for a read), on the host with
+from USB transfers) and the ring (`hci_ring.c`, received packets waiting for a read), and the class block
+that counts failed transfers in a row (`cls_failures.c`), on the host with
 AddressSanitizer and UndefinedBehaviorSanitizer, and on a 68k under vamos. No Amiga is needed. The class's
 Amiga side, the task and the device, is exercised on hardware through Harald, whose `HciTest` rig drives a
 unit.
@@ -19,7 +20,7 @@ which `harness/__init__.py` puts on the import path.
 
 | Folder | Marker | What |
 |---|---|---|
-| `unit/` | `unit` | the frame, the ring and the runner against inputs written in the test |
+| `unit/` | `unit` | the frame, the ring, the row of failures and the runner against inputs written in the test |
 | `unit/test_code_gates.py` | `gates` | complexity at most 10, no duplicated block, kernel-doc on every function, and a Pure or Ports header on every file the host build takes; over the class's C, the blocks it compiles in and the suite's own C |
 | `property/` | `property` | the reception loop over a simulated endpoint (`harness/usb.py`): events with a controller's stray tails, ACL packets each in their own transfers and sent back to back; every packet comes out whole and in order, and no transfer overflows. The ring against a queue with the same room |
 | `m68k/` | `m68k` | the frame and the ring built for a 68k by the toolchain image and run under vamos on the scripts the host ran, with the same output line for line; skipped without docker, vamos or the image |

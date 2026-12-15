@@ -73,6 +73,59 @@ static void PrintTopology(struct List *devices, APTR hub, LONG depth)
     }
 }
 
+/**
+ * FreeTopology - free what the topology was built from
+ * @devices: the list of TopologyEntry, empty afterwards
+ */
+static void FreeTopology(struct List *devices)
+{
+    struct Node *entry;
+
+    while((entry = RemHead(devices)))
+    {
+        FreeMem(entry, sizeof(struct TopologyEntry));
+    }
+}
+
+/**
+ * LockListedDevice - lock a device found in the device list
+ * @ps: library base
+ * @pd: the device
+ * @write: TRUE for the write lock, FALSE for the read lock
+ *
+ * A device's lock must not be waited for with PBase held: whoever has it may be
+ * waiting for a hub's task, and that for PBase. So PBase is dropped for the wait, and
+ * the device looked up again afterwards. The caller must hold psdLockReadPBase(), and
+ * holds it again on return.
+ *
+ * A caller that also talks to the device asks for the write lock: waking a suspended
+ * device needs it, and two tasks with a read lock would wait for each other there.
+ *
+ * Return: FALSE if the device has gone meanwhile. It is not locked then.
+ */
+static BOOL LockListedDevice(struct Library *ps, APTR pd, BOOL write)
+{
+    APTR listed = NULL;
+
+    psdUnlockPBase();
+    if(write)
+    {
+        psdLockWriteDevice(pd);
+    } else {
+        psdLockReadDevice(pd);
+    }
+    psdLockReadPBase();
+    while((listed = psdGetNextDevice(listed)))
+    {
+        if(listed == pd)
+        {
+            return(TRUE);
+        }
+    }
+    psdUnlockDevice(pd);
+    return(FALSE);
+}
+
 void fail(char *str)
 {
     if(ArgsHook)
@@ -185,7 +238,6 @@ int main(int argc, char *argv[])
     STRPTR strthinktime;
 
     struct List topology;
-    struct Node *topologynode;
 
     if(!(ArgsHook = ReadArgs(template, ArgsArray, NULL)))        
     {
@@ -200,7 +252,14 @@ int main(int argc, char *argv[])
         psdLockReadPBase();
         while((pd = psdGetNextDevice(pd)))
         {
-            psdLockReadDevice(pd);
+            if(!LockListedDevice(ps, pd, ArgsArray[ARGS_STRINGS] ? TRUE : FALSE))
+            {
+                PutStr("A device has just been removed, starting again.\n"
+                       "---------------------------------------------------------------------------\n");
+                FreeTopology(&topology);
+                pd = NULL;
+                continue;
+            }
             devhub = NULL;
             devhubport = 0;
             devneedssplit = 0;
@@ -636,10 +695,7 @@ int main(int argc, char *argv[])
             PrintTopology(&topology, NULL, 0);
             PutStr("---------------------------------------------------------------------------\n");
         }
-        while((topologynode = RemHead(&topology)))
-        {
-            FreeMem(topologynode, sizeof(struct TopologyEntry));
-        }
+        FreeTopology(&topology);
         psdUnlockPBase();
         DeleteMsgPort(mp);
         CloseLibrary(ps);

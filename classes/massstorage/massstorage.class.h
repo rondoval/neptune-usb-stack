@@ -124,10 +124,10 @@ LONG nGetGeometry(struct NepClassMS *ncm, struct IOStdReq *ioreq);
 LONG nGetWriteProtect(struct NepClassMS *ncm);
 LONG nStartStop(struct NepClassMS *ncm, struct IOStdReq *ioreq);
 
-/* Removable task (massstorage_removable.c) */
-BOOL nStartRemovableTask(struct Library *ps, struct NepMSBase *nh);
-struct NepMSBase * nAllocRT(void);
-void nFreeRT(struct NepMSBase *nh);
+/* Media task (massstorage_media.c) */
+BOOL nStartMediaTask(struct Library *ps, struct NepMSBase *nh);
+struct NepMSBase * nAllocMT(void);
+void nFreeMT(struct NepMSBase *nh);
 /* Unmount and eject (massstorage_unmount.c) */
 BOOL nUnmountPartition(struct NepClassMS *ncm);
 void nRelistKeptNodes(struct NepClassMS *ncm);
@@ -146,7 +146,7 @@ LONG nScsiDirectTunnel(struct NepClassMS *ncm, struct SCSICmd *scsicmd);
 void AutoDetectMaxTransfer(struct NepClassMS *ncm);
 
 void nMSTask();
-void nRemovableTask();
+void nMediaTask();
 void nGUITask();
 
 LONG LUNListDisplayHook(struct Hook * hook asm("a0"), char ** strarr asm("a2"), struct NepClassMS * ncm asm("a1"));

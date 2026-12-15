@@ -82,7 +82,6 @@ struct PsdInterface * pAllocInterface(struct PsdConfig *pc);
 void pFreeConfig(struct PsdConfig *pc);
 struct PsdConfig * pAllocConfig(struct PsdDevice *pd);
 
-void pCheckForDeadlock(struct PsdBase *ps, struct PsdLockSem *pls, BOOL excl);
 void pInitSem(struct PsdBase *ps, struct PsdLockSem *pls, STRPTR name);
 void pDeleteSem(struct PsdBase *ps, struct PsdLockSem *pls);
 void pLockSemExcl(struct PsdBase *ps, struct PsdLockSem *pls);

@@ -300,7 +300,7 @@ void usbReleaseDeviceBinding(struct NepEthBase *nh, struct NepClassEth *ncp)
         Permit();
         while(ncp->ncp_Task)
         {
-            Wait(1L<<ncp->ncp_ReadySignal);
+            psdBorrowLocksWait(ncp->ncp_Task, 1UL<<ncp->ncp_ReadySignal);
         }
         //FreeSignal(ncp->ncp_ReadySignal);
         psdGetAttrs(PGA_DEVICE, ncp->ncp_Device, DA_ProductName, &devname, TAG_END);
@@ -683,6 +683,7 @@ void nEthTask()
                             psdDelayMS(50);
                             break;
                         } else {
+                            lastioerr = 0;
                             KPRINTF(1, ("Pkt %ld received\n", pktlen));
                             DB(dumpmem(pktptr, pktlen));
                             nReadPacket(ncp, pktptr, pktlen);

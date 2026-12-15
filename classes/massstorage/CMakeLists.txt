@@ -10,7 +10,7 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/mounter/mounter.cmake)
 
 add_neptune_class(massstorage BASETYPE NepMSBase GUI
     SOURCES massstorage_bulk.c massstorage_cbi.c massstorage_uas.c
-            massstorage_removable.c massstorage_unmount.c dev.c
+            massstorage_media.c massstorage_unmount.c dev.c
             ${MOUNTER_SOURCES} ${GEOMETRY_SOURCES} ${SCSI_SOURCES} ${VDRIVE_SOURCES}
     DEFINES HAS_LIBOPEN HAS_LIBCLOSE MOUNTER_LOG MOUNTER_TRACE=1)
 

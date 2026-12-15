@@ -20,7 +20,7 @@ struct ClsDevCfg
     ULONG cdc_ResetDelay;
     ULONG cdc_ShellStack;
     char  cdc_ShellCon[128];
-    ULONG cdc_PollingMode;
+    ULONG cdc_PollingMode;         /* unused: keeps the place of an old setting in saved settings */
     ULONG cdc_LLPortMode[4];
     ULONG cdc_HIDCtrlOpen;
     char  cdc_HIDCtrlRexx[32];
@@ -145,7 +145,6 @@ struct NepHidAction
     /* HUA_SHELL */
     char        nha_ExeString[80];
     char        nha_OutArray[256];
-    BOOL        nha_IsDefault;
 };
 
 #if defined(__GNUC__)
@@ -362,6 +361,20 @@ struct HidUsagePageMap
 
 #define HID_PARAM_UNDEF 0x80000000
 
+/* nhr_ReportID of the reports that the class adds itself; no device has such IDs */
+#define EXTRA_REPORT_ID     0xffff   /* the actions at the binding and at the release */
+#define WACOM_REPORT_ID     0xfffe   /* what nParseWacom() reads from a tablet's packets */
+#define PSEUDO_ITEM_ID_BASE 0xf001   /* nhr_ItemIDBase of those reports */
+
+/* Report types as GET_REPORT and SET_REPORT have them: in the high byte of wValue */
+#define REPORT_TYPE_OUTPUT  0x0200
+#define REPORT_TYPE_FEATURE 0x0300
+
+/* "No key", in the keymap and at the end of a key string. input.device reads it as the
+   release of key 0x7f, which no keyboard has: it starts no repeat and stops none. */
+#define RAWKEY_NONE         0xff
+#define RAWKEY_COUNT        128     /* raw codes of keys: the eighth bit says up or down */
+
 struct NepHidGlobal
 {
     struct Node nhg_Node;
@@ -526,6 +539,7 @@ struct NepClassHid
     ULONG               nch_LastUSBKey;
     ULONG               nch_CurrUSBKey;
     UWORD               nch_LastRawKey;   /* last key edge nSendRawKey sent (Amiga raw code) */
+    UBYTE               nch_KeysDown[RAWKEY_COUNT/8]; /* bit per raw code: nSendRawKey sent its press, not its release */
     BOOL                nch_TrackEvents;
     BOOL                nch_ReportValues;
     BOOL                nch_DisableActions;
@@ -575,6 +589,7 @@ struct NepClassHid
 
     BOOL                nch_UsingDefaultCfg;
     BOOL                nch_ReloadCfg;    /* indicator for the HidTask */
+    BOOL                nch_Releasing;    /* the release has begun: start no window any more */
     struct ClsDevCfg   *nch_CDC;
     ULONG               nch_LastCfgCRC;   /* use this to check config change */
 
@@ -590,7 +605,7 @@ struct NepClassHid
     struct NepHidCollection *nch_WacomColl; /* Wacom items */
 
     BOOL                nch_IOStarted;    /* IO Running */
-    BOOL                nch_Running;      /* Not suspended */
+    BOOL                nch_Running;      /* Reading input: not suspended, and not given up after errors */
 
     struct Hook         nch_USBKeyListDisplayHook;
     struct Hook         nch_ReportListDisplayHook;
@@ -771,6 +786,7 @@ struct NepHidBase
     struct Library     *nh_UtilityBase;   /* Utility base */
 
     struct Task        *nh_DispatcherTask; /* external task to do all the dirty stuff */
+    struct SignalSemaphore nh_DispatcherLock; /* held while the dispatcher task is started */
     struct Task        *nh_ReadySigTask;  /* task to respond to */
     ULONG               nh_ReadySignal;   /* signal to use */
 
@@ -851,11 +867,13 @@ struct NepHidSound
     Object     *nhs_DTHandle;
 };
 
+/* An action for the dispatcher task. No pointers to the binding: it may be gone by the time
+   the message is read. */
 struct ActionMsg
 {
-    struct Message am_Msg;
-    struct NepClassHid *am_NCH;
-    struct NepHidAction *am_Action;
+    struct Message am_Msg;           /* queued at nh_DTaskMsgPort, freed by the dispatcher */
+    struct NepHidAction am_Action;   /* copy of the action */
+    struct ClsDevCfg am_Config;      /* copy of the settings: a shell command's console and stack */
 };
 
 struct ActionData

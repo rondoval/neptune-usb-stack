@@ -11,7 +11,7 @@ foreach(t ${SHELLAPPS})
         -Os                            # cold shell commands: size over speed
         -DNEPTUNE_BASE_NAME=ps)
     target_include_directories(${t} PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR})        # local <name>.h
     target_link_libraries(${t} PRIVATE neptune_headers -lm)  # -lm: pow/atof (camera tools)
     nep_debug_finalize(${t})   # links -ldebug only for the serial backend (tools have no log sites)
@@ -24,11 +24,11 @@ endforeach()
 # mkv/ is the mkv-writer submodule, the Matroska muxer.
 foreach(t USBVideo USBVideoTest)
     target_sources(${t} PRIVATE uvc_client.c uvc_record.c uvc_preview.c mkv/mkv.c)
-    target_include_directories(${t} PRIVATE ${CMAKE_SOURCE_DIR}/vhi ${CMAKE_CURRENT_SOURCE_DIR}/mkv)
+    target_include_directories(${t} PRIVATE ${PROJECT_SOURCE_DIR}/vhi ${CMAKE_CURRENT_SOURCE_DIR}/mkv)
 endforeach()
 
 # The window. MUI is opened at run time: USBVideo in the Shell runs without it.
 target_sources(USBVideo PRIVATE usbvideo_gui.c)
 set_source_files_properties(usbvideo_gui.c PROPERTIES
-    COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/include/mui_compat.h")  # as NeptuneUSB
+    COMPILE_OPTIONS "-include;${PROJECT_SOURCE_DIR}/include/mui_compat.h")  # as NeptuneUSB
 target_link_libraries(USBVideo PRIVATE mui_headers -lamiga)  # DoMethod and the MUI vararg macros

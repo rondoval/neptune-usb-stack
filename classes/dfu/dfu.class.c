@@ -190,7 +190,7 @@ void usbReleaseInterfaceBinding(struct NepDFUBase *nh, struct NepClassDFU *nch)
         Permit();
         while(nch->nch_GUITask)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_GUITask, 1UL<<nch->nch_ReadySignal);
         }
 
         //FreeSignal(nch->nch_ReadySignal);

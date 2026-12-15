@@ -23,6 +23,8 @@
  * defaults to UsbClsBase, a local in nNotifyPeerTwinEvict(). */
 #include <inline/neptune_class.h>
 
+#define ANSWER_TIMEOUT 1000 /* ms a device may take to answer whether it is still there */
+
 struct NepClassHubSS * usbAttemptDeviceBinding(struct NepHubSSBase *nh, struct PsdDevice *pd);
 struct NepClassHubSS * usbForceDeviceBinding(struct NepHubSSBase * nh, struct PsdDevice *pd);
 void usbReleaseDeviceBinding(struct NepHubSSBase *nh, struct NepClassHubSS *nch);
@@ -592,6 +594,77 @@ BOOL nConnectShadowDebounce(struct NepClassHubSS *nch, UWORD port)
 }
 /* \\\ */
 
+/* /// "nTakePortChange()" */
+/* Read what changed at a port, acknowledge it, and say what the port is like now */
+static LONG nTakePortChange(struct NepClassHubSS *nch, UWORD port, struct UsbPortStatus *uhps)
+{
+    struct UsbPortStatus now;
+    LONG ioerr = nReadPortStatus(nch, port, uhps);
+
+    if(ioerr == UHIOERR_TIMEOUT)
+    {
+        /* a live hub that did not answer within the pipe's 1s NAK timeout is a
+           real transfer failure, not a disconnect: assume every change is
+           pending */
+        uhps->wPortStatus = 0;
+        uhps->wPortChange = 0xffff;
+        return(0);
+    }
+    nClearPortStatus(nch, port);
+    /* A device that came or went between the read and the clear has lost its
+       change bit to the clear, and the hub will not report it again: the status
+       has to be one from after the clear. */
+    if((!ioerr) && (uhps->wPortChange & UPCF_C_PORT_CONNECTION) &&
+       (!nReadPortStatus(nch, port, &now)))
+    {
+        uhps->wPortStatus = now.wPortStatus;
+    }
+    return(ioerr);
+}
+/* \\\ */
+
+/* /// "nDeviceAnswers()" */
+/* TRUE when a device still answers at its address */
+static BOOL nDeviceAnswers(struct NepClassHubSS *nch, struct PsdDevice *pd)
+{
+    UWORD devstatus;
+    struct PsdPipe *pp = psdAllocPipe(pd, nch->nch_TaskMsgPort, NULL);
+
+    if(!pp)
+    {
+        return(TRUE); /* out of memory says nothing about the device */
+    }
+    psdSetAttrs(PGA_PIPE, pp,
+                PPA_NakTimeout, TRUE,
+                PPA_NakTimeoutTime, ANSWER_TIMEOUT,
+                TAG_END);
+    psdPipeSetup(pp, URTF_IN|URTF_STANDARD|URTF_DEVICE, USR_GET_STATUS, 0, 0);
+    LONG ioerr = psdDoPipe(pp, &devstatus, sizeof(devstatus));
+    psdFreePipe(pp);
+    return(!ioerr); /* no device may refuse this request, so a stall proves nothing */
+}
+/* \\\ */
+
+/* /// "nDeviceLeftPort()" */
+/* After a connection change: TRUE when the device known at the port is no longer
+ * there. A connected port does not say that it is: a device unplugged and
+ * plugged in again, or another one in its place, before this task came to look
+ * reads as connected, too, and a SuperSpeed port even enables itself for it. So
+ * the device is asked: one that was just plugged in has lost its address. */
+static BOOL nDeviceLeftPort(struct NepClassHubSS *nch, struct PsdDevice *pd, UWORD portstatus)
+{
+    if((portstatus & (UPSF_PORT_CONNECTION|UPSF_PORT_ENABLE)) != (UPSF_PORT_CONNECTION|UPSF_PORT_ENABLE))
+    {
+        return(TRUE);
+    }
+    if(((portstatus & UPSF_SS_PORT_LINK_STATE) >> UPSS_SS_PORT_LINK_STATE) == UPLS_U3)
+    {
+        return(FALSE); /* still parked as we left it; asking would wake it */
+    }
+    return(!nDeviceAnswers(nch, pd));
+}
+/* \\\ */
+
 /* /// "nHubssTask()" */
 void nHubssTask() {
 
@@ -836,18 +909,7 @@ void nHubssTask() {
                                     uhps.wPortChange = UPCF_C_PORT_CONNECTION;
                                     ioerr = 0;
                                 } else {
-                                    ioerr = nReadPortStatus(nch, num, &uhps);
-                                    if(ioerr == UHIOERR_TIMEOUT)
-                                    {
-                                        /* a live hub that did not answer within the pipe's
-                                           1s NAK timeout is a real transfer failure, not a
-                                           disconnect: assume every change is pending */
-                                        uhps.wPortStatus = 0;
-                                        uhps.wPortChange = 0xffff;
-                                        ioerr = 0;
-                                    } else {
-                                        nClearPortStatus(nch, num);
-                                    }
+                                    ioerr = nTakePortChange(nch, num, &uhps);
                                 }
                                 if(!ioerr)
                                 {
@@ -912,11 +974,17 @@ void nHubssTask() {
                                                                "Device '%s' at port %ld recovered.",
                                                                devname, num);
                                                 psdClassScan();
+                                                /* a connection change from before the reset
+                                                   is not about this device */
+                                                uhps.wPortChange &= ~UPCF_C_PORT_CONNECTION;
                                             }
                                         }
                                         else if((pls == UPLS_U0) && pd)
                                         {
                                             IPTR oldsusp = 0;
+                                            /* a resume of it may be waiting for this task
+                                               (psdResumeBindings) */
+                                            psdLockWriteDevice(pd);
                                             psdGetAttrs(PGA_DEVICE, pd, DA_IsSuspended, &oldsusp, TAG_END);
                                             psdSetAttrs(PGA_DEVICE, pd, DA_IsSuspended, FALSE, TAG_END);
                                             psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
@@ -929,6 +997,7 @@ void nHubssTask() {
                                                 psdSendEvent(EHMB_DEVRESUMED, pd, NULL);
                                                 psdResumeBindings(pd);
                                             }
+                                            psdUnlockDevice(pd);
                                         }
                                         else if((pls == UPLS_U3) && pd)
                                         {
@@ -961,7 +1030,7 @@ void nHubssTask() {
                                     if(uhps.wPortChange & UPCF_C_PORT_CONNECTION)
                                     {
                                         /* Remove device */
-                                        if((!(uhps.wPortStatus & UPSF_PORT_CONNECTION)) && pd)
+                                        if(pd && nDeviceLeftPort(nch, pd, uhps.wPortStatus))
                                         {
                                             psdSetAttrs(PGA_DEVICE, pd, DA_IsConnected, FALSE, TAG_END);
                                             psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
@@ -1346,6 +1415,30 @@ struct NepClassHubSS * nAllocHub(void) {
     return(NULL);
 }
 
+/* /// "nWakeDevice()" */
+/**
+ * nWakeDevice - wake a device behind this hub that is about to be freed
+ * @nch: the hub's binding, being released
+ * @pd: the device
+ *
+ * Its class may talk to it while it lets go, and the library cannot wake it any
+ * more: the hub's binding field is cleared before its class is called to release
+ * it, and the library wakes a device through that.  Nothing suspends it again,
+ * for the same reason.
+ */
+static void nWakeDevice(struct NepClassHubSS *nch, struct PsdDevice *pd)
+{
+    IPTR issuspended = FALSE;
+
+    psdLockWriteDevice(pd);
+    psdGetAttrs(PGA_DEVICE, pd, DA_IsSuspended, &issuspended, TAG_END);
+    if(issuspended && nHubResumeDevice(nch, pd)) {
+        psdResumeBindings(pd);
+    }
+    psdUnlockDevice(pd);
+}
+/* \\\ */
+
 /* /// "nFreeHub()" */
 void nFreeHub(struct NepClassHubSS *nch) {
     UWORD num;
@@ -1363,7 +1456,9 @@ void nFreeHub(struct NepClassHubSS *nch) {
         /* Remove downstream device */
         pd = (nch->nch_Downstream)[num-1];
         if(pd) {
-            if(!isconnected) {
+            if(isconnected) {
+                nWakeDevice(nch, pd);
+            } else {
                 psdSetAttrs(PGA_DEVICE, pd, DA_IsConnected, FALSE, TAG_END);
             }
             psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
@@ -1750,17 +1845,15 @@ void nHandleHubMethod(struct NepClassHubSS *nch, struct NepHubSSMsg *nhm)
 /* /// "nHubSuspendDevice()" */
 BOOL nHubSuspendDevice(struct NepClassHubSS *nch, struct PsdDevice *pd)
 {
+    IPTR cansuspend = TRUE;
     ULONG num;
     BOOL result = FALSE;
     LONG ioerr;
 
-    /* Binding info is not used here; avoid unused-variable warnings. */
-    {
-        APTR binding = NULL;
-        APTR puc = NULL;
-        psdGetAttrs(PGA_DEVICE, pd, DA_Binding, &binding, DA_BindingClass, &puc, TAG_END);
-        (void)binding;
-        (void)puc;
+    /* a transfer may have called the suspend off while the request waited */
+    psdGetAttrs(PGA_DEVICE, pd, DA_CanSuspend, &cansuspend, TAG_END);
+    if(!cansuspend) {
+        return FALSE;
     }
 
     for(num = 1; num <= nch->nch_NumPorts; num++) {
@@ -1776,6 +1869,13 @@ BOOL nHubSuspendDevice(struct NepClassHubSS *nch, struct PsdDevice *pd)
                                "SET_PORT_SUSPEND failed: %s (%ld)",
                                psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
                 KPRINTF(1, ("SET_PORT_SUSPEND failed %ld.\n", ioerr));
+                /* it may have reached the port all the same; a hub that is gone
+                   would only cost another timeout */
+                IPTR isconnected = FALSE;
+                psdGetAttrs(PGA_DEVICE, nch->nch_Device, DA_IsConnected, &isconnected, TAG_END);
+                if(isconnected) {
+                    nHubResumeDevice(nch, pd);
+                }
             } else {
                 result = TRUE;
                 psdSetAttrs(PGA_DEVICE, pd, DA_IsSuspended, TRUE, TAG_END);

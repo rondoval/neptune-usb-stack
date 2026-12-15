@@ -282,7 +282,7 @@ void usbReleaseInterfaceBinding(struct NepPTPBase *nh, struct NepClassPTP *nch)
         Permit();
         while(nch->nch_GUITask)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_GUITask, 1UL<<nch->nch_ReadySignal);
         }
 
         Forbid();
@@ -293,7 +293,7 @@ void usbReleaseInterfaceBinding(struct NepPTPBase *nh, struct NepClassPTP *nch)
         Permit();
         while(nch->nch_Task)
         {
-            Wait(1L<<nch->nch_ReadySignal);
+            psdBorrowLocksWait(nch->nch_Task, 1UL<<nch->nch_ReadySignal);
         }
         //FreeSignal(nch->nch_ReadySignal);
         psdGetAttrs(PGA_INTERFACE, nch->nch_Interface, IFA_Config, &pc, TAG_END);

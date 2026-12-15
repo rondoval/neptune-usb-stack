@@ -51,10 +51,10 @@ add_dependencies(NeptuneUSB neptune_sfd_headers neptune_class_sfd_headers neptun
 
 target_compile_options(NeptuneUSB PRIVATE
     -O2 -DNEPTUNE_BASE_NAME=ps
-    "SHELL:-include ${CMAKE_SOURCE_DIR}/include/mui_compat.h")  # broken SDK MUI_NewObject + the MUI 3.8 floor
+    "SHELL:-include ${PROJECT_SOURCE_DIR}/include/mui_compat.h")  # broken SDK MUI_NewObject + the MUI 3.8 floor
 
 target_include_directories(NeptuneUSB PRIVATE
-    ${CMAKE_SOURCE_DIR}/include
+    ${PROJECT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_BINARY_DIR}/generated)   # the flexcat-generated strings.h
 

@@ -1,8 +1,14 @@
 cmake_minimum_required(VERSION 3.14)
-project(neptune VERSION 6.4 LANGUAGES C ASM)
+project(neptune VERSION 6.5 LANGUAGES C ASM)
 
-if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-  set(CMAKE_INSTALL_PREFIX "${CMAKE_CURRENT_SOURCE_DIR}/install" CACHE PATH "" FORCE)
+# Neptune also builds as one part of a bigger CMake project (add_subdirectory). Its own folders are
+# then PROJECT_SOURCE_DIR and PROJECT_BINARY_DIR, never CMAKE_SOURCE_DIR and CMAKE_BINARY_DIR, which
+# are the outer project's; and it leaves the install prefix and the target name "package" to that
+# project. (PROJECT_IS_TOP_LEVEL would say the same, from CMake 3.21.)
+string(COMPARE EQUAL "${CMAKE_SOURCE_DIR}" "${PROJECT_SOURCE_DIR}" NEPTUNE_TOP_LEVEL)
+
+if(NEPTUNE_TOP_LEVEL AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
+  set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/install" CACHE PATH "" FORCE)
 endif()
 
 # --- Release identity ------------------------------------------------------------
@@ -67,8 +73,8 @@ function(generate_sfd_headers basename out_gen_dir)
             -DSFD_FILE=${sfd}
             -DOUTPUT_DIR=${gen}
             -DOUTPUT_BASENAME=${basename}
-            -P ${CMAKE_SOURCE_DIR}/cmake/GenerateSfdHeaders.cmake
-        DEPENDS ${sfd} ${CMAKE_SOURCE_DIR}/cmake/GenerateSfdHeaders.cmake
+            -P ${PROJECT_SOURCE_DIR}/cmake/GenerateSfdHeaders.cmake
+        DEPENDS ${sfd} ${PROJECT_SOURCE_DIR}/cmake/GenerateSfdHeaders.cmake
         VERBATIM)
     add_custom_target(${basename}_sfd_headers DEPENDS ${hdrs})
     set(${out_gen_dir} ${gen} PARENT_SCOPE)
@@ -118,12 +124,12 @@ function(add_neptune_class name)
 
     set(_blocks "")
     foreach(_block IN LISTS PC_BLOCKS)
-        list(APPEND _blocks ${CMAKE_SOURCE_DIR}/neptune_class/common/cls_${_block}.c)
+        list(APPEND _blocks ${PROJECT_SOURCE_DIR}/neptune_class/common/cls_${_block}.c)
     endforeach()
 
     add_executable(${tgt}
         ${name}.class.c ${PC_SOURCES} ${_blocks}
-        ${CMAKE_SOURCE_DIR}/neptune_class/class_main.c
+        ${PROJECT_SOURCE_DIR}/neptune_class/class_main.c
         )
     add_dependencies(${tgt} neptune_sfd_headers)
 
@@ -142,9 +148,9 @@ function(add_neptune_class name)
         ${PC_DEFINES})
 
     target_include_directories(${tgt} PRIVATE
-        ${CMAKE_SOURCE_DIR}/include
-        ${CMAKE_SOURCE_DIR}/neptune_class      # the class framework: common.h, mui_base.h, common/cls_*.h
-        ${CMAKE_SOURCE_DIR}/classes            # the family headers: sana2_query.h, usbmidi.h
+        ${PROJECT_SOURCE_DIR}/include
+        ${PROJECT_SOURCE_DIR}/neptune_class      # the class framework: common.h, mui_base.h, common/cls_*.h
+        ${PROJECT_SOURCE_DIR}/classes            # the family headers: sana2_query.h, usbmidi.h
         ${CMAKE_CURRENT_SOURCE_DIR})
 
     set(_amiga "")
@@ -180,7 +186,7 @@ endfunction()
 # SHELL: keeps the -include pair intact - CMake de-dups a bare repeated -include flag,
 # which would otherwise collapse NeptuneUSB's second force-include into this one.
 add_compile_options(-Wno-int-conversion
-    "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/include/aros_compat.h")
+    "SHELL:-include ${PROJECT_SOURCE_DIR}/include/aros_compat.h")
 
 # --- Debug logging -------------------------------------------------------------
 # Switchable output backend (pistorm | serial | off) + verbosity level, shared by every

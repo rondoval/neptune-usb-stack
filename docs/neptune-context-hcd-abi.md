@@ -308,7 +308,9 @@ copied**, and must stay valid for the whole op; this token write-back happens on
 where the op is otherwise a no-op. **Dropping an endpoint invalidates its token and retires its
 in-flight transfers.** **After this op succeeds, the stack issues the wire `SET_CONFIGURATION` (or
 `SET_INTERFACE`) as a normal EP0 transfer** so the device enters the new state. A `SET_INTERFACE` is
-the same op with both `add` and `drop` populated.
+the same op with both `add` and `drop` populated. **The stack wakes a suspended device before this
+op** (`SET_SUSPEND`), **and before `ALLOC_STREAMS` and `FREE_STREAMS`**: a controller may never complete
+a Configure Endpoint for a device whose root port is in U3.
 
 ### NSCMD_USB_DECONFIGURE
 ```c

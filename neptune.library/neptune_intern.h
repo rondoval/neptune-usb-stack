@@ -99,38 +99,41 @@
 
 /* Private stuff starts here */
 
+/* A hold: one task's locks on one semaphore ("Custom locks" in neptune.library.c).
+   A task with both kinds was a reader first. */
+struct PsdLockHold
+{
+    struct Node         plh_Node;         /* Linkage */
+    struct Task        *plh_Task;         /* Task that has the locks, NULL: pls_FirstHold, not in use */
+    UWORD               plh_ExclCount;    /* Exclusive locks, nested */
+    UWORD               plh_SharedCount;  /* Shared locks, nested */
+};
+
+/* A task that waits for a semaphore; lives on that task's stack */
+struct PsdLockWaiter
+{
+    struct Node         plw_Node;         /* Linkage */
+    struct Task        *plw_Task;         /* Task waiting */
+    BOOL                plw_IsExcl;       /* Does it want it exclusively? */
+};
+
+/* A task that waits for another one and lends it its locks meanwhile
+   (psdBorrowLocksWait); lives on the lender's stack */
+struct PsdLockLend
+{
+    struct Node         pln_Node;         /* Linkage */
+    struct Task        *pln_Lender;       /* Task that has the locks and waits */
+    struct Task        *pln_Borrower;     /* Task it waits for, which can take them meanwhile */
+};
+
 struct PsdLockSem
 {
-    struct Node	        pls_Node;         /* Linkage */
+    struct Node	        pls_Node;         /* Linkage in ps_LockSems, with the name */
     BOOL                pls_Dead;         /* Has Semaphore been deactivated? */
-    struct List         pls_WaitQueue;    /* List of waiting tasks (ReadLock structs) */
-    struct List         pls_ReadLocks;    /* List of obtained shared locks */
-    struct Task        *pls_Owner;        /* Current owner of exclusive lock */
-    UWORD               pls_ExclLockCount; /* Exclusive lock count */
-    UWORD               pls_SharedLockCount; /* Count of *different* shared lock owners */
-};
-
-struct PsdReadLock
-{
-    struct Node         prl_Node;         /* Linkage */
-    BOOL                prl_IsExcl;       /* Is this lock exclusive? */
-    struct Task        *prl_Task;         /* Task waiting for or obtaining this lock */
-    UWORD               prl_Count;        /* Shared lock count */
-};
-
-struct PsdSemaInfo
-{
-    struct Node         psi_Node;         /* Linkage */
-    struct PsdLockSem  *psi_LockSem;      /* Pointer to semaphore */
-};
-
-struct PsdBorrowLock
-{
-    struct Node         pbl_Node;         /* Linkage */
-    UWORD               pbl_ExclLockCount; /* Was exclusive before */
-    UWORD               pbl_Count;        /* Shared lock count */
-    struct PsdLockSem  *pbl_LockSem;      /* Pointer to semaphore */
-    struct PsdReadLock *pbl_ReadLock;     /* Readlock that was changed */
+    struct List         pls_WaitQueue;    /* List of waiting tasks (PsdLockWaiter) */
+    struct List         pls_Holds;        /* List of the tasks that have locks (PsdLockHold) */
+    struct PsdLockHold  pls_FirstHold;    /* Record for the first task to lock it, which so needs no memory;
+                                             further tasks' records are allocated */
 };
 
 struct PsdNotify
@@ -201,12 +204,15 @@ struct PsdBase
     struct Library      ps_Library;       /* standard */
     BPTR                ps_SegList;       /* our load seglist (for expunge) */
     UWORD               ps_Flags;         /* various flags */
+    struct ExecBase    *ps_SysBase;       /* exec, kept at init: a read of $4 crosses the Chip bus on Emu68 */
     struct UtilityBase *ps_UtilityBase;   /* for tags etc */
     struct Library     *ps_DosBase;       /* for dos stuff */
     BOOL                ps_StackInit;     /* Did we initialize the stack yet? */
     APTR                ps_MemPool;       /* Public Memory Pool */
-    APTR                ps_SemaMemPool;   /* Memory Pool exclusively for Semaphore ReadLocks */
-    struct List         ps_DeadlockDebug; /* linked list of semaphore allocations */
+    APTR                ps_SemaMemPool;   /* Memory Pool exclusively for the semaphores */
+    struct List         ps_LockSems;      /* List of all semaphores (PsdLockSem) */
+    struct List         ps_LockLends;     /* List of the tasks lending their locks (PsdLockLend) */
+    UWORD               ps_NumLockLends;  /* Number of entries in it */
     struct PsdLockSem   ps_Lock;          /* PBase lock */
     struct PsdLockSem   ps_ConfigLock;    /* Config semaphore */
     struct timerequest  ps_TimerIOReq;    /* Standard timer request */
@@ -237,6 +243,8 @@ struct PsdBase
     ULONG               ps_OSVersion;     /* Internal OS Version descriptor */
     BOOL                ps_StartedAsTask; /* Did we start in Task Mode before DOS was available? */
     struct PsdHandlerTask ps_EventHandler; /* Event handler */
+    ULONG               ps_ActivityClock; /* Seconds counted by the event handler task, from 1:
+                                             the clock of pd_LastActivity */
 };
 
 struct PsdEventHook
@@ -479,6 +487,9 @@ struct PsdDevice
     UWORD               pd_IOBusyCount;   /* Busy IO: transfers in flight on pipes with pp_BusyWeight 1 (not interrupt listeners) + running RT-ISO streams */
     UBYTE               pd_Suspending;    /* psdSuspendDevice() is past its bindings' consent and not yet done (pTransferBegin) */
     UBYTE               pd_WakeWanted;    /* a transfer started while pd_Suspending: wake the device once it is parked */
+    UBYTE               pd_Resuming;      /* a resume is under way, its lock lent to the hub's task (pResumeDevice) */
+    UBYTE               pd_Releasing;     /* a class is being told to let go of the device or an
+                                             interface; no class scan or idle suspend meanwhile */
     UBYTE               pd_ResumeRefused; /* the device binding's class refused a resume: the event task releases it
                                              (pReleaseRefusedBindings); dropped with the binding */
     ULONG               pd_EpHaltMask;    /* Endpoints owed a CLEAR_FEATURE(ENDPOINT_HALT): bit 1-15 =
@@ -500,7 +511,7 @@ struct PsdDevice
                                              meanwhile waits here, then finds the mark gone.  Taken
                                              on the submitting task, never in completion delivery,
                                              and held only for the clear's own control transfer. */
-    ULONG               pd_LastActivity;  /* Activity clock (pActivityClock()) at the last IO start or end; 0 = none since the idle sweep last fired */
+    ULONG               pd_LastActivity;  /* ps_ActivityClock at the last IO start or end; 0 = none since the idle sweep last fired */
     STRPTR              pd_MnfctrStr;     /* Manufacturer string */
     STRPTR              pd_ProductStr;    /* Product string (custom?) */
     STRPTR              pd_OldProductStr; /* Original product string */

@@ -81,7 +81,7 @@ is in `hid.class.c`.
 | **Pseudo reports** | `[Extra]` init/quit items; Wacom virtual report | `nAddExtraReport`, `nDetectWacom`, `nParseWacom` |
 | **Action assignment** | Defaults per usage and collection; saved overrides | `nLoadActionConfig`, `nDetectDefaultAction`, `nLoadItem`, `nSaveItem` |
 | **Action engine** | Field extraction, edge detection, transforms, type handlers | `nProcessItem`, `nDoAction`, `NepHidAction` |
-| **Event flusher** | Per report: output/feature reports, mouse and tablet events, reset check | `nFlushEvents`, `nSendRawKey`, `nCheckReset` |
+| **Event flusher** | Per report: output/feature reports, mouse and tablet events, reset check; at the end, the release of what is still held | `nFlushEvents`, `nSendRawKey`, `nReleaseInput`, `nCheckReset` |
 | **Joyport patch** | `lowlevel.library` vectors | `nInstallLLPatch`, `nReadJoyPort`, `nSetJoyPortAttrsA` |
 | **Dispatcher** | Actions that must not run in the HID task | `nInstallLastActionHero`, `nLastActionHero`, `nSendKeyString` |
 | **Config** | Class defaults, binding settings, change detection | `nLoadClassConfig`, `nLoadBindingConfig`, `nCalcConfigCRC` |
@@ -109,7 +109,7 @@ Library methods run in the **caller's** task; the joyport patches run in **which
 
 **The service loop** runs the `[Extra]` init actions and spawns the control panel, then repeats:
 arm the IN pipe if running, `Wait`, process each completion, `nFlushEvents` (waking the editor if it
-is tracking), and re-parse if a reload is flagged. CTRL-C ends it with the `[Extra]` quit actions.
+is tracking), and load the actions again if a reload is flagged. CTRL-C ends it with the `[Extra]` quit actions.
 
 **Priority.** Class tasks start at `pgc_SubTaskPri`; the HID task raises itself to at least
 `INPUT_CLASS_TASK_PRI` (`nApplyInputTaskPriFloor`, `neptune_class/common.h`; rule 1). The dispatcher and
@@ -153,12 +153,13 @@ PUSH/POP) and accumulates local usage ranges until a Main item consumes them. IN
 create one item per variable field or one array item (with value buffers for diffing); COLLECTION
 items build the tree. A new report ID switches to that report and clones the open collection chain
 into it. The post-pass in `nReadReports` builds the report-ID lookup (`nch_ReportMap`) and flat
-input, output and feature item maps, numbers the item IDs in parse order (each array value gets its
-own), then calls `nLoadActionConfig`.
+input, output and feature item maps and numbers the item IDs in parse order (each array value gets
+its own). `nAddExtraReport` and `nDetectWacom` then add their pseudo reports.
 
 ### 5.3 Assigning actions
 
-Each variable item and each array value gets its saved action list, or else `nDetectDefaultAction`.
+`nLoadActionConfig` walks all reports, the pseudo reports included: each item and each array value
+gets its saved action list, or else `nDetectDefaultAction`.
 Defaults depend on the usage **and the enclosing collection**: X/Y in a mouse or tablet give
 `MOUSEPOS`, in a joystick or gamepad threshold `DIGJOY` rules plus `ANALOGJOY`; buttons give mouse
 buttons or pad buttons by the same test; the hat switch gives `DIGJOY` with a NAN rule that centres
@@ -208,11 +209,17 @@ device's version (rule 2). Without it at most the repeat is lost; the class trac
 Gated: key edges (`nSendRawKey`), relative mouse, buttons 1-3, key strings. Always
 `IND_WRITEEVENT`: the wheel (rule 3), absolute/tablet events, the NewMouse button event, close-window.
 
+`nSendRawKey` notes every key it has pressed and not released (`nch_KeysDown`). A device that is gone
+reports no release, so `nReleaseInput` sends the missing ones, mouse buttons included, when the
+reading ends for good: at the release of the binding and after the last retry.
+
 ### 5.7 Output and feature reports
 
 OUTPUT/FEATURE actions, the rumble patch and the control panel set an item value, mark its report
 touched, set `nch_OutFeatTouched` and signal. `nFlushEvents` encodes each touched report and sends
-it as `SET_REPORT` on EP0. An interrupt-OUT endpoint, if present, is not used.
+it as `SET_REPORT` on EP0 (`nSendReport`), clearing the touched mark before it reads the values, so
+a value set while the transfer runs goes out with the next flush. An interrupt-OUT endpoint, if
+present, is not used.
 
 ### 5.8 Joyports
 
@@ -231,25 +238,30 @@ is a disk library). It `SetFunction`s `ReadJoyPort` and, if the jump table reach
 
 ### 5.9 Deferred actions
 
-`nDoAction` queues a message carrying the binding and the action, spawning the dispatcher first if
-needed. The dispatcher requires `input.device`, `dos`, `intuition` and `layers`; `datatypes`
+`nDeferAction` queues a message with a copy of the action and of the binding's settings, and no
+pointer to either: the dispatcher may reach it only after a requester or a Shell command, when the
+device can be gone or the action deleted. It spawns the dispatcher first if needed, one HID task at a
+time (`nh_DispatcherLock`). The dispatcher requires `input.device`, `dos`, `intuition` and `layers`; `datatypes`
 (sounds) and `commodities` (key strings) are optional (rule 12). Key strings become an event chain
-(`nInvertString`) sent as down/up pairs through the dispatcher's own `input.device` request.
+(`nInvertString`) sent as down/up pairs through the dispatcher's own `input.device` request. The
+string ends with a `RAWKEY_NONE` event without qualifiers: `IND_ADDEVENT` leaves the last event's
+qualifiers in `input.device`'s state, and a click after a capital letter would be a Shift click.
 
 ### 5.10 Configuration and live reload
 
 - **Class defaults:** the settings (`HIDC`) and keymap (`KMAP`) chunks, held in `nh_DummyNCH`.
 - **Per binding** (device ID + interface ID): settings, the keymap if it differs from the default,
   one form per report (`RPT0` + report ID, `XRPT`, `WCOM`), one form per item (by item ID), one
-  `ACTN` form per action. The editor skips lists that match the generated defaults
-  (`nCheckForDefaultAction`).
+  `ACTN` form per action. `nSaveItem` skips a list that is exactly the generated default
+  (`nCheckForDefaultAction`). An item form without actions is a list that the user emptied.
 
 The editor changes the live action lists, so its edits act at once. A change made elsewhere (Neptune
 USB loading prefs) arrives as `UCM_ConfigChangedEvent`: `usbDoMethodA` reloads the class defaults
 and runs `nLoadBindingConfig` per binding, which compares a checksum of the binding's config
 (`nCalcConfigCRC`) with the last one and, on a change, flags a reload. The HID task then stops both
-GUIs, frees the model and re-parses. The check is skipped while that binding's editor is open; a
-reload does not repeat the init actions or the protocol setup.
+GUIs, loads every action list again and starts the control panel anew, with its new title and opening
+mode. The parsed model stays, so a reload needs no transfer and cannot fail. The check is skipped while
+that binding's editor is open; a reload does not repeat the init actions or the protocol setup.
 
 ### 5.11 Device quirks
 
@@ -265,9 +277,14 @@ reload does not repeat the init actions or the protocol setup.
   re-arms.
 - **Pipe errors:** the retry comes 50 ms after the error; a STALL's endpoint halt is cleared by
   neptune.library, before the retry goes out, not by the class. The first error of a kind is an
-  info line, since every unplug ends with one before the hub reports it; a long run of the same
-  error makes the HID task give up and exit, with an error.
-- **Release** stops the editor, the control panel and the HID task, in that order. The HID task runs
+  info line, since every unplug ends with one before the hub reports it; after more than 20 errors in
+  a row the HID task logs an error and stops reading, as if suspended. It stays (rule 13): outputs
+  still work, and a resume tries the input again. "In a row" (`cls_failures`) ends with a report and
+  also with a pause of more than two seconds: an idle device sends no report that would end the row,
+  but a read that fails only after a while says that the device answered until then.
+- **Release** takes the binding off the class's list, so the joyport patches and a configuration change
+  no longer find it, then stops the editor, the control panel and the HID task, in that order. From
+  then on no control panel is started for it (`nch_Releasing`). The HID task runs
   the `[Extra]` quit actions, aborts and waits for the IN pipe, and frees everything. The last
   `libClose` stops the dispatcher; `libExpunge` removes the patches.
 
@@ -288,8 +305,10 @@ Each rule exists because breaking it caused, or would cause, a real failure.
    key sent with it repeats for ever. The 3.2 `input.device` (47.1) answers the query and lists 24.
 3. **The wheel uses `IND_WRITEEVENT`.** N downs and one up are not a held key; under `IND_ADDEVENT`
    a late up adds scroll steps.
-4. **Never send a key with no Amiga code.** The keymap's `0xff` ("no key") is unchanged by
-   `IECODE_UP_PREFIX`, so its up reads as a down: under `IND_ADDEVENT`, a key that never releases.
+4. **Never send a key with no Amiga code.** The keymap's `0xff` (`RAWKEY_NONE`) has the up prefix
+   set, so both its edges reach programs as the release of key `$7F`, which no keyboard has.
+   `input.device` 47.1 was disassembled for this: the event starts no repeat and stops none, so it is
+   junk rather than a stuck key. Only its qualifiers have an effect, which §5.9 uses.
 5. **An ErrorRollOver array is ignored**, state kept. Diffing it would release every held key and
    press it again when it clears.
 6. **`nCheckReset` reads `nch_LastRawKey`, not the event.** `DoIO` may destroy the event, and on a
@@ -312,12 +331,13 @@ Each rule exists because breaking it caused, or would cause, a real failure.
 12. **`datatypes` and `commodities` are optional.** They are Workbench-disk libraries; requiring them
     would lose the whole action engine on a trimmed install. `nPlaySound` and `nInvertString` check
     their base.
+13. **The HID task lives as long as its binding.** Suspend and resume, the joyport patches, a
+    configuration change and both GUIs use its port, its pipes and the parsed model without asking.
+    Only the release ends it, and it keeps the model until then.
 
 **Known gaps.** `HUA_EXTRAWKEY` emission is compiled out, so the consumer and system defaults are
-inert. Polling mode is compiled out, but a config with `cdc_PollingMode` set still takes that branch
-and spins without `Wait`. `HUAT_MODULO` assigns instead of taking a remainder; `HUA_AREXX` has no
-handler. `nCheckForDefaultAction` always checks the item's own list, so array entries are always
-saved.
+inert. `HUA_AREXX` has no handler. There is no polling mode: `cdc_PollingMode` only keeps its place
+in saved settings.
 
 ---
 

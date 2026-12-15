@@ -129,6 +129,10 @@ A warm reset is the only way out of SS.Inactive or Compliance, and it returns th
 default state. The old device object is therefore freed first and the device enumerated again;
 the warm reset is a recovery path, not a retry inside `nConfigurePort` (rule 1).
 
+A connection change is handled as in the hub class, replugged devices included (hub doc §5.3, rule 10).
+A SuperSpeed port enables itself for whatever is plugged in, so the enable bit says little here: unless
+the link is still parked in U3, `nDeviceLeftPort` asks the device with a `GET_STATUS` at its address.
+
 ### 5.4 Suspend and resume
 
 Per-device suspend drives the port's link to U3, resume back to U0. Ownership of the suspended

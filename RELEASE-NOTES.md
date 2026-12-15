@@ -1,3 +1,62 @@
+# Release notes - Neptune 6.5
+
+Everything in this archive reports version **6.5**, followed by the CPU it was built for.
+
+**Upgrading from 6.4:** run the installer and restart the Amiga. If your Kickstart ROM has
+Neptune in it, build the ROM again with this release.
+
+## Bug fixes
+
+* **USB sound adapters play again after they have been asleep.** With power saving on, an adapter
+  plugged in directly, not through a hub, could stop answering once it had slept, and programs
+  got no sound from it.
+* **Unplugging a USB sound adapter while a program plays through it** no longer stops every other
+  USB device. The same goes for unplugging the hub it is on. This was a fault in
+  `usbaudio.usbclass`; the adapter works again once the program has stopped playing and the
+  adapter is plugged back in.
+* **USB could hang when a sleeping device was used, released or unplugged** just as Neptune was
+  putting it to sleep or waking it. Neptune and its classes no longer wait for each other there.
+* **A device that is unplugged and plugged back in quickly works again.** The same goes for one that
+  is replugged while Neptune is still busy with another device on the same hub. Neptune could miss
+  that it had been unplugged, and the device then stayed dead until it was unplugged once more.
+* **Keyboards, mice and game pads (`hid.usbclass`):**
+  * An idle mouse or keyboard no longer stops working after other devices on its hub have been
+    unplugged a few times. Neptune added up the transfer errors that each unplug can cause, however
+    far apart they were, and gave the device up. Bluetooth controllers (`bthci.usbclass`) and the
+    camera button (`usbvideo.usbclass`) were counted the same way.
+  * If you delete all actions of a key or button in the action editor, they stay deleted. They used
+    to come back with the next start.
+  * Unplugging a device, or changing its actions, while a sound, key string or shell command that it
+    had started was still waiting to run could crash the Amiga.
+  * A device that kept failing could crash the Amiga when it was put to sleep or woken, or when a
+    game used its rumble motors.
+  * Unplugging a keyboard or mouse while a key or button is down no longer leaves it pressed. The
+    key used to go on repeating.
+  * The *HID Control* window can be opened again after the settings have been reloaded.
+  * The *mod* and *not* operations on variables work: *mod* only copied the value, *not* did
+    nothing.
+* **Network adapters no longer stop after 21 receive errors.** Neptune counted all errors since the
+  adapter was plugged in, even with good packets in between. This concerns `asixeth`, `cdceth`,
+  `ethwrap`, `moschipeth` and `rndis.usbclass`.
+
+## For class authors
+
+The library's functions and headers have not changed, so a class that uses only those needs no
+rebuild. Check how it waits for its own task, though:
+
+* **Wait with `psdBorrowLocksWait()`, not `Wait()`,** when Neptune calls your class to bind,
+  release, suspend or resume. Neptune holds the device's lock during these calls. If your task needs
+  it, for example in `psdSetAltInterface()`, a plain `Wait()` hangs USB. This was so in 6.4 too, and
+  `psdBorrowLocksWait()` works the same there.
+* **Two more places need the lock now:** `psdSetDeviceConfig()` takes it when the device is on
+  `xhci.device`, and it is held during `UCM_AttemptResumeDevice`.
+* **Lock a device before the base,** never while you hold `psdLockReadPBase()`.
+* **A sleeping device is woken before your class has to release it,** so your task can still talk to
+  it then.
+
+`neptune.doc` now describes `psdBorrowLocksWait()`, with an example, and `neptune_class.doc` says
+where to use it. Both are in the `docs` folder of the source repository.
+
 # Release notes - Neptune 6.4
 
 Everything in this archive reports version **6.4**, followed by the CPU it was built for.
