@@ -24,6 +24,17 @@ Neptune in it, build the ROM again with this release.
     unplugged a few times. Neptune added up the transfer errors that each unplug can cause, however
     far apart they were, and gave the device up. Bluetooth controllers (`bthci.usbclass`) and the
     camera button (`usbvideo.usbclass`) were counted the same way.
+  * If you delete all actions of a key or button in the action editor, they stay deleted. They used
+    to come back with the next start.
+  * Unplugging a device, or changing its actions, while a sound, key string or shell command that it
+    had started was still waiting to run could crash the Amiga.
+  * A device that kept failing could crash the Amiga when it was put to sleep or woken, or when a
+    game used its rumble motors.
+  * Unplugging a keyboard or mouse while a key or button is down no longer leaves it pressed. The
+    key used to go on repeating.
+  * The *HID Control* window can be opened again after the settings have been reloaded.
+  * The *mod* and *not* operations on variables work: *mod* only copied the value, *not* did
+    nothing.
 * **Network adapters no longer stop after 21 receive errors.** Neptune counted all errors since the
   adapter was plugged in, even with good packets in between. This concerns `asixeth`, `cdceth`,
   `ethwrap`, `moschipeth` and `rndis.usbclass`.

@@ -2358,16 +2358,7 @@ IPTR ActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Msg 
                     nhr = (struct NepHidReport *) nch->nch_HidReports.lh_Head;
                     while(nhr->nhr_Node.ln_Succ)
                     {
-                        if(nhr->nhr_ReportID == 0xffff)
-                        {
-                            newform[2] = AROS_LONG2BE(MAKE_ID('X','R','P','T'));
-                        }
-                        else if(nhr->nhr_ReportID == 0xfffe)
-                        {
-                            newform[2] = AROS_LONG2BE(MAKE_ID('W','C','O','M'));
-                        } else {
-                            newform[2] = AROS_LONG2BE(MAKE_ID('R','P','T','0')+nhr->nhr_ReportID);
-                        }
+                        newform[2] = AROS_LONG2BE(nReportFormID(nhr));
 
                         rppic = psdFindCfgForm(pic, AROS_LONG2BE(newform[2]));
                         if(!rppic)
@@ -2381,45 +2372,20 @@ IPTR ActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Msg 
                             psdRemCfgChunk(rppic, 0);
                         }
 
-                        /* find out, if we can get rid of defaults before saving */
                         nhc = (struct NepHidCollection *) nhr->nhr_Collections.lh_Head;
                         while(nhc->nhc_Node.ln_Succ)
                         {
                             nhi = (struct NepHidItem *) nhc->nhc_Items.lh_Head;
                             while(nhi->nhi_Node.ln_Succ)
                             {
-                                if(nhi->nhi_Flags & RPF_MAIN_VARIABLE)
-                                {
-                                    usageptr = &nhi->nhi_Usage;
-                                    alistptr = &nhi->nhi_ActionList;
-                                    count = 1;
-                                } else {
-                                    usageptr = nhi->nhi_UsageMap;
-                                    alistptr = nhi->nhi_ActionMap;
-                                    count = nhi->nhi_MapSize;
-                                }
-                                do
-                                {
-                                    nCheckForDefaultAction(nch, nhi, alistptr++, nhc, *usageptr++);
-                                } while(--count);
-                                nhi = (struct NepHidItem *) nhi->nhi_Node.ln_Succ;
-                            }
-                            nhc = (struct NepHidCollection *) nhc->nhc_Node.ln_Succ;
-                        }
-
-                        nhc = (struct NepHidCollection *) nhr->nhr_Collections.lh_Head;
-                        while(nhc->nhc_Node.ln_Succ)
-                        {
-                            nhi = (struct NepHidItem *) nhc->nhc_Items.lh_Head;
-                            while(nhi->nhi_Node.ln_Succ)
-                            {
-                                nSaveItem(nch, rppic, &nhi->nhi_ActionList, nhr->nhr_ItemIDBase);
+                                nSaveItem(nch, rppic, nhi, &nhi->nhi_ActionList, nhi->nhi_Usage);
                                 if((alistptr = nhi->nhi_ActionMap))
                                 {
+                                    usageptr = nhi->nhi_UsageMap;
                                     count = nhi->nhi_MapSize;
                                     do
                                     {
-                                        nSaveItem(nch, rppic, alistptr++, nhr->nhr_ItemIDBase);
+                                        nSaveItem(nch, rppic, nhi, alistptr++, *usageptr++);
                                     } while(--count);
                                 }
                                 nhi = (struct NepHidItem *) nhi->nhi_Node.ln_Succ;
@@ -2686,7 +2652,7 @@ IPTR ActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Msg 
                                "Warning! This operation will erase\n"
                                "all of the actions defined for\n"
                                "the selected collection '%s'\n"
-                               "replace it with default values.", nhc->nhc_Name))
+                               "and replace them with default values.", nhc->nhc_Name))
                 {
                     DoMethod(nch->nch_ActionLVObj, MUIM_List_Clear);
                     Forbid();
@@ -2786,8 +2752,8 @@ IPTR ActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Msg 
                 if(MUI_Request(nch->nch_App, nch->nch_MainWindow, 0, NULL, "Clear|Cancel",
                                "Warning! This operation will erase\n"
                                "all of the actions defined for\n"
-                               "the selected collection '%s'\n"
-                               "replace them with default values.", nhc->nhc_Name))
+                               "the selected collection '%s'.\n"
+                               "Its keys and buttons do nothing then.", nhc->nhc_Name))
                 {
                     DoMethod(nch->nch_ActionLVObj, MUIM_List_Clear);
                     Forbid();
@@ -2932,10 +2898,6 @@ IPTR ActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Msg 
             {
                 tmpval = 0;
                 get(nch->nch_ActionSelectorObj, MUIA_Cycle_Active, &tmpval);
-                if(tmpval != (nha->nha_Type & HUA_ATYPEMASK))
-                {
-                    nha->nha_IsDefault = FALSE;
-                }
                 nha->nha_Type = (nha->nha_Type & HUA_TRIGMASK) | tmpval;
                 nnset(nch->nch_ActionTriggerObj, MUIA_Cycle_Active, nRevLookup(nha->nha_Type & HUA_TRIGMASK, 0, ActionTriggerVals));
 
@@ -3066,7 +3028,6 @@ IPTR ActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Msg 
 
             if((nha = nch->nch_GUICurrentAction))
             {
-                nha->nha_IsDefault = FALSE;
                 tmpval = 0;
                 get(nch->nch_ActionAbsToRelObj, MUIA_Selected, &tmpval);
                 nha->nha_AbsToRel = tmpval;
@@ -3145,7 +3106,6 @@ IPTR ActionDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), Msg 
 
             if((nha = nch->nch_GUICurrentAction))
             {
-                nha->nha_IsDefault = FALSE;
                 tmpval = 0;
                 get(nch->nch_ActionTriggerObj, MUIA_Cycle_Active, &tmpval);
                 nha->nha_Type = (nha->nha_Type & HUA_ATYPEMASK) | ActionTriggerVals[tmpval];

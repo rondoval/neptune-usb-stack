@@ -47,6 +47,7 @@ LONG nOpenBindingCfgWindow(struct NepHidBase *nh, struct NepClassHid *nch);
 void nInstallLLPatch(struct NepHidBase *nh);
 struct NepClassHid * nAllocHid(void);
 void nFreeHid(struct NepClassHid *nch);
+void nStartControlPanel(struct NepClassHid *nch);
 
 struct NepHidItem * nFindItemID(struct NepClassHid *nch, UWORD id, UWORD itype, ULONG *pos);
 UWORD nFindItemUsage(struct NepClassHid *nch, ULONG usage, UWORD itype);
@@ -62,12 +63,15 @@ BOOL nDoAction(struct NepClassHid *nch, struct NepHidAction *nha, struct NepHidI
 void nFlushEvents(struct NepClassHid *nch);
 STRPTR nGetUsageName(struct NepClassHid *nch, ULONG uid);
 void nCleanCollection(struct NepClassHid *nch, struct NepHidCollection *nhc);
+void nSendMouseButton(struct NepClassHid *nch, UWORD code);
 void nSendRawKeyCmd(struct NepClassHid *nch, UWORD key, UWORD cmd);
 void nSendRawKey(struct NepClassHid *nch, UWORD key);
+void nReleaseInput(struct NepClassHid *nch);
 
 void nFreeReport(struct NepClassHid *nch, struct NepHidReport *nhr);
 BOOL nReadReports(struct NepClassHid *nch);
 BOOL nParseReport(struct NepClassHid *nch, struct NepHidReport *nhrptr);
+ULONG nReportFormID(struct NepHidReport *nhr);
 void nLoadActionConfig(struct NepClassHid *nch);
 BOOL nAddExtraReport(struct NepClassHid *nch);
 
@@ -89,7 +93,7 @@ struct NepHidGItem * nAllocGItem(struct NepClassHid *nch, struct NepHidItem *nhi
 void nFreeGItem(struct NepClassHid *nch, struct NepHidGItem *nhgi);
 
 BOOL nLoadItem(struct NepClassHid *nch, struct PsdIFFContext *rppic, struct List *lst, UWORD idbase);
-struct PsdIFFContext * nSaveItem(struct NepClassHid *nch, struct PsdIFFContext *rppic, struct List *lst, UWORD idbase);
+struct PsdIFFContext * nSaveItem(struct NepClassHid *nch, struct PsdIFFContext *rppic, struct NepHidItem *nhi, struct List *lst, ULONG uid);
 
 struct InputEvent *nInvertString(struct NepHidBase *nh, STRPTR str, struct KeyMap *km);
 void nFreeIEvents(struct NepHidBase *nh, struct InputEvent *event);
