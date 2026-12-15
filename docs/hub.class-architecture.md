@@ -163,10 +163,12 @@ stateDiagram-v2
 - **Speed** is decided from the status after reset. High speed, once seen, is never downgraded by
   a later retry. A low/full-speed device behind a USB 2.0 hub is marked as needing split
   transactions, so the library fills the TT fields when it builds pipes.
-- **Address 0.** On a legacy HCD, a device being enumerated sits at USB address 0, so only one may
-  do so at a time across all hubs. The class-wide lock is held for the whole of `nConfigurePort`
-  (rule 3). On a context HCD the controller assigns addresses atomically and the lock is skipped.
-  That is the only behaviour that differs between the two HCD kinds.
+- **Address 0.** A device being enumerated sits at USB address 0 until its `SET_ADDRESS`, so only
+  one may do so at a time across all hubs, on either HCD kind: the stack sends that `SET_ADDRESS` on
+  a legacy HCD, the HCD inside `CREATE_DEVICE` on a context one. The class-wide lock is held for
+  the whole of `nConfigurePort` (rule 3). The one difference between the two HCD kinds is the
+  port-status read in the change loop, which takes the lock only on a legacy HCD: a snooping driver
+  correlates that reply with the next `SET_ADDRESS`.
 - The new device is then offered to the class scan, which may bind it to `hub.usbclass` again.
 
 ### 5.3 Hot-plug
@@ -263,10 +265,13 @@ Each rule exists because breaking it caused, or would cause, a real failure.
 2. **Deferred-work flags drive the loop, not signals.** The signal that came with a flag can be
    consumed by a pipe wait inside a concurrent enumeration (a twin eviction arriving mid-
    `nConfigurePort`). So while flags are set the loop does not `Wait`.
-3. **The address-0 lock is class-local and legacy-only.** It belongs to `hub.usbclass`, is held across
-   all of `nConfigurePort`, and is not shared with `hubss.usbclass` (SuperSpeed has no default-address
-   phase). Narrowing it brings back the race where a device is parented to the wrong hub; making it
-   stack-wide again serialises controllers that need no serialising.
+3. **The address-0 lock is class-local.** It belongs to `hub.usbclass`, is held across all of
+   `nConfigurePort` and across `UCM_HubResetPort` (the port reset and the library's re-address hook),
+   on both HCD kinds, and is not shared with `hubss.usbclass` (SuperSpeed traffic is routed to one
+   port, so its devices share no default-address window). A USB 2.0 hub repeats downstream traffic
+   to all its enabled ports, so two devices at address 0 would both take one `SET_ADDRESS`. Narrowing
+   the lock brings back that race and, on a snooping legacy HCD, the one where a device is parented
+   to the wrong hub; making it stack-wide again serialises controllers that need no serialising.
 4. **One writer for the suspended flag.** Only the hub port operations write it; the library writes
    it itself only for a root device, which has no parent hub. Everything else reads it as a gate
    (auto-resume on I/O, power budget, idle sweep), so the hot-plug arms must mirror the port and

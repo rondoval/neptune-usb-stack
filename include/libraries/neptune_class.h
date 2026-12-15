@@ -123,7 +123,10 @@
 #define UCM_HubDisablePort          0x0f06 /* { device, portnumber } */
 #define UCM_HubSuspendDevice        0x0f07 /* { hubbinding, device } */
 #define UCM_HubResumeDevice         0x0f08 /* { hubbinding, device } */
-#define UCM_HubResetPort            0x0f09 /* { hubbinding, device } - hot-reset the device's port;
-                                              no re-enumeration, no device teardown */
+#define UCM_HubResetPort            0x0f09 /* { hubbinding, device, hook } - hot-reset the device's
+                                              port, then CallHookPkt(hook, device, NULL) in the hub
+                                              task to re-address it (hub.usbclass holds its
+                                              address-0 lock across both); no re-enumeration, no
+                                              device teardown */
 
 #endif /* LIBRARIES_NEPTUNE_CLASS_H */

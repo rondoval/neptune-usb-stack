@@ -41,7 +41,7 @@ LONG nClearPortStatus(struct NepClassHubSS *nch, UWORD port);
 LONG nWarmResetPort(struct NepClassHubSS *nch, UWORD port);
 BOOL nHubSuspendDevice(struct NepClassHubSS *nch, struct PsdDevice *pd);
 BOOL nHubResumeDevice(struct NepClassHubSS *nch, struct PsdDevice *pd);
-BOOL nHubResetPort(struct NepClassHubSS *nch, struct PsdDevice *pd);
+BOOL nHubResetPort(struct NepClassHubSS *nch, struct PsdDevice *pd, struct Hook *readdress);
 void nHandleHubMethod(struct NepClassHubSS *nch, struct NepHubSSMsg *nhm);
 void nHubssTask();
 
@@ -1831,7 +1831,8 @@ void nHandleHubMethod(struct NepClassHubSS *nch, struct NepHubSSMsg *nhm)
             break;
 
         case UCM_HubResetPort:
-            nhm->nhm_Result = nHubResetPort(nch, (struct PsdDevice *)nhm->nhm_Params[1]);
+            nhm->nhm_Result = nHubResetPort(nch, (struct PsdDevice *)nhm->nhm_Params[1],
+                                            (struct Hook *)nhm->nhm_Params[2]);
             break;
 
         default:
@@ -1889,17 +1890,13 @@ BOOL nHubSuspendDevice(struct NepClassHubSS *nch, struct PsdDevice *pd)
 }
 
 
-/* /// "nHubResetPort()" */
+/* /// "nResetPortWire()" */
 /*
- * Hot-reset the port a bound downstream device sits on (UCM_HubResetPort,
- * the psdResetDevice() port-reset half).  Unlike nConfigurePort's reset this
- * neither allocates nor enumerates anything: the caller keeps the device and
- * re-addresses it through the HCD (NSCMD_USB_RESET_DEVICE).  Runs in the hub
- * task, so it cannot race this hub's own port-change processing; the change
- * bits are cleared before returning so the change loop never sees an
- * unexplained C_PORT_RESET.
+ * The wire half of nHubResetPort: reset the device's port and wait for it to
+ * come back enabled.  The change bits are cleared before returning so the
+ * change loop never sees an unexplained C_PORT_RESET.
  */
-BOOL nHubResetPort(struct NepClassHubSS *nch, struct PsdDevice *pd)
+static BOOL nResetPortWire(struct NepClassHubSS *nch, struct PsdDevice *pd)
 {
     struct UsbPortStatus uhps;
     ULONG num;
@@ -1956,6 +1953,24 @@ BOOL nHubResetPort(struct NepClassHubSS *nch, struct PsdDevice *pd)
     }
 
     return FALSE; /* not one of this hub's downstream devices */
+}
+
+/* /// "nHubResetPort()" */
+/*
+ * Hot-reset the port a bound downstream device sits on and have the library
+ * re-address it (UCM_HubResetPort, from psdResetDevice()).  Unlike
+ * nConfigurePort's reset this neither allocates nor enumerates anything: the
+ * caller keeps the device, and its hook re-addresses the preserved handle
+ * (NSCMD_USB_RESET_DEVICE).  SuperSpeed traffic is routed, not repeated to
+ * every port, so no address-0 lock is needed around the two.  Runs in the hub
+ * task, so it cannot race this hub's own port-change processing.  TRUE only
+ * if both steps succeeded.
+ */
+BOOL nHubResetPort(struct NepClassHubSS *nch, struct PsdDevice *pd, struct Hook *readdress)
+{
+    struct NepHubSSBase *nh = nch->nch_HubBase;
+
+    return nResetPortWire(nch, pd) && CallHookPkt(readdress, pd, NULL);
 }
 
 

@@ -2785,9 +2785,10 @@ static const struct PsdHCDOps pLegacyHCDOps =
 /*
  * The context lower-edge backend: the HCD owns addressing and endpoint contexts;
  * the stack drives them with explicit NSCMD_USB_* lifecycle ops.
- * No software-visible default-address phase exists - CREATE_DEVICE is atomic in
- * the driver's unit task - and transfers are keyed by an opaque device handle
- * instead of a bus address.
+ * The HCD addresses the device inside CREATE_DEVICE, and transfers are keyed by
+ * an opaque device handle instead of a bus address. The device still answers
+ * at address 0 on the wire until then, so hub.usbclass serialises that window
+ * as on a legacy HCD.
  *
  * The ops travel through the regular pipe machinery (pSubmitPipeReq/
  * psdWaitPipe) so they work from any task and honor quick-I/O.  They are
@@ -5593,6 +5594,36 @@ IPTR (psdSafeEjectDevice)(struct PsdDevice * pd asm("a0"), STRPTR busybuf asm("a
 }
 /* \\\ */
 
+/* psdResetDevice's re-address step, handed to UCM_HubResetPort. */
+struct PsdReaddress {
+    struct Hook     pra_Hook;     /* first: the hook is the whole block */
+    struct PsdBase *pra_Base;
+    LONG            pra_IOErr;    /* RESET_DEVICE's result; 0 also if the hook never ran */
+};
+
+/*
+ * Called by the hub class in its task once the port reset has completed. The
+ * device answers at address 0 until RESET_DEVICE has put SET_ADDRESS on the
+ * wire, so hub.usbclass runs this under its address-0 lock: no other device
+ * may be enumerated meanwhile.
+ */
+static ULONG pReaddressHook(struct Hook *hook asm("a0"), struct PsdDevice *pd asm("a2"), APTR msg asm("a1"))
+{
+    struct PsdReaddress *pra = (struct PsdReaddress *) hook;
+    struct PsdBase *ps = pra->pra_Base;
+    struct UhcdResetDevice rdo;
+
+    (void) msg;
+    memset(&rdo, 0, sizeof(rdo));
+    rdo.rdo_DeviceHandle = pd->pd_Handle;
+    pra->pra_IOErr = pCtxDoOpOnDevice(ps, pd, NSCMD_USB_RESET_DEVICE, &rdo, sizeof(rdo));
+    if(pra->pra_IOErr) {
+        return FALSE;
+    }
+    psdDelayMS(CTX_SETADDRESS_RECOVERY_MS); /* RESET_DEVICE re-addressed it on the wire */
+    return TRUE;
+}
+
 /* /// "psdResetDevice()" */
 /**
  * psdResetDevice - reset a device without tearing it down
@@ -5626,7 +5657,7 @@ BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("
 {
     struct PsdUsbClass *puc;
     struct PsdDevice *hubpd;
-    struct UhcdResetDevice rdo;
+    struct PsdReaddress pra;
     APTR binding;
     struct MsgPort *mp;
     struct PsdPipe *pp;
@@ -5660,31 +5691,29 @@ BOOL (psdResetDevice)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("
         return FALSE;
     }
 
-    /* 1. hot-reset the port; the hub class owns the port and the method runs
-       in the hub task, so it cannot race that task's change processing */
+    /* 1+2. hot-reset the port, then re-address the preserved handle through
+       the hook. The hub class owns the port and runs both in its task, so
+       they cannot race that task's change processing, and a USB 2.0 hub
+       holds its address-0 lock across them (pReaddressHook) */
+    memset(&pra, 0, sizeof(pra));
+    pra.pra_Hook.h_Entry = (APTR) pReaddressHook;
+    pra.pra_Base = ps;
     if((binding = hubpd->pd_DevBinding) && (puc = hubpd->pd_ClsBinding)) {
-        res = usbDoMethod(UCM_HubResetPort, binding, pd);
+        res = usbDoMethod(UCM_HubResetPort, binding, pd, &pra.pra_Hook);
     }
     if(!res) {
         psdUnlockDevice(pd);
-        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                       "Port reset for '%s' failed.", pd->pd_ProductStr);
+        if(pra.pra_IOErr) {
+            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                           "RESET_DEVICE for '%s' failed: %s (%ld)",
+                           pd->pd_ProductStr,
+                           psdNumToStr(NTS_IOERR, pra.pra_IOErr, "unknown"), pra.pra_IOErr);
+        } else {
+            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                           "Port reset for '%s' failed.", pd->pd_ProductStr);
+        }
         return FALSE;
     }
-
-    /* 2. re-address the preserved handle */
-    memset(&rdo, 0, sizeof(rdo));
-    rdo.rdo_DeviceHandle = pd->pd_Handle;
-    ioerr = pCtxDoOpOnDevice(ps, pd, NSCMD_USB_RESET_DEVICE, &rdo, sizeof(rdo));
-    if(ioerr) {
-        psdUnlockDevice(pd);
-        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                       "RESET_DEVICE for '%s' failed: %s (%ld)",
-                       pd->pd_ProductStr,
-                       psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-        return FALSE;
-    }
-    psdDelayMS(CTX_SETADDRESS_RECOVERY_MS); /* RESET_DEVICE re-addressed it on the wire */
 
     /* 3. restore the configuration */
     res = FALSE;

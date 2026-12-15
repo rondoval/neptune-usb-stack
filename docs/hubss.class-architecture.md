@@ -44,7 +44,8 @@ first. `hub.usbclass` takes whatever is left, which is why `hub.usbclass` must n
 (hub doc §6, rule 8).
 
 `hubss.usbclass` uses the same library services as `hub.usbclass`. It takes part in **no** address-0
-serialisation: on a context HCD the controller assigns addresses atomically.
+serialisation: SuperSpeed traffic is routed to one port, so two devices waiting for their address
+never see each other's `SET_ADDRESS`.
 
 ---
 
@@ -76,7 +77,7 @@ mechanism has to be made in both files; that cost is accepted so that each class
 | Binds | any hub (catch-all) | SuperSpeed hubs on a context HCD |
 | Hub descriptor | USB 2.0 hub descriptor; prefers the multi-TT interface | SuperSpeed hub descriptor; adds the header-decode latency and hub delay |
 | Device speed | decoded from port status; split transactions for low/full speed behind a USB 2.0 hub | not decoded: every device on a SuperSpeed hub is SuperSpeed |
-| Address 0 | class-local lock on legacy HCDs | none |
+| Address 0 | class-local lock across port bring-up and hot reset | none |
 | Hub depth | not applicable | `SET_HUB_DEPTH` for every non-root hub |
 | Port status | USB 2.0 format | USB 3 format, with link state |
 | Reset | port reset | port reset; warm reset to recover a failed link |

@@ -1180,8 +1180,7 @@ struct NepClassHub * nAllocHub(void)
 
         nch->nch_IsRootHub = (parenthub ? FALSE : TRUE);
         nch->nch_IsUSB20 = ishighspeed;
-        /* context HCDs have no software-visible default-address phase, so
-           enumeration needs no address-0 serialization there */
+        /* only legacy HCDs snoop port-status replies; see the change loop */
         psdGetAttrs(PGA_HARDWARE, nch->nch_Hardware,
                     HA_ContextBackend, &ctxhw,
                     TAG_END);
@@ -1614,12 +1613,16 @@ struct PsdDevice * nConfigurePort(struct NepClassHub *nch, UWORD port)
     uhps.wPortStatus = 0xDEAD;
     uhps.wPortChange = 0xDA1A;
 
-    /* The whole port bring-up must own the default-address window: on
-       snooping legacy-backend HCDs even this first GET_PORT_STATUS reply can
-       re-arm a driver's port-to-SET_ADDRESS correlation, so it must not
-       interleave with another hub's enumeration. */
-    if(!nch->nch_CtxHardware) /* no default-address phase on context HCDs */
-        ObtainSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
+    /* The whole port bring-up must own the default-address window, on every
+       HCD kind. From the port reset until SET_ADDRESS the device answers at
+       address 0, and a USB 2.0 hub repeats downstream traffic to all its
+       enabled ports, so two devices in that window would both take one
+       SET_ADDRESS - sent by the stack on a legacy HCD, by the HCD in
+       CREATE_DEVICE on a context one. On snooping legacy HCDs even this first
+       GET_PORT_STATUS reply can re-arm a driver's port-to-SET_ADDRESS
+       correlation, so it must not interleave with another hub's enumeration
+       either. */
+    ObtainSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
     ioerr = nReadPortStatus(nch, port, &uhps);
     if(!ioerr)
     {
@@ -1742,8 +1745,7 @@ struct PsdDevice * nConfigurePort(struct NepClassHub *nch, UWORD port)
                                     psdFreePipe(pp);
                                     psdUnlockDevice(pd);
                                     psdSendEvent(EHMB_ADDDEVICE, pd, NULL);
-                                    if(!nch->nch_CtxHardware)
-                                        ReleaseSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
+                                    ReleaseSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
                                     nNotifyPeerTwinEvict(nch, port);
                                     return(pd);
                                 }
@@ -1834,8 +1836,7 @@ struct PsdDevice * nConfigurePort(struct NepClassHub *nch, UWORD port)
                        psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
         KPRINTF(1, ("GET_PORT_CONNECTION failed %ld.\n", ioerr));
     }
-    if(!nch->nch_CtxHardware)
-        ReleaseSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
+    ReleaseSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
     return(NULL);
 }
 /* \\\ */
@@ -1904,7 +1905,8 @@ void nHandleHubMethod(struct NepClassHub *nch, struct NepHubMsg *nhm)
             break;
 
         case UCM_HubResetPort:
-            nhm->nhm_Result = nHubResetPort(nch, (struct PsdDevice *) nhm->nhm_Params[1]);
+            nhm->nhm_Result = nHubResetPort(nch, (struct PsdDevice *) nhm->nhm_Params[1],
+                                            (struct Hook *) nhm->nhm_Params[2]);
             break;
 
     }
@@ -1959,17 +1961,13 @@ BOOL nHubSuspendDevice(struct NepClassHub *nch, struct PsdDevice *pd)
 }
 /* \\\ */
 
-/* /// "nHubResetPort()" */
+/* /// "nResetPortWire()" */
 /*
- * Hot-reset the port a bound downstream device sits on (UCM_HubResetPort,
- * the psdResetDevice() port-reset half).  Unlike nConfigurePort's reset this
- * neither allocates nor enumerates anything: the caller keeps the device and
- * re-addresses it through the HCD (NSCMD_USB_RESET_DEVICE).  Runs in the hub
- * task, so it cannot race this hub's own port-change processing; the change
- * bits are cleared before returning so the change loop never sees an
- * unexplained C_PORT_RESET.
+ * The wire half of nHubResetPort: reset the device's port and wait for it to
+ * come back enabled.  The change bits are cleared before returning so the
+ * change loop never sees an unexplained C_PORT_RESET.
  */
-BOOL nHubResetPort(struct NepClassHub *nch, struct PsdDevice *pd)
+static BOOL nResetPortWire(struct NepClassHub *nch, struct PsdDevice *pd)
 {
     struct UsbPortStatus uhps;
     ULONG num;
@@ -2034,6 +2032,29 @@ BOOL nHubResetPort(struct NepClassHub *nch, struct PsdDevice *pd)
     }
 
     return FALSE; /* not one of this hub's downstream devices */
+}
+/* \\\ */
+
+/* /// "nHubResetPort()" */
+/*
+ * Hot-reset the port a bound downstream device sits on and have the library
+ * re-address it (UCM_HubResetPort, from psdResetDevice()).  Unlike
+ * nConfigurePort's reset this neither allocates nor enumerates anything: the
+ * caller keeps the device, and its hook re-addresses the preserved handle
+ * (NSCMD_USB_RESET_DEVICE).  The device answers at address 0 from the reset
+ * until that re-address, so both run under the address-0 lock, as an
+ * enumeration does.  Runs in the hub task, so it cannot race this hub's own
+ * port-change processing.  TRUE only if both steps succeeded.
+ */
+BOOL nHubResetPort(struct NepClassHub *nch, struct PsdDevice *pd, struct Hook *readdress)
+{
+    struct NepHubBase *nh = nch->nch_HubBase;
+    BOOL res;
+
+    ObtainSemaphore(&nh->nh_Adr0Sema);
+    res = nResetPortWire(nch, pd) && CallHookPkt(readdress, pd, NULL);
+    ReleaseSemaphore(&nh->nh_Adr0Sema);
+    return res;
 }
 /* \\\ */
 
