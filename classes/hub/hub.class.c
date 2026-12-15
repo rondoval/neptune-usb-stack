@@ -15,6 +15,8 @@
  * defaults to UsbClsBase, a local in nNotifyPeerTwinEvict(). */
 #include <inline/neptune_class.h>
 
+#define ANSWER_TIMEOUT 1000 /* ms a device may take to answer whether it is still there */
+
 /* /// "Lib Stuff" */
 static const STRPTR libname = CLASS_NAME;
 static const STRPTR hubunknown = "unknown hub";
@@ -606,6 +608,92 @@ BOOL nConnectShadowDebounce(struct NepClassHub *nch, UWORD port)
 }
 /* \\\ */
 
+/* /// "nReadPortStatus()" */
+/* GET_PORT_STATUS, in the CPU's byte order */
+static LONG nReadPortStatus(struct NepClassHub *nch, UWORD port, struct UsbPortStatus *uhps)
+{
+    psdPipeSetup(nch->nch_EP0Pipe, URTF_IN|URTF_CLASS|URTF_OTHER,
+                 USR_GET_STATUS, 0, (ULONG) port);
+    LONG ioerr = psdDoPipe(nch->nch_EP0Pipe, uhps, sizeof(struct UsbPortStatus));
+
+    uhps->wPortStatus = AROS_WORD2LE(uhps->wPortStatus);
+    uhps->wPortChange = AROS_WORD2LE(uhps->wPortChange);
+    return(ioerr);
+}
+/* \\\ */
+
+/* /// "nTakePortChange()" */
+/* Read what changed at a port, acknowledge it, and say what the port is like now */
+static LONG nTakePortChange(struct NepClassHub *nch, UWORD port, struct UsbPortStatus *uhps)
+{
+    struct UsbPortStatus now;
+    LONG ioerr = nReadPortStatus(nch, port, uhps);
+
+    if(ioerr == UHIOERR_TIMEOUT)
+    {
+        /* a live hub that did not answer within the pipe's 1s NAK timeout is a
+           real transfer failure, not a disconnect: assume every change is
+           pending */
+        uhps->wPortStatus = 0;
+        uhps->wPortChange = 0xffff;
+        return(0);
+    }
+    nClearPortStatus(nch, port);
+    /* A device that came or went between the read and the clear has lost its
+       change bit to the clear, and the hub will not report it again: the status
+       has to be one from after the clear. */
+    if((!ioerr) && (uhps->wPortChange & UPCF_C_PORT_CONNECTION) &&
+       (!nReadPortStatus(nch, port, &now)))
+    {
+        uhps->wPortStatus = now.wPortStatus;
+    }
+    return(ioerr);
+}
+/* \\\ */
+
+/* /// "nDeviceAnswers()" */
+/* TRUE when a device still answers at its address */
+static BOOL nDeviceAnswers(struct NepClassHub *nch, struct PsdDevice *pd)
+{
+    UWORD devstatus;
+    struct PsdPipe *pp = psdAllocPipe(pd, nch->nch_TaskMsgPort, NULL);
+
+    if(!pp)
+    {
+        return(TRUE); /* out of memory says nothing about the device */
+    }
+    psdSetAttrs(PGA_PIPE, pp,
+                PPA_NakTimeout, TRUE,
+                PPA_NakTimeoutTime, ANSWER_TIMEOUT,
+                TAG_END);
+    psdPipeSetup(pp, URTF_IN|URTF_STANDARD|URTF_DEVICE, USR_GET_STATUS, 0, 0);
+    LONG ioerr = psdDoPipe(pp, &devstatus, sizeof(devstatus));
+    psdFreePipe(pp);
+    return(!ioerr); /* a stall is no answer: for a device that is gone its hub sends one */
+}
+/* \\\ */
+
+/* /// "nDeviceLeftPort()" */
+/* After a connection change: TRUE when the device known at the port is no longer
+ * there. A connected port does not say that it is: a device unplugged and
+ * plugged in again, or another one in its place, before this task came to look
+ * reads as connected, too. The port's enable goes with the device, and a USB 2.0
+ * port gets it back only from a reset. A SuperSpeed port enables itself, so there
+ * the device is asked: one that was just plugged in has lost its address. */
+static BOOL nDeviceLeftPort(struct NepClassHub *nch, struct PsdDevice *pd, UWORD portstatus)
+{
+    if((portstatus & (UPSF_PORT_CONNECTION|UPSF_PORT_ENABLE)) != (UPSF_PORT_CONNECTION|UPSF_PORT_ENABLE))
+    {
+        return(TRUE);
+    }
+    if(portstatus & UPSF_PORT_SUSPEND)
+    {
+        return(FALSE); /* still parked as we left it; asking would wake it */
+    }
+    return(!nDeviceAnswers(nch, pd));
+}
+/* \\\ */
+
 /* /// "nHubTask()" */
 void nHubTask()
 {
@@ -890,22 +978,7 @@ void nHubTask()
                                        windows. */
                                     if(!nch->nch_CtxHardware)
                                         ObtainSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
-                                    psdPipeSetup(nch->nch_EP0Pipe, URTF_IN|URTF_CLASS|URTF_OTHER,
-                                                 USR_GET_STATUS, 0, (ULONG) num);
-                                    ioerr = psdDoPipe(nch->nch_EP0Pipe, &uhps, sizeof(struct UsbPortStatus));
-                                    uhps.wPortStatus = AROS_WORD2LE(uhps.wPortStatus);
-                                    uhps.wPortChange = AROS_WORD2LE(uhps.wPortChange);
-                                    if(ioerr == UHIOERR_TIMEOUT)
-                                    {
-                                        /* a live hub that did not answer within the pipe's
-                                           1s NAK timeout is a real transfer failure, not a
-                                           disconnect: assume every change is pending */
-                                        uhps.wPortStatus = 0;
-                                        uhps.wPortChange = 0xffff;
-                                        ioerr = 0;
-                                    } else {
-                                        nClearPortStatus(nch, num);
-                                    }
+                                    ioerr = nTakePortChange(nch, num, &uhps);
                                     if(!nch->nch_CtxHardware)
                                         ReleaseSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
                                 }
@@ -991,7 +1064,7 @@ void nHubTask()
                                     if(uhps.wPortChange & UPCF_C_PORT_CONNECTION)
                                     {
                                         /* Remove device */
-                                        if((!(uhps.wPortStatus & UPSF_PORT_CONNECTION)) && pd)
+                                        if(pd && nDeviceLeftPort(nch, pd, uhps.wPortStatus))
                                         {
                                             psdSetAttrs(PGA_DEVICE, pd, DA_IsConnected, FALSE, TAG_END);
                                             psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
@@ -1547,11 +1620,7 @@ struct PsdDevice * nConfigurePort(struct NepClassHub *nch, UWORD port)
        interleave with another hub's enumeration. */
     if(!nch->nch_CtxHardware) /* no default-address phase on context HCDs */
         ObtainSemaphore(&nch->nch_HubBase->nh_Adr0Sema);
-    psdPipeSetup(nch->nch_EP0Pipe, URTF_IN|URTF_CLASS|URTF_OTHER,
-                 USR_GET_STATUS, UFS_PORT_CONNECTION, (ULONG) port);
-    ioerr = psdDoPipe(nch->nch_EP0Pipe, &uhps, sizeof(struct UsbPortStatus));
-    uhps.wPortStatus = AROS_WORD2LE(uhps.wPortStatus);
-    uhps.wPortChange = AROS_WORD2LE(uhps.wPortChange);
+    ioerr = nReadPortStatus(nch, port, &uhps);
     if(!ioerr)
     {
     	KPRINTF(2, ("Status 0x%04lx, change 0x%04lx\n", uhps.wPortStatus, uhps.wPortChange));
@@ -1617,11 +1686,7 @@ struct PsdDevice * nConfigurePort(struct NepClassHub *nch, UWORD port)
                     for(delayretries = 0; delayretries < 500; delayretries += delaytime)
                     {
                         psdDelayMS(delaytime);
-                        psdPipeSetup(nch->nch_EP0Pipe, URTF_IN|URTF_CLASS|URTF_OTHER,
-                                     USR_GET_STATUS, UFS_PORT_CONNECTION, (ULONG) port);
-                        ioerr = psdDoPipe(nch->nch_EP0Pipe, &uhps, sizeof(struct UsbPortStatus));
-                        uhps.wPortStatus = AROS_WORD2LE(uhps.wPortStatus);
-                        uhps.wPortChange = AROS_WORD2LE(uhps.wPortChange);
+                        ioerr = nReadPortStatus(nch, port, &uhps);
                         if(ioerr)
                         {
                             psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
@@ -1939,11 +2004,7 @@ BOOL nHubResetPort(struct NepClassHub *nch, struct PsdDevice *pd)
         {
             psdDelayMS(10);
 
-            psdPipeSetup(nch->nch_EP0Pipe, URTF_IN|URTF_CLASS|URTF_OTHER,
-                         USR_GET_STATUS, 0, num);
-            ioerr = psdDoPipe(nch->nch_EP0Pipe, &uhps, sizeof(struct UsbPortStatus));
-            uhps.wPortStatus = AROS_WORD2LE(uhps.wPortStatus);
-            uhps.wPortChange = AROS_WORD2LE(uhps.wPortChange);
+            ioerr = nReadPortStatus(nch, num, &uhps);
             if(ioerr)
             {
                 psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
