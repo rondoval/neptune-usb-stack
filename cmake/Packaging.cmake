@@ -159,8 +159,8 @@ if(NEPTUNE_BUILD_STAMP)
     set(BUILD_NOTICE
         "*** LOCAL DEVELOPMENT BUILD ${NEPTUNE_BUILD_STAMP}\n*** Not an official release.\n\n")
 endif()
-configure_file("${CMAKE_SOURCE_DIR}/dist/ReadMe.in" "${CMAKE_BINARY_DIR}/ReadMe" @ONLY)
-install(FILES "${CMAKE_BINARY_DIR}/ReadMe" DESTINATION .)
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/dist/ReadMe.in" "${CMAKE_CURRENT_BINARY_DIR}/ReadMe" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ReadMe" DESTINATION .)
 
 # Licensing in the drawer root: LICENSE is the full AROS Public License text;
 # LEGAL records the primary license + third-party attributions (lan78xx ISC, the
