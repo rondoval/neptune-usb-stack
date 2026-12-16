@@ -399,6 +399,112 @@ static void nRemoveDosNode(struct NepClassMS *ncm, struct DeviceNode *node)
 }
 /* \\\ */
 
+/* /// "nIsFATNode()" */
+/**
+ * nIsFATNode() - Tell whether a DOS device has the DosType the unit's FAT
+ * partitions are mounted with.
+ * @ncm: the unit the node rides on.
+ * @node: the node; in the DOS list or out of it.
+ *
+ * That DosType is the device's cdc_FATDosType, which the mounter gives its
+ * FAT partitions. It does not say which handler runs: one registered in
+ * FileSystem.resource for the DosType comes before cdc_FATFSName (fat95 by
+ * default), and a partition of an RDB may carry the DosType as well. The
+ * startup must be a real one, as for nDosEntryMatches().
+ *
+ * Return: TRUE if the node's environment has that DosType.
+ */
+static BOOL nIsFATNode(struct NepClassMS *ncm, struct DeviceNode *node)
+{
+    struct FileSysStartupMsg *fssm = BADDR(node->dn_Startup);
+
+    if((ULONG) fssm <= STARTUP_POINTER_MIN)
+    {
+        return FALSE;
+    }
+    struct DosEnvec *environment = BADDR(fssm->fssm_Environ);
+    if(!TypeOfMem(environment) ||
+       (environment->de_TableSize < DE_DOSTYPE) || (environment->de_TableSize >= ENVEC_TABLESIZE_LIMIT))
+    {
+        return FALSE;
+    }
+    return environment->de_DosType == ncm->ncm_CDC->cdc_FATDosType;
+}
+/* \\\ */
+
+/* /// "nDieUninhibited()" */
+/**
+ * nDieUninhibited() - Let an inhibited handler go and tell it to die, with
+ * both packets on its port before it sees either.
+ * @nh: the class base.
+ * @node: the node, out of the DOS list; its handler has a process and is
+ *        inhibited.
+ * @sent: set to whether the two packets went out; they do not when there is
+ *        no memory for them or for their reply port, and the handler is
+ *        inhibited as before then.
+ * @error: set to the handler's refusal of ACTION_DIE, or to
+ *         ERROR_NO_FREE_STORE if nothing was sent.
+ *
+ * For fat95, which refuses ACTION_DIE while it is inhibited (nRetireHandler()).
+ * Letting it go first would make it read the medium and mount the volume
+ * again, in the middle of an eject. It does not when an ACTION_DIE is already
+ * waiting on its port (its IdentifyDisk looks for one), so the two packets are
+ * queued under one Forbid(): without it the handler could take the first
+ * before the second is there. The replies come to a port of their own; a
+ * second message on the caller's pr_MsgPort would trip a later DoPkt(). The
+ * caller is a Process, as for every packet in this file.
+ *
+ * One gap is left to fat95's own order of work: a disk change it notices
+ * after it has taken the ACTION_DIE off its port, and before it looks at the
+ * packet, finds none queued and reads the medium once. The handler does not
+ * wait in between, and the tasks that signal a change run below it.
+ *
+ * Return: TRUE if the handler accepted ACTION_DIE; it then leaves on its own.
+ */
+static BOOL nDieUninhibited(struct NepMSBase *nh, struct DeviceNode *node, BOOL *sent, LONG *error)
+{
+    BOOL died = FALSE;
+    struct MsgPort *reply = CreateMsgPort();
+    struct DosPacket *letgo = AllocDosObject(DOS_STDPKT, NULL);
+    struct DosPacket *die = AllocDosObject(DOS_STDPKT, NULL);
+
+    *sent = FALSE;
+    *error = ERROR_NO_FREE_STORE;
+    if(reply && letgo && die)
+    {
+        *sent = TRUE;
+        letgo->dp_Type = ACTION_INHIBIT;
+        letgo->dp_Arg1 = DOSFALSE;
+        die->dp_Type = ACTION_DIE;
+
+        Forbid();
+        SendPkt(letgo, node->dn_Task, reply);
+        SendPkt(die, node->dn_Task, reply);
+        Permit();
+        for(ULONG pending = 2; pending; pending--)
+        {
+            WaitPort(reply);
+            GetMsg(reply);
+        }
+        died = (die->dp_Res1 != DOSFALSE);
+        *error = die->dp_Res2;
+    }
+    if(die)
+    {
+        FreeDosObject(DOS_STDPKT, die);
+    }
+    if(letgo)
+    {
+        FreeDosObject(DOS_STDPKT, letgo);
+    }
+    if(reply)
+    {
+        DeleteMsgPort(reply);
+    }
+    return died;
+}
+/* \\\ */
+
 /* /// "nRetireHandler()" */
 /**
  * nRetireHandler() - Shut down an unlisted node's handler and finish the node.
@@ -406,8 +512,19 @@ static void nRemoveDosNode(struct NepClassMS *ncm, struct DeviceNode *node)
  * @node: the node, out of the DOS list.
  * @inhibited: whether its handler is inhibited already.
  *
- * Packets fired blind, results ignored: there is nobody left to veto for. A
- * never-accessed handler has no process, and gets no packet.
+ * There is nobody left to veto for, so a refusal changes nothing here but
+ * the log. A never-accessed handler has no process, and gets no packet.
+ *
+ * A handler may refuse ACTION_DIE, and fat95 does while it is inhibited (5.1
+ * measured, 4.2 by its source): it answered ERROR_OBJECT_IN_USE, and every
+ * eject left one fat95 process behind, inhibited and out of the DOS list, with
+ * usbscsi.device still open. Such a handler of one of the unit's FAT devices
+ * (nIsFATNode()) is let go and told to die in one step (nDieUninhibited()).
+ * Only those, and only after that answer: any other filesystem let go would
+ * read a medium that an eject is taking away, or that is gone already
+ * (nUnmountPartition()). A handler that still refuses - it holds locks, or
+ * somebody else inhibited it too - is inhibited again and stays as it was
+ * before, idle until the next reboot.
  */
 static void nRetireHandler(struct NepClassMS *ncm, struct DeviceNode *node, BOOL inhibited)
 {
@@ -417,9 +534,31 @@ static void nRetireHandler(struct NepClassMS *ncm, struct DeviceNode *node, BOOL
     {
         if(!inhibited)
         {
-            DoPkt(node->dn_Task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0);
+            inhibited = (DoPkt(node->dn_Task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0) != DOSFALSE);
         }
-        DoPkt(node->dn_Task, ACTION_DIE, 0, 0, 0, 0, 0);
+        if(!DoPkt(node->dn_Task, ACTION_DIE, 0, 0, 0, 0, 0))
+        {
+            LONG error = IoErr();
+            BOOL died = FALSE;
+            BOOL tried = FALSE;
+
+            if(inhibited && (error == ERROR_OBJECT_IN_USE) && nIsFATNode(ncm, node))
+            {
+                died = nDieUninhibited(nh, node, &tried, &error);
+                if(tried && !died && node->dn_Task)
+                {
+                    /* let go, but still there: back to idle */
+                    DoPkt(node->dn_Task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0);
+                }
+            }
+            if(!died)
+            {
+                /* a warning only where this file knows the handler can end */
+                psdAddErrorMsg(tried ? RETURN_WARN : RETURN_OK, (STRPTR) libname,
+                               "%b: its filesystem did not end (error %ld).",
+                               node->dn_Name, error);
+            }
+        }
     }
     nRemoveDosNode(ncm, node);
 }
