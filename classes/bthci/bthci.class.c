@@ -39,7 +39,6 @@
 #define EXEC_BASE_NAME SysBase
 
 #define HCI_UTILITY_VERSION  39
-#define HCI_BROADCOM_VENDOR  0x0A5C   /* its controllers use a vendor class code on a standard HCI interface */
 #define HCI_VENDOR_CLASSCODE 0xFF
 
 static const char hciDescription[] = "Bluetooth controllers for a host stack, as " HCI_DEVICE_NAME;
@@ -217,8 +216,10 @@ static struct NepHciUnit *usbForceInterfaceBinding(struct NepHciBase *base, APTR
  * @base: the class base.
  * @interface: the interface offered (struct PsdInterface).
  *
- * The Bluetooth class codes, or Broadcom's vendor class code with the same
- * subclass and protocol; and the interface must have its three endpoints.
+ * The Bluetooth class codes, or the vendor class code with the same
+ * subclass and protocol, as Broadcom's controllers have under Broadcom's
+ * vendor ID and under the ID of whoever sells them (an ASUS USB-BT400 is
+ * 0B05:17CB); and the interface must have its three endpoints.
  *
  * Return: the unit, or NULL when the interface is not ours or the bind declined.
  */
@@ -226,24 +227,18 @@ static struct NepHciUnit *usbAttemptInterfaceBinding(struct NepHciBase *base, AP
 {
     struct ExecBase *SysBase = base->nh_SysBase;
     struct Library *ps = OpenLibrary(NEPTUNENAME, NEPTUNE_LIB_MIN_VERSION);
-    APTR config = NULL;
-    APTR device = NULL;
     IPTR code = 0;
     IPTR subclass = 0;
     IPTR protocol = 0;
-    IPTR vendor = 0;
 
     if(!ps)
     {
         return NULL;
     }
     psdGetAttrs(PGA_INTERFACE, interface, IFA_Class, &code, IFA_SubClass, &subclass, IFA_Protocol, &protocol,
-                IFA_Config, &config, TAG_END);
-    psdGetAttrs(PGA_CONFIG, config, CA_Device, &device, TAG_END);
-    psdGetAttrs(PGA_DEVICE, device, DA_VendorID, &vendor, TAG_END);
-    /* the Bluetooth class code, or Broadcom's vendor code in its place */
-    BOOL hciClass = code == BLUETOOTH_CLASSCODE ||
-                    (code == HCI_VENDOR_CLASSCODE && vendor == HCI_BROADCOM_VENDOR);
+                TAG_END);
+    /* the Bluetooth class code, or the vendor code in its place, whoever the vendor */
+    BOOL hciClass = code == BLUETOOTH_CLASSCODE || code == HCI_VENDOR_CLASSCODE;
     /* the HCI interface: the RF controller's programming interface */
     BOOL hciInterface = hciClass &&
                         subclass == BLUETOOTH_RF_SUBCLASS &&
