@@ -13,6 +13,10 @@ Neptune in it, build the ROM again with this release.
 * **A USB MIDI device that is unplugged and plugged back in carries MIDI again** in the programs
   linked to it, without linking them again. Programs can also link to a MIDI device before it is
   plugged in. This concerns `camdusbmidi.usbclass`.
+* **USB keyboards during boot and in the Early Startup menu,** and any keyboard set to
+  `bootkeyboard.usbclass`: a released modifier key is reported as released, two keys pressed at the
+  same moment both arrive, holding more keys than the keyboard can report no longer releases and
+  repeats them, and a keyboard with large reports no longer corrupts memory.
 
 ## For class authors
 

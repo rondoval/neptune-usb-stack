@@ -504,7 +504,6 @@ void nParseKeys(struct NepClassHid *nch, UBYTE *buf)
     BOOL keydown;
     BOOL keyup;
     BOOL bonuskey;
-    BOOL sentkey = FALSE;
 
     if(keyqual & 0x11) qualifier |= IEQUALIFIER_CONTROL;
     if(keyqual & 0x02) qualifier |= IEQUALIFIER_LSHIFT;
@@ -586,12 +585,16 @@ void nParseKeys(struct NepClassHid *nch, UBYTE *buf)
     /* HID usage 07:01 ErrorRollOver: more keys down than the keyboard can
        report, the key array is meaningless. Keep the previous state (as
        hid.class and Linux hid-core do); diffing it would release every held
-       key and press it again when it clears. */
+       key and press it again when it clears. The modifier byte still holds
+       (HID 1.11 Appendix C), so a rollover report reads as an unchanged key
+       array: no key events, but its modifier changes go out. */
+    const UBYTE *keys = buf;
     for(nkey = 2; nkey < 8; nkey++)
     {
         if(buf[nkey] == 0x01)
         {
-            return;
+            keys = nch->nch_OldKeyArray;
+            break;
         }
     }
     for(nkey = 2; nkey < 8; nkey++)
@@ -605,7 +608,7 @@ void nParseKeys(struct NepClassHid *nch, UBYTE *buf)
         keyup = TRUE;
         for(nkey2 = 2; nkey2 < 8; nkey2++)
         {
-            if(buf[nkey2] == keycode)
+            if(keys[nkey2] == keycode)
             {
                 keyup = FALSE;
                 break;
@@ -684,106 +687,16 @@ void nParseKeys(struct NepClassHid *nch, UBYTE *buf)
                 nch->nch_InpIOReq->io_Command = nch->nch_InpCmd;
                 DoIO((struct IORequest *) nch->nch_InpIOReq);
             }
-            sentkey = TRUE;
         }
 
     }
 
-    for(nkey = 2; nkey < 8; nkey++)
+    if(nch->nch_OldQualifier != qualifier)
     {
-        keycode = buf[nkey];
-        if(!keycode)
-        {
-            continue;
-        }
-        KPRINTF(1, ("Key down: %08lx\n", keycode));
-        /* Check, if key was there previously */
-        keydown = TRUE;
-        for(nkey2 = 2; nkey2 < 8; nkey2++)
-        {
-            if(nch->nch_OldKeyArray[nkey2] == keycode)
-            {
-                keydown = FALSE;
-                break;
-            }
-        }
-        if(keydown)
-        {
-            iecode = nch->nch_ClsBase->nh_CurrentCGC.cgc_ISAMap ? usbisakeymap[keycode] : usbkeymap[keycode];
-            if(!nch->nch_ClsBase->nh_CurrentCGC.cgc_ExtraEmulDisable)
-            {
-                switch(keycode)
-                {
-                    case 0x49: /* Insert */
-                        iecode = usbkeymap[0x19];
-                        qualifier |= IEQUALIFIER_RCOMMAND;
-                        break;
-                    case 0x4A: /* Pos 1 */
-                        iecode = usbkeymap[0x50];
-                        qualifier |= IEQUALIFIER_LSHIFT;
-                        break;
-                    case 0x4D: /* End */
-                        iecode = usbkeymap[0x4F];
-                        qualifier |= IEQUALIFIER_LSHIFT;
-                        break;
-                    case 0x4B: /* Page Up */
-                        iecode = usbkeymap[0x52];
-                        qualifier |= IEQUALIFIER_LSHIFT;
-                        break;
-                    case 0x4E: /* Page Down */
-                        iecode = usbkeymap[0x51];
-                        qualifier |= IEQUALIFIER_LSHIFT;
-                        break;
-                    case 0x48: /* Pause / Break */
-                        /* *** FIXME *** should be a vanilla key for keymapping compatibility */
-                        iecode = usbkeymap[0x06];
-                        qualifier |= IEQUALIFIER_CONTROL;
-                        break;
-                }
-            }
-            if(iecode == 0xff) /* no Amiga key for this usage */
-            {
-                continue;
-            }
-            if(keycode == 0x39) /* Caps Lock */
-            {
-                if(nch->nch_ClsBase->nh_CurrentCGC.cgc_CapsLock)
-                {
-                    nch->nch_CapsLock = !nch->nch_CapsLock;
-                } else {
-                    nch->nch_CapsLock = TRUE;
-                }
-                if(nch->nch_CapsLock)
-                {
-                    qualifier |= IEQUALIFIER_CAPSLOCK;
-                }
-            }
-
-            nch->nch_FakeEvent.ie_Class = IECLASS_RAWKEY;
-            nch->nch_FakeEvent.ie_SubClass = 0;
-            nch->nch_FakeEvent.ie_Code = iecode;
-            nch->nch_FakeEvent.ie_NextEvent = NULL;
-            nch->nch_FakeEvent.ie_Qualifier = qualifier;
-            nch->nch_InpIOReq->io_Data = &nch->nch_FakeEvent;
-            nch->nch_InpIOReq->io_Length = sizeof(struct InputEvent);
-            nch->nch_InpIOReq->io_Command = nch->nch_InpCmd;
-            DoIO((struct IORequest *) nch->nch_InpIOReq);
-            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev2DownCode = nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownCode;
-            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev2DownQual = nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownQual;
-            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownCode = iecode;
-            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownQual = qualifier;
-            sentkey = TRUE;
-            break;
-        }
-    }
-    /* copy old keymap */
-    for(nkey = 2; nkey < nch->nch_EP1PktSize; nkey++)
-    {
-        nch->nch_OldKeyArray[nkey] = buf[nkey];
-    }
-    if((!sentkey) && (nch->nch_OldQualifier != qualifier))
-    {
-        /* One event per modifier that changed, a released one as key up */
+        /* One event per modifier that changed, a released one as key up.
+           Sent whether or not keys changed in the same report, between the
+           key-ups and the key-downs: a modifier pressed with a key goes down
+           before it, one released with a key goes up after it. */
         static const struct { ULONG qual; UWORD code; } quals[] =
         {
             { IEQUALIFIER_LSHIFT,   0x60 }, { IEQUALIFIER_RSHIFT,   0x61 },
@@ -794,6 +707,13 @@ void nParseKeys(struct NepClassHid *nch, UBYTE *buf)
         ULONG changed = qualifier ^ nch->nch_OldQualifier;
         UWORD q;
 
+        if(nch->nch_ClsBase->nh_CurrentCGC.cgc_CapsLock)
+        {
+            /* Caps Lock as a toggle: only the Caps Lock key moves the lock,
+               and its own key events say so. Switching it off clears the bit
+               from the next report on, which must not send the key again. */
+            changed &= ~IEQUALIFIER_CAPSLOCK;
+        }
         for(q = 0; q < sizeof(quals) / sizeof(quals[0]); q++)
         {
             if(!(changed & quals[q].qual))
@@ -815,6 +735,103 @@ void nParseKeys(struct NepClassHid *nch, UBYTE *buf)
             nch->nch_InpIOReq->io_Command = nch->nch_InpCmd;
             DoIO((struct IORequest *) nch->nch_InpIOReq);
         }
+    }
+
+    for(nkey = 2; nkey < 8; nkey++)
+    {
+        keycode = keys[nkey];
+        if(!keycode)
+        {
+            continue;
+        }
+        KPRINTF(1, ("Key down: %08lx\n", keycode));
+        /* Check, if key was there previously */
+        keydown = TRUE;
+        for(nkey2 = 2; nkey2 < 8; nkey2++)
+        {
+            if(nch->nch_OldKeyArray[nkey2] == keycode)
+            {
+                keydown = FALSE;
+                break;
+            }
+        }
+        if(keydown)
+        {
+            /* This key's own event: the qualifier an emulated key adds must not
+               reach the next key of the report, nor the next report. */
+            ULONG eventqual = qualifier;
+
+            iecode = nch->nch_ClsBase->nh_CurrentCGC.cgc_ISAMap ? usbisakeymap[keycode] : usbkeymap[keycode];
+            if(!nch->nch_ClsBase->nh_CurrentCGC.cgc_ExtraEmulDisable)
+            {
+                switch(keycode)
+                {
+                    case 0x49: /* Insert */
+                        iecode = usbkeymap[0x19];
+                        eventqual |= IEQUALIFIER_RCOMMAND;
+                        break;
+                    case 0x4A: /* Pos 1 */
+                        iecode = usbkeymap[0x50];
+                        eventqual |= IEQUALIFIER_LSHIFT;
+                        break;
+                    case 0x4D: /* End */
+                        iecode = usbkeymap[0x4F];
+                        eventqual |= IEQUALIFIER_LSHIFT;
+                        break;
+                    case 0x4B: /* Page Up */
+                        iecode = usbkeymap[0x52];
+                        eventqual |= IEQUALIFIER_LSHIFT;
+                        break;
+                    case 0x4E: /* Page Down */
+                        iecode = usbkeymap[0x51];
+                        eventqual |= IEQUALIFIER_LSHIFT;
+                        break;
+                    case 0x48: /* Pause / Break */
+                        /* *** FIXME *** should be a vanilla key for keymapping compatibility */
+                        iecode = usbkeymap[0x06];
+                        eventqual |= IEQUALIFIER_CONTROL;
+                        break;
+                }
+            }
+            if(iecode == 0xff) /* no Amiga key for this usage */
+            {
+                continue;
+            }
+            if(keycode == 0x39) /* Caps Lock */
+            {
+                if(nch->nch_ClsBase->nh_CurrentCGC.cgc_CapsLock)
+                {
+                    nch->nch_CapsLock = !nch->nch_CapsLock;
+                } else {
+                    nch->nch_CapsLock = TRUE;
+                }
+                if(nch->nch_CapsLock)
+                {
+                    qualifier |= IEQUALIFIER_CAPSLOCK;
+                    eventqual |= IEQUALIFIER_CAPSLOCK;
+                }
+            }
+
+            nch->nch_FakeEvent.ie_Class = IECLASS_RAWKEY;
+            nch->nch_FakeEvent.ie_SubClass = 0;
+            nch->nch_FakeEvent.ie_Code = iecode;
+            nch->nch_FakeEvent.ie_NextEvent = NULL;
+            nch->nch_FakeEvent.ie_Qualifier = eventqual;
+            nch->nch_InpIOReq->io_Data = &nch->nch_FakeEvent;
+            nch->nch_InpIOReq->io_Length = sizeof(struct InputEvent);
+            nch->nch_InpIOReq->io_Command = nch->nch_InpCmd;
+            DoIO((struct IORequest *) nch->nch_InpIOReq);
+            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev2DownCode = nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownCode;
+            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev2DownQual = nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownQual;
+            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownCode = iecode;
+            nch->nch_FakeEvent.ie_position.ie_dead.ie_prev1DownQual = eventqual;
+        }
+    }
+    /* copy old keymap: the key array is bytes 2-7 of the boot report, whatever
+       the endpoint's packet size */
+    for(nkey = 2; nkey < 8; nkey++)
+    {
+        nch->nch_OldKeyArray[nkey] = keys[nkey];
     }
     nch->nch_OldQualifier = qualifier;
 
