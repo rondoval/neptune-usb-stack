@@ -93,6 +93,49 @@ struct NepClassMidi * usbAttemptInterfaceBinding(struct NepMidiBase *nh, struct 
 }
 /* \\\ */
 
+/* /// "nAttachPort()" */
+/**
+ * nAttachPort() - Hand an open port to the binding now carrying its driver id.
+ * @ca:  the open port
+ * @nch: the binding; its task moves the port's traffic from here on
+ *
+ * Call under Forbid(). A message the port was assembling when its device went
+ * is not resumed: data bytes are dropped until the next status byte, as a MIDI
+ * receiver joining mid-stream would.
+ */
+static void nAttachPort(struct CAMDAdapter *ca, struct NepClassMidi *nch)
+{
+    ca->ca_Binding = nch;
+    ca->ca_SigTask = nch->nch_Task;
+    ca->ca_SigMask = 1UL << nch->nch_TaskMsgPort->mp_SigBit;
+    ca->ca_TX.tx_State = USBMIDI_TX_UNKNOWN;
+}
+/* \\\ */
+
+/* /// "nAttachPorts()" */
+/**
+ * nAttachPorts() - Give a new binding the detached ports of its driver id.
+ * @nh:  the class base
+ * @nch: the binding, just put on nh_Bindings
+ *
+ * The ports were left by the device's last plug, or opened while it was away.
+ * Call under the same Forbid() that put the binding on nh_Bindings, so a port
+ * opening meanwhile either finds the binding or is taken over here.
+ */
+static void nAttachPorts(struct NepMidiBase *nh, struct NepClassMidi *nch)
+{
+    for(struct Node *node = nh->nh_Ports.lh_Head; node->ln_Succ; node = node->ln_Succ)
+    {
+        struct CAMDAdapter *ca = (struct CAMDAdapter *) node;
+
+        if(!ca->ca_Binding && !strcmp((char *) ca->ca_ID, (char *) nch->nch_ShortID))
+        {
+            nAttachPort(ca, nch);
+        }
+    }
+}
+/* \\\ */
+
 /* /// "nFindBinding()" */
 /* Return the binding with this id (Forbid() held by the caller), or NULL. */
 static struct NepClassMidi * nFindBinding(struct NepMidiBase *nh, STRPTR idstr)
@@ -191,6 +234,7 @@ struct NepClassMidi * usbForceInterfaceBinding(struct NepMidiBase *nh, struct Ps
                     nch->nch_ReadySigTask = NULL;
                     Forbid();
                     AddTail(&nh->nh_Bindings, &nch->nch_Node);
+                    nAttachPorts(nh, nch);
                     Permit();
 
                     psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
@@ -352,32 +396,65 @@ static struct CAMDAdapter * nFindPort(struct NepClassMidi *nch, UWORD port)
 }
 /* \\\ */
 
+/* /// "nFindIdPort()" */
+/**
+ * nFindIdPort() - Find an open port by driver id and port number.
+ * @nh:    the class base
+ * @idstr: the driver id
+ * @port:  the CAMD port number
+ *
+ * Call under Forbid(): usbCAMDClosePort frees ports.
+ *
+ * Return: the port, attached or not; NULL if it is not open
+ */
+static struct CAMDAdapter * nFindIdPort(struct NepMidiBase *nh, STRPTR idstr, UWORD port)
+{
+    for(struct Node *node = nh->nh_Ports.lh_Head; node->ln_Succ; node = node->ln_Succ)
+    {
+        struct CAMDAdapter *ca = (struct CAMDAdapter *) node;
+
+        if((ca->ca_PortNum == port) && !strcmp((char *) ca->ca_ID, (char *) idstr))
+        {
+            return ca;
+        }
+    }
+    return NULL;
+}
+/* \\\ */
+
 /* /// "usbCAMDOpenPort()" */
 /* Called by the driver's OpenPort: give CAMD port `port` of the device the driver file
-   `idstr` was written for a new struct CAMDAdapter on nh_Ports. NULL if the device is gone,
-   the port is beyond its cables or already open, or there is no memory. */
+   `idstr` was written for a new struct CAMDAdapter on nh_Ports. The device need not be
+   there: the port then opens detached, drops what it is sent, and the next binding with
+   this id takes it over (nAttachPorts), so a client can link to it and wait. camd opens no
+   port beyond the driver's NPorts, the device's cable count when the class wrote the file.
+   NULL if a present device has no such cable, the port is already open, or there is no
+   memory. */
 APTR (usbCAMDOpenPort)(APTR xmitfct asm("a0"), APTR recvfct asm("a1"), APTR userdata asm("a2"), STRPTR idstr asm("a3"), ULONG port asm("d0"), struct NepMidiBase * nh asm("a6"))
 {
     struct CAMDAdapter *slot;
     BOOL ok = FALSE;
 
     KPRINTF(10, ("Open Port %ld, ID=%s\n", port, idstr));
-    if((port >= CAMD_MAX_PORTS) || !(slot = AllocVec(sizeof(*slot), MEMF_PUBLIC|MEMF_CLEAR)))
+    if((port >= CAMD_MAX_PORTS) || (strlen((char *) idstr) >= CAMD_ID_SIZE) ||
+       !(slot = AllocVec(sizeof(*slot), MEMF_PUBLIC|MEMF_CLEAR)))
     {
         return NULL;
     }
+    strcpy((char *) slot->ca_ID, (char *) idstr);
+    slot->ca_PortNum = port;
+    slot->ca_TXFunc = (CAMDXmitFunc) xmitfct;
+    slot->ca_RXFunc = (CAMDRecvFunc) recvfct;
+    slot->ca_UserData = userdata;
+    /* ca_IsOpen stays FALSE: the driver sets it once its hooks are in */
     Forbid();
     struct NepClassMidi *nch = nFindBinding(nh, idstr);
-    if(nch && nch->nch_Task && (port < nch->nch_NumCables) && !nFindPort(nch, port))
+    if((!nch || (port < nch->nch_NumCables)) && !nFindIdPort(nh, idstr, port))
     {
-        slot->ca_Binding = nch;
-        slot->ca_PortNum = port;
-        slot->ca_SigTask = nch->nch_Task;
-        slot->ca_SigMask = 1UL << nch->nch_TaskMsgPort->mp_SigBit;
-        slot->ca_TXFunc = (CAMDXmitFunc) xmitfct;
-        slot->ca_RXFunc = (CAMDRecvFunc) recvfct;
-        slot->ca_UserData = userdata;
-        /* ca_IsOpen stays FALSE: the driver sets it once its hooks are in */
+        if(nch)
+        {
+            nAttachPort(slot, nch);
+        }
         AddTail(&nh->nh_Ports, &slot->ca_Node);
         ok = TRUE;
     }
@@ -824,9 +901,11 @@ struct NepClassMidi * nAllocMidi(void)
 /* \\\ */
 
 /* /// "nFreeMidi()" */
-/* Detach the binding's CAMD ports (the driver reads ca_SigTask under Forbid), pull what
-   camd still has queued for them so camd never waits on a driver that no longer transmits
-   (the driver drains later ActivateXmits of a detached port itself), then free the USB side. */
+/* Detach the binding's CAMD ports (the driver reads ca_SigTask under Forbid): they stay open
+   in camd until the next binding with their driver id takes them over (nAttachPorts). Pull
+   what camd still has queued for them so camd never waits on a driver that no longer
+   transmits (the driver drains later ActivateXmits of a detached port itself), then free the
+   USB side. */
 void nFreeMidi(struct NepClassMidi *nch)
 {
     UBYTE junk[TX_CHUNK];

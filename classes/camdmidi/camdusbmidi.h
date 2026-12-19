@@ -30,16 +30,25 @@ struct UsbMidiTx
  * number is 4 bits, so 16 covers any device. */
 #define CAMD_MAX_PORTS 16
 
+/* Room for a driver id with its NUL: the driver's name[], which camd matches against the
+ * file name in DEVS:Midi, the binding's nch_ShortID and an open port's ca_ID. */
+#define CAMD_ID_SIZE 32
+
 /* One open CAMD port, allocated by usbCAMDOpenPort and freed by usbCAMDClosePort only, so
- * the pointer the driver keeps stays valid across an unplug (which only detaches it). All
- * open ports of all devices are on nh_Ports. The list and the class-owned fields change
- * under Forbid(), and the class walks the list under Forbid(); the driver reads ca_SigTask
- * under Forbid() (camd's senders are tasks, camd.intro) and owns ca_IsOpen/ca_TXActive and
- * the two hooks. */
+ * the pointer the driver keeps stays valid across an unplug (which only detaches it). A
+ * port opens whether its device is there or not; a detached one waits for the next binding
+ * with its driver id, which takes it over, so the client linked to it carries MIDI again
+ * without linking anew. All open ports of all devices are on nh_Ports. The list and the
+ * class-owned fields change under Forbid(), and the class walks the list under Forbid();
+ * the driver reads ca_SigTask under Forbid() (camd's senders are tasks, camd.intro) and
+ * owns ca_IsOpen/ca_TXActive and the two hooks.
+ * camd keeps a driver it has loaded, and may load an earlier class's file before a device
+ * binds and the class rewrites it; that driver uses this layout's offsets, so new fields go
+ * at the end. */
 struct CAMDAdapter
 {
     struct Node         ca_Node;       /* on nh_Ports */
-    struct NepClassMidi *ca_Binding;   /* owning binding; NULL = device gone */
+    struct NepClassMidi *ca_Binding;   /* owning binding; NULL = device away (detached) */
     UBYTE               ca_IsOpen;     /* driver side ready: hooks valid, camd functions callable */
     UBYTE               ca_TXActive;   /* camd has output queued (ActivateXmit) until the end marker */
     UBYTE               ca_PortNum;    /* CAMD port number = USB-MIDI cable number */
@@ -51,6 +60,7 @@ struct CAMDAdapter
     struct Hook         ca_CAMDRXFunc; /* driver: deliver bytes to camd (a2 = bytes, a1 = count) */
     struct Hook         ca_CAMDTXFunc; /* driver: pull bytes from camd (a2 = buffer, a1 = max) -> count */
     struct UsbMidiTx    ca_TX;         /* USB-MIDI packetizer state (class side) */
+    UBYTE               ca_ID[CAMD_ID_SIZE]; /* driver id: which device's binding takes it over */
 };
 
 struct NepMidiBase
@@ -86,7 +96,7 @@ struct NepClassMidi
     UBYTE               nch_InCables;     /* embedded jacks on the IN endpoint (RX cables) */
     UBYTE               nch_OutCables;    /* embedded jacks on the OUT endpoint (TX cables) */
     UBYTE               nch_NumCables;    /* max of both = CAMD ports offered */
-    UBYTE               nch_ShortID[32];  /* generated ID string for driver */
+    UBYTE               nch_ShortID[CAMD_ID_SIZE]; /* generated ID string for driver */
 };
 
 #endif /* CAMDUSBMIDI_H */

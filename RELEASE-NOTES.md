@@ -10,6 +10,9 @@ Neptune in it, build the ROM again with this release.
 * **USB tethering (RNDIS, as Android phones offer it) no longer corrupts memory** when full-size
   packets are sent or received, and copes with devices that run one packet straight into the
   next. This was a fault in `rndis.usbclass`.
+* **A USB MIDI device that is unplugged and plugged back in carries MIDI again** in the programs
+  linked to it, without linking them again. Programs can also link to a MIDI device before it is
+  plugged in. This concerns `camdusbmidi.usbclass`.
 
 # Release notes - Neptune 6.5
 

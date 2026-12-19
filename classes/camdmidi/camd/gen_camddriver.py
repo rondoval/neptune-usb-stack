@@ -19,7 +19,7 @@ NAME = b'camdusbmidi'
 # Match the NUL terminator too: the driver's $VER cookie and the "camdusbmidi.usbclass" it opens
 # also spell the name, so a bare substring search can land on those instead of name[].
 NAME_Z = NAME + b'\x00'
-NAME_SIZE = 32   # sizeof(name[]) in camd_driver.c; the class strcpy()s ids of up to 31 chars
+NAME_SIZE = 32   # CAMD_ID_SIZE (camdusbmidi.h), sizeof(name[]) in camd_driver.c; ids of up to 31 chars
 NPORTS_MAX = 16  # CAMD_MAX_PORTS: the NPorts the table carries, the class patches the real count
 
 def main():

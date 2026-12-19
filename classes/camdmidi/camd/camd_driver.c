@@ -34,6 +34,24 @@
 #include "camdusbmidi.h"
 #include <neptune_version.h>
 
+#include <stddef.h>
+
+/* The fields of struct CAMDAdapter this driver reads stay where every driver built so far
+   reads them: camd keeps a driver it has loaded, and may load an earlier class's file, which
+   then works on the new class's adapters. A new field goes at the end (camdusbmidi.h). */
+#define CAMD_PINNED(field, offset) \
+    _Static_assert(offsetof(struct CAMDAdapter, field) == (offset), \
+                   #field " moved: drivers already written read it at offset " #offset)
+CAMD_PINNED(ca_IsOpen, 18);
+CAMD_PINNED(ca_TXActive, 19);
+CAMD_PINNED(ca_SigTask, 22);
+CAMD_PINNED(ca_SigMask, 26);
+CAMD_PINNED(ca_TXFunc, 30);
+CAMD_PINNED(ca_RXFunc, 34);
+CAMD_PINNED(ca_UserData, 38);
+CAMD_PINNED(ca_CAMDRXFunc, 42);
+CAMD_PINNED(ca_CAMDTXFunc, 62);
+
 extern BOOL Init(void);
 extern VOID Expunge(VOID);
 extern struct MidiPortData *OpenPort(struct MidiDeviceData *data asm("a3"), LONG portnum asm("d0"),
@@ -76,7 +94,7 @@ static struct MidiDeviceData MidiDeviceData __attribute__((used, section(".text.
 /* Patched by the class to the device's id (the file name camd matched us by); the room
    behind the initializer is what the class may use - gen_camddriver.py asserts it and
    finds it by this placeholder. */
-char name[32] = "camdusbmidi";
+char name[CAMD_ID_SIZE] = "camdusbmidi";
 char vers[] = NEP_VER("camdusbmidi") " CAMD MIDI driver";
 
 struct ExecBase *SysBase = NULL;
