@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(neptune VERSION 6.5 LANGUAGES C ASM)
+project(neptune VERSION 6.6 LANGUAGES C ASM)
 
 # Neptune also builds as one part of a bigger CMake project (add_subdirectory). Its own folders are
 # then PROJECT_SOURCE_DIR and PROJECT_BINARY_DIR, never CMAKE_SOURCE_DIR and CMAKE_BINARY_DIR, which

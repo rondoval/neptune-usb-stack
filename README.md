@@ -234,7 +234,7 @@ to AHI; a device's PCM modes still work.
 
 `neptune.library` **6.x** continues the numbering of the releases published as "Poseidon for
 AmigaOS", unrelated to Poseidon's own 4.x (Chris Hodges) and 5.x (AROS) lines. Every
-component carries the same version - **6.5** here; the classes and tools need
+component carries the same version - **6.6** here; the classes and tools need
 `neptune.library` 6 or newer.
 
 ## Licence and credits

@@ -1,3 +1,16 @@
+# Release notes - Neptune 6.6
+
+Everything in this archive reports version **6.6**, followed by the CPU it was built for.
+
+**Upgrading from 6.5:** run the installer and restart the Amiga. If your Kickstart ROM has
+Neptune in it, build the ROM again with this release.
+
+## Bug fixes
+
+* **USB tethering (RNDIS, as Android phones offer it) no longer corrupts memory** when full-size
+  packets are sent or received, and copes with devices that run one packet straight into the
+  next. This was a fault in `rndis.usbclass`.
+
 # Release notes - Neptune 6.5
 
 Everything in this archive reports version **6.5**, followed by the CPU it was built for.
