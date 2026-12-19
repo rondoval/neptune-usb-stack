@@ -14,6 +14,13 @@ Neptune in it, build the ROM again with this release.
   linked to it, without linking them again. Programs can also link to a MIDI device before it is
   plugged in. This concerns `camdusbmidi.usbclass`.
 
+## For class authors
+
+* **`psdAbortPipe()` may be called from any task,** not just the one that owns the pipe's reply
+  port, for example from `usbDoMethodA()` on the caller's task. On a legacy (V1/V2) controller
+  driver such a call needs one free signal while it runs; without one, the error is logged and the
+  pipe is not aborted.
+
 # Release notes - Neptune 6.5
 
 Everything in this archive reports version **6.5**, followed by the CPU it was built for.

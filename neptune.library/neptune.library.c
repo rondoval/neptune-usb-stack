@@ -6986,15 +6986,35 @@ void (psdAbortPipe)(struct PsdPipe * pp asm("a1"), struct PsdBase * ps asm("a6")
         return;
     }
     if((npp = psdAllocVec(sizeof(struct PsdPipe)))) {
-        //npp->pp_Msg.mn_Node.ln_Type = NT_MESSAGE;
+        /* The hardware task issues the AbortIO (after forwarding anything still
+           queued for it, so the abort meets the request on the wire) and replies
+           the shadow; this task waits for that reply on the port's signal. So the
+           port must be this task's: the pipe's own port is only when the class
+           aborts from its own task. Any other caller (a suspend from the prefs
+           or the idle sweep, say) waits on a port of its own. */
+        struct MsgPort *mp = pp->pp_MsgPort;
+        struct MsgPort *ownport = NULL;
+
+        if(((mp->mp_Flags & PF_ACTION) != PA_SIGNAL) || (mp->mp_SigTask != FindTask(NULL))) {
+            if(!(ownport = CreateMsgPort())) {
+                psdFreeVec(npp);
+                psdAddErrorMsg0(RETURN_FAIL, (STRPTR) libname,
+                                "No free signal to wait for a pipe abort; the pipe was not aborted.");
+                return;
+            }
+            mp = ownport;
+        }
         npp->pp_Device = pp->pp_Device;
-        npp->pp_MsgPort = npp->pp_Msg.mn_ReplyPort = pp->pp_MsgPort;
+        npp->pp_MsgPort = npp->pp_Msg.mn_ReplyPort = mp;
         npp->pp_Msg.mn_Length = sizeof(struct PsdPipe);
 
         npp->pp_AbortPipe = pp;
         PutMsg(&pp->pp_Device->pd_Hardware->phw_TaskMsgPort, &npp->pp_Msg);
         pWaitPipeUnscored(npp, ps);   /* not psdWaitPipe(): the shadow must not score */
         psdFreeVec(npp);
+        if(ownport) {
+            DeleteMsgPort(ownport);
+        }
     }
 }
 /* \\\ */

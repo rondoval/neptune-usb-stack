@@ -763,6 +763,13 @@ psdClearEndpointHalt
 
         If a request is already completed, no action will be taken.
 
+        Any task may call psdAbortPipe(), not just the one that owns the
+        pipe's reply port: a class may abort its pipe from usbDoMethodA(),
+        on the caller's task. The pipe's reply still goes to its own port.
+        On a legacy (V1/V2) controller driver a call from another task needs
+        one free signal for the duration of the call; without one, the error
+        is logged and the pipe is not aborted.
+
    INPUTS
         pp - pointer to pipe to abort.
 
