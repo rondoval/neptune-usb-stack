@@ -964,7 +964,10 @@ void nRawWrapTask()
                                         ncp->ncp_ReadPending = ioreq;
                                         psdSendPipe(ncp->ncp_EPInPipe, &((UBYTE *)ioreq->io_Data)[ioreq->io_Actual], len & (~(ncp->ncp_EPInMaxPktSize-1)));
                                     }
-                                } else {
+                                } else if(!ncp->ncp_ReadPending) {
+                                    /* like the direct read above: a wake-up while a transfer
+                                       is in flight (a write, another request) must not send
+                                       the pipe again */
                                     psdSendPipe(ncp->ncp_EPInPipe, &ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset], ncp->ncp_EPInMaxPktSize);
                                     ncp->ncp_ReadPending = (struct IOStdReq *) -1;
                                 }
