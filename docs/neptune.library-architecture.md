@@ -398,21 +398,39 @@ flowchart TD
     S["unbound, class scan not inhibited"] --> P{"an interface binding exists?"}
     P -->|"yes"| PIN["that configuration is pinned"]
     P -->|"no"| F{"forced device binding?"}
-    F -->|"yes"| FD["UCM_ForceDeviceBinding to the named class, stop"]
-    F -->|"no"| CFG
-    PIN --> CFG["each eligible configuration: select it on the wire if needed"]
-    CFG --> IF["each unbound interface: offer the active alternate, then each inactive one, to every class in priority order"]
+    F -->|"none"| FI
+    F -->|"taken"| E
+    F -->|"refused"| OWN["only the forced class is offered the interfaces"]
+    PIN --> FI
+    OWN --> FI["forced interface bindings: each such interface to its class"]
+    FI --> T["the next binding-priority tier, highest first"]
+    T --> IF["each eligible configuration, the current one first, selected on the wire if needed: each unbound interface, its active alternate, then each inactive one, to the tier's classes"]
     IF -->|"accepted"| SW["psdSetAltInterface to it, on failure release and try the next alternate"]
-    IF --> D{"no interface bound?"}
+    IF --> D{"no interface bound, no class forced on the device?"}
     SW --> D
-    D -->|"yes"| DEV["UCM_AttemptDeviceBinding in priority order"]
-    D -->|"no"| E
-    DEV --> E["bound: UCM_HubClassScan - a hub's task scans its ports"]
+    D -->|"yes"| DEV["UCM_AttemptDeviceBinding to the tier's classes"]
+    D -->|"no"| T
+    DEV -->|"declined"| T
+    DEV -->|"taken"| E
+    T -->|"no tier left"| R["a class forced on the device that bound nothing: asked for it once more, a refusal reported"]
+    R --> E["bound to the device: UCM_HubClassScan - a hub's task scans its ports"]
 ```
 
-- **Priority.** Classes are sorted by `UCCA_Priority`, so a specific class gets first refusal before
-  a generic one. A forced binding (`psdSetForcedBinding`, stored by device and interface id) offers
-  the device or interface only to the named class, with `UCM_Force*`.
+- **Priority tiers.** Classes are sorted by `UCCA_Priority`, and the scan offers them one priority
+  at a time: a tier's classes are offered every unbound interface of every eligible configuration,
+  then the device as a whole if no interface is bound, before a lower tier sees anything. So a
+  device class beats an interface class of a lower priority (`cdceth` before `rndis` on an RNDIS +
+  ECM gadget, `asixeth` before `rawwrap`'s BindVendor, `egalaxtouch` before `bootmouse`), and an
+  interface a higher-priority class takes in another configuration beats the current one's.
+  Within a tier, interfaces come first.
+- **Forced bindings.** A forced binding (`psdSetForcedBinding`, stored by device and interface id)
+  offers the device or interface only to the named class, with `UCM_Force*`, before any tier. A
+  class forced on the device that takes no device binding is the only class offered the device's
+  interfaces; if it binds none, it is asked for the device once more and its refusal reported.
+- **Configuration switches.** A tier starts with the current configuration and switches at most once
+  to each other one, and none once an interface is bound, so a device of one configuration is never
+  switched. A configuration the device refuses is not asked for again in the same scan. The suite
+  `neptune.library/tests/` checks these rules on the scan's own code.
 - **Probing is descriptor-only.** Classes decide from the parsed tree; the wire switches once, to
   the accepted alternate, so the probe loop walks a stable list and needs no restore.
 - **A suspended device is woken before it is offered.** A class may bind on a task of its own

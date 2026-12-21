@@ -31,6 +31,11 @@ Neptune in it, build the ROM again with this release.
   or overwrites memory.
 * **`USBSonixcam` shows every image the camera sends.** It lost at least every other one, because
   it saw the end of an image only once the next one had begun.
+* **A USB device goes to the class made for it when a more general class would also take it.** A
+  device that offers both RNDIS and CDC Ethernet, as Linux USB gadgets do, is driven by
+  `cdceth.usbclass`; an ASIX network adapter by `asixeth.usbclass` when `rawwrap.usbclass` is set
+  to bind vendor-specific interfaces; an eGalax touch screen by `egalaxtouch.usbclass` where
+  `bootmouse.usbclass` took it.
 
 ## For class authors
 
@@ -42,6 +47,11 @@ Neptune in it, build the ROM again with this release.
   The controller driver refuses to remove the handler of a running stream, so it went on calling
   the hooks of a handler that was freed. Calling `psdStopRTIso()` first, as every class in Neptune
   does, is still the way to stop a stream.
+* **`UCCA_Priority` ranks a class across the whole device.** The class scan offers a device to the
+  classes one priority at a time: every unbound interface, in every configuration, then the device
+  as a whole. A class that binds the device is asked before a class of lower priority that binds
+  interfaces, and the device is switched to another configuration for a class of higher priority.
+  Forced bindings still come first.
 
 # Release notes - Neptune 6.5
 

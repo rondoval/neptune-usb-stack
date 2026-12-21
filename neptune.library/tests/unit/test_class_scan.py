@@ -29,6 +29,36 @@ def script(*parts):
     return ''.join(textwrap.dedent(part).strip() + '\n' for part in parts) + 'scan\n'
 
 
+def test_cdc_ethernet_class_takes_a_gadget_before_rndis_takes_its_interface(scan):
+    """cdceth takes a device that has a CDC Ethernet interface in any configuration, as a whole; on the gadget
+    its priority, 0, puts it before rndis (-100), which would take the current configuration's RNDIS
+    interface."""
+    result = scan.run(script('''
+        class rndis -100 interface e0 01 03
+        class cdceth 0 holding 02 06 *
+    ''', RNDIS_ECM_GADGET))
+    assert result.bindings() == {'device': 'cdceth'}
+    assert result.asked('rndis') == []
+
+
+def test_interface_class_in_another_configuration_beats_a_lower_tier_one(scan):
+    """A vendor-specific interface in the current configuration would go to rawwrap (-110); cdcacm (1) takes
+    the ACM interface of configuration 2, so the scan switches there and binds that."""
+    result = scan.run(script('''
+        class rawwrap -110 interface ff * *
+        class cdcacm 1 interface 02 02 01
+        device 1234 5678
+        config 1
+        interface 0 0 ff 00 00
+        config 2
+        interface 0 0 02 02 01
+        interface 1 0 0a 00 00
+    '''))
+    assert result.bindings() == {'2.0.0': 'cdcacm'}
+    assert result.config_switches() == ['2']
+    assert result.asked('rawwrap') == ['2.1.0 no']
+
+
 def test_rndis_binds_the_gadget_without_a_cdc_ethernet_class(scan):
     """With cdceth not loaded, the RNDIS configuration is the one bound."""
     result = scan.run(script('''
@@ -36,6 +66,35 @@ def test_rndis_binds_the_gadget_without_a_cdc_ethernet_class(scan):
         class hid 0 interface 03 * *
     ''', RNDIS_ECM_GADGET))
     assert result.bindings() == {'1.0.0': 'rndis'}
+
+
+def test_device_class_beats_a_lower_tier_interface_class(scan):
+    """An ASIX dongle's vendor-specific interface would go to rawwrap (BindVendor); asixeth, a device class of
+    higher priority, is asked for the device before rawwrap sees an interface, and is told to scan its ports."""
+    result = scan.run(script('''
+        class rawwrap -110 interface ff * *
+        class asixeth 0 device 0b95
+        device 0b95 7720
+        config 1
+        interface 0 0 ff ff 00
+    '''))
+    assert result.bindings() == {'device': 'asixeth'}
+    assert result.asked('rawwrap') == []
+    assert 'hubscan asixeth' in result.lines
+
+
+def test_touchscreen_device_class_beats_the_boot_mouse_fallback(scan):
+    """An eGalax touchscreen reports a boot mouse interface: without hid, egalaxtouch, a device class of
+    priority 0, takes it before bootmouse (-100) is offered the interface."""
+    result = scan.run(script('''
+        class bootmouse -100 interface 03 01 02
+        class egalaxtouch 0 device 0eef
+        device 0eef 0001
+        config 1
+        interface 0 0 03 01 02
+    '''))
+    assert result.bindings() == {'device': 'egalaxtouch'}
+    assert result.asked('bootmouse') == []
 
 
 def test_within_a_tier_interfaces_come_before_the_device(scan):

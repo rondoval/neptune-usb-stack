@@ -8631,18 +8631,388 @@ static void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd)
 }
 /* \\\ */
 
+/* /// "struct PsdScan" */
+/* One class scan of a device (psdHubClassScan()): what its passes share. */
+struct PsdScan
+{
+    struct PsdBase     *ps;
+    struct PsdDevice   *pd;               /* the device, write-locked */
+    struct PsdPipe     *pp;               /* its control pipe: configuration and alternate switches */
+    UWORD               boundcfg;         /* the configuration the interface bindings fix; 0: none bound */
+    BOOL                forcedpass;       /* interfaces go only to the classes the user forced on them */
+    ULONG               badcfgs;          /* bit n: configuration n could not be set (n < 32) */
+    STRPTR              devowner;         /* the class forced on the device, when it took no device binding */
+    UBYTE               ownerbuf[64];     /* an interface's forced class, a copy (pCopyForcedBinding) */
+    UBYTE               devownerbuf[64];  /* devowner's copy */
+};
+/* \\\ */
+
+/* /// "pFindMainInterface()" */
+/**
+ * pFindMainInterface - find the active setting of an interface
+ * @pc: the configuration
+ * @ifnum: the interface number
+ *
+ * Return: the interface in the configuration's main list, NULL if it has none of that number
+ */
+static struct PsdInterface * pFindMainInterface(struct PsdConfig *pc, UWORD ifnum)
+{
+    struct PsdInterface *pif;
+
+    ForeachNode(&pc->pc_Interfaces, pif) {
+        if(pif->pif_IfNum == ifnum) {
+            return pif;
+        }
+    }
+    return NULL;
+}
+/* \\\ */
+
+/* /// "pTakeInterfaceBinding()" */
+/**
+ * pTakeInterfaceBinding - make a class's interface binding the device's
+ * @scan: the scan
+ * @pc: the configuration, the device's current one
+ * @pif: the interface setting the class accepted
+ * @puc: the class
+ * @binding: what its bind method returned
+ *
+ * The accepted alternate becomes the active one first: the wire SET_INTERFACE
+ * and the interface tree resorted, nothing if it is active already.  If that
+ * fails, the class lets go again and the next alternate is tried.
+ *
+ * Return: TRUE if the binding stands
+ */
+static BOOL pTakeInterfaceBinding(struct PsdScan *scan, struct PsdConfig *pc, struct PsdInterface *pif,
+                                  struct PsdUsbClass *puc, APTR binding)
+{
+    struct PsdBase *ps = scan->ps;
+    struct PsdInterface *mainif;
+    UWORD ifnum = pif->pif_IfNum;
+
+    if(!psdSetAltInterface(scan->pp, pif)) {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Could not switch %s to alt %ld for binding, skipping alternate.",
+                       scan->pd->pd_ProductStr, pif->pif_Alternate);
+        usbDoMethod(UCM_ReleaseInterfaceBinding, binding);
+        return FALSE;
+    }
+    Forbid();
+    /* the accepted alternate, now in the main interface list */
+    mainif = pFindMainInterface(pc, ifnum);
+    if(!mainif) {
+        Permit();
+        KPRINTF(5, ("Interface list walk fell off the end!\n"));
+        psdAddErrorMsg0(RETURN_FAIL, (STRPTR) libname, "Interface list walk failed; giving up.");
+        usbDoMethod(UCM_ReleaseInterfaceBinding, binding);
+        return FALSE;
+    }
+    mainif->pif_IfBinding = binding;
+    mainif->pif_ClsBinding = puc;
+    scan->boundcfg = pc->pc_CfgNum;
+    puc->puc_UseCnt++;
+    psdSendEvent(EHMB_ADDBINDING, scan->pd, NULL);
+    Permit();
+    return TRUE;
+}
+/* \\\ */
+
+/* /// "pAskClassForInterface()" */
+/**
+ * pAskClassForInterface - offer one interface setting to one class
+ * @scan: the scan
+ * @pif: the interface setting
+ * @owner: the class the user forced on it, NULL if none
+ * @puc: the class
+ *
+ * The forced pass offers a setting only to the class forced on it.  A tier
+ * pass leaves such settings out, and with a class forced on the device asks
+ * that class alone, which chooses the interfaces that are its own.
+ *
+ * Return: the class's binding, NULL if it was not asked or declined
+ */
+static APTR pAskClassForInterface(struct PsdScan *scan, struct PsdInterface *pif, STRPTR owner,
+                                  struct PsdUsbClass *puc)
+{
+    struct PsdBase *ps = scan->ps;
+    APTR binding;
+
+    if(scan->forcedpass) {
+        if(!owner || strcmp(owner, puc->puc_ClassName)) {
+            return NULL;
+        }
+        binding = (APTR) usbDoMethod(UCM_ForceInterfaceBinding, pif);
+        if(!binding) {
+            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                           "Forced interface binding of %s to %s failed.", scan->pd->pd_ProductStr, owner);
+        }
+        return binding;
+    }
+    if(owner) {
+        return NULL;
+    }
+    if(scan->devowner && strcmp((const char *) scan->devowner, puc->puc_ClassName)) {
+        return NULL;
+    }
+    return (APTR) usbDoMethod(UCM_AttemptInterfaceBinding, pif);
+}
+/* \\\ */
+
+/* /// "pOfferAlternates()" */
+/**
+ * pOfferAlternates - offer an unbound interface, alternates included, to a run of classes
+ * @scan: the scan
+ * @pc: the configuration, the device's current one
+ * @firstpif: the interface's active setting
+ * @first: the run's first class
+ * @end: the class after the run, NULL for the rest of the list
+ *
+ * The active setting first, then the inactive ones, WITHOUT switching the
+ * wire per probe: the classes decide from the parsed descriptors, and the
+ * accepted alternate is switched to exactly once.  While probing, the
+ * interface tree stays untouched, so the walk is simply @firstpif followed by
+ * its pif_AlterIfs list.  Without a binding the wire was never switched.
+ *
+ * Return: TRUE if a class bound the interface
+ */
+static BOOL pOfferAlternates(struct PsdScan *scan, struct PsdConfig *pc, struct PsdInterface *firstpif,
+                             struct PsdUsbClass *first, struct PsdUsbClass *end)
+{
+    struct PsdBase *ps = scan->ps;
+    struct PsdInterface *pif = firstpif;
+    struct PsdUsbClass *puc;
+    STRPTR owner;
+    APTR binding;
+
+    do {
+        owner = pCopyForcedBinding(ps, scan->pd->pd_IDString, pif->pif_IDString,
+                                   scan->ownerbuf, sizeof(scan->ownerbuf));
+        for(puc = first; (puc != end) && puc->puc_Node.ln_Succ;
+            puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ) {
+            if((binding = pAskClassForInterface(scan, pif, owner, puc))) {
+                if(pTakeInterfaceBinding(scan, pc, pif, puc, binding)) {
+                    return TRUE;
+                }
+                break; /* that alternate cannot be switched to: the next one */
+            }
+        }
+        /* the next inactive alternate of the ORIGINAL main interface */
+        pif = (pif == firstpif) ? (struct PsdInterface *) firstpif->pif_AlterIfs.lh_Head
+                                : (struct PsdInterface *) pif->pif_Node.ln_Succ;
+    } while(pif->pif_Node.ln_Succ);
+    return FALSE;
+}
+/* \\\ */
+
+/* /// "pHasForcedInterface()" */
+/**
+ * pHasForcedInterface - test whether the user forced a class on an unbound interface of a configuration
+ * @scan: the scan
+ * @pc: the configuration
+ *
+ * Return: TRUE if a setting of one of its unbound interfaces has a forced class
+ */
+static BOOL pHasForcedInterface(struct PsdScan *scan, struct PsdConfig *pc)
+{
+    struct PsdInterface *pif;
+    struct PsdInterface *altif;
+    UBYTE buf[64];
+
+    ForeachNode(&pc->pc_Interfaces, pif) {
+        if(pif->pif_IfBinding) {
+            continue;
+        }
+        if(pCopyForcedBinding(scan->ps, scan->pd->pd_IDString, pif->pif_IDString, buf, sizeof(buf))) {
+            return TRUE;
+        }
+        ForeachNode(&pif->pif_AlterIfs, altif) {
+            if(pCopyForcedBinding(scan->ps, scan->pd->pd_IDString, altif->pif_IDString, buf, sizeof(buf))) {
+                return TRUE;
+            }
+        }
+    }
+    return FALSE;
+}
+/* \\\ */
+
+/* /// "pSelectConfig()" */
+/**
+ * pSelectConfig - make a configuration the device's current one for a pass
+ * @scan: the scan
+ * @pc: the configuration
+ *
+ * A configuration that may not take a binding is left out: another one is
+ * fixed by the interface bindings, or the forced pass has nothing forced in
+ * it.  One the device refused is not asked for again in the same scan.
+ *
+ * Return: TRUE if @pc is the current configuration and its interfaces can be offered
+ */
+static BOOL pSelectConfig(struct PsdScan *scan, struct PsdConfig *pc)
+{
+    struct PsdBase *ps = scan->ps;
+    struct PsdDevice *pd = scan->pd;
+    ULONG cfgbit = (pc->pc_CfgNum < 32) ? (1UL << pc->pc_CfgNum) : 0;
+
+    if(scan->boundcfg && (scan->boundcfg != pc->pc_CfgNum)) {
+        return FALSE;
+    }
+    if(scan->forcedpass && !pHasForcedInterface(scan, pc)) {
+        return FALSE;
+    }
+    if(pd->pd_CurrCfg == pc->pc_CfgNum) {
+        return TRUE;
+    }
+    if(scan->badcfgs & cfgbit) {
+        return FALSE;
+    }
+    psdSetDeviceConfig(scan->pp, pc->pc_CfgNum);
+    if(pd->pd_CurrCfg == pc->pc_CfgNum) {
+        return TRUE;
+    }
+    scan->badcfgs |= cfgbit;
+    return FALSE;
+}
+/* \\\ */
+
+/* /// "pOfferConfig()" */
+/**
+ * pOfferConfig - offer the unbound interfaces of one configuration to a run of classes
+ * @scan: the scan
+ * @pc: the configuration; made the current one first (pSelectConfig())
+ * @first: the run's first class
+ * @end: the class after the run, NULL for the rest of the list
+ */
+static void pOfferConfig(struct PsdScan *scan, struct PsdConfig *pc, struct PsdUsbClass *first,
+                         struct PsdUsbClass *end)
+{
+    struct PsdInterface *pif;
+    UWORD ifnum;
+
+    if(!pSelectConfig(scan, pc)) {
+        return;
+    }
+    KPRINTF(5, ("  Config %ld\n", pc->pc_CfgNum));
+    for(pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head; pif->pif_Node.ln_Succ;
+        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ) {
+        if(pif->pif_IfBinding) {
+            continue;
+        }
+        KPRINTF(5, ("    Interface %ld\n", pif->pif_IfNum));
+        ifnum = pif->pif_IfNum;
+        pOfferAlternates(scan, pc, pif, first, end);
+        /* a binding resorts the tree: go on from the interface's active setting */
+        if(!(pif = pFindMainInterface(pc, ifnum))) {
+            return;
+        }
+    }
+}
+/* \\\ */
+
+/* /// "pOfferInterfaces()" */
+/**
+ * pOfferInterfaces - offer the unbound interfaces of every configuration to a run of classes
+ * @scan: the scan
+ * @first: the run's first class
+ * @end: the class after the run, NULL for the rest of the list
+ *
+ * The device's current configuration comes first and the others follow in
+ * their order, so a pass that binds in the current one switches nothing.
+ */
+static void pOfferInterfaces(struct PsdScan *scan, struct PsdUsbClass *first, struct PsdUsbClass *end)
+{
+    struct PsdConfig *pc;
+    UWORD curcfg = scan->pd->pd_CurrCfg;
+
+    ForeachNode(&scan->pd->pd_Configs, pc) {
+        if(pc->pc_CfgNum == curcfg) {
+            pOfferConfig(scan, pc, first, end);
+        }
+    }
+    ForeachNode(&scan->pd->pd_Configs, pc) {
+        if(pc->pc_CfgNum != curcfg) {
+            pOfferConfig(scan, pc, first, end);
+        }
+    }
+}
+/* \\\ */
+
+/* /// "pOfferDevice()" */
+/**
+ * pOfferDevice - offer the device as a whole to a run of classes
+ * @scan: the scan
+ * @first: the run's first class
+ * @end: the class after the run, NULL for the rest of the list
+ *
+ * Only while no interface of it is bound, and no class is forced on it.
+ *
+ * Return: TRUE if a class bound the device
+ */
+static BOOL pOfferDevice(struct PsdScan *scan, struct PsdUsbClass *first, struct PsdUsbClass *end)
+{
+    struct PsdBase *ps = scan->ps;
+    struct PsdDevice *pd = scan->pd;
+    struct PsdUsbClass *puc;
+    APTR binding;
+
+    if(scan->boundcfg || scan->devowner) {
+        return FALSE;
+    }
+    for(puc = first; (puc != end) && puc->puc_Node.ln_Succ; puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ) {
+        if((binding = (APTR) usbDoMethod(UCM_AttemptDeviceBinding, pd))) {
+            pd->pd_DevBinding = binding;
+            pd->pd_ClsBinding = puc;
+            puc->puc_UseCnt++;
+            psdSendEvent(EHMB_ADDBINDING, pd, NULL);
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+/* \\\ */
+
+/* /// "pTierEnd()" */
+/**
+ * pTierEnd - find the end of a binding-priority tier
+ * @first: the tier's first class
+ *
+ * The class list is kept in binding priority order (UCCA_Priority, Enqueue()).
+ *
+ * Return: the first class of a lower priority, or the list's tail node
+ */
+static struct PsdUsbClass * pTierEnd(struct PsdUsbClass *first)
+{
+    struct PsdUsbClass *puc = first;
+
+    while(puc->puc_Node.ln_Succ && (puc->puc_Node.ln_Pri == first->puc_Node.ln_Pri)) {
+        puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
+    }
+    return puc;
+}
+/* \\\ */
+
 /* /// "psdHubClassScan()" */
 /**
  * psdHubClassScan - offer a device to the classes
  * @pd: the device (A0)
  * @ps: library base (A6)
  *
- * In this order: the class the user forced on the device, then every unbound
- * interface to the classes by priority, its alternates included, and last the
- * device as a whole if no interface is bound.  With an interface bound already,
- * the configuration stays, and only its other interfaces are offered.  A
- * sleeping device is woken first if it has something to offer.  If a hub is
- * bound, its class is told to scan the devices behind it.
+ * In this order:
+ *
+ *   1. the class the user forced on the device, as a whole;
+ *   2. each unbound interface the user forced on a class, to that class;
+ *   3. the classes one binding-priority tier at a time (UCCA_Priority),
+ *      highest first: the tier's classes are offered every unbound interface,
+ *      its alternates included, and then the device as a whole if no
+ *      interface is bound.  A lower tier only sees what the higher tiers
+ *      declined, so a device-level class decides before an interface-level
+ *      class of a lower priority.  Within a tier, interfaces come first.
+ *
+ * With an interface bound already, the configuration stays, and only its other
+ * interfaces are offered.  A class forced on the device that took no device
+ * binding is the only one offered its interfaces, and with none bound it is
+ * asked for the device once more.  A sleeping device is woken first if it has
+ * something to offer.  If a hub is bound, its class is told to scan the
+ * devices behind it.
  *
  * The device is write-locked and PBase read-locked while the classes are asked:
  * one that waits for a task of its own does so with psdBorrowLocksWait().
@@ -8652,20 +9022,14 @@ static void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd)
 void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm("a6"))
 {
     struct PsdUsbClass *puc;
-    struct PsdConfig *pc;
-    struct PsdInterface *pif;
-    struct PsdInterface *firstpif;
+    struct PsdUsbClass *tierend;
     struct PsdPipe *pp = NULL;
     struct MsgPort *mp;
+    struct PsdScan scan;
     APTR binding;
-    UWORD hasifbinding;
-    BOOL mainif;
     STRPTR owner;
-    UBYTE ownerbuf[64];   /* forced class name, a copy (pCopyForcedBinding) */
-    UBYTE devownerbuf[64]; /* the class forced on the device, when it took no device binding */
-    STRPTR devowner = NULL;
 
-    KPRINTF(5, ("psdClassScan()\n"));
+    KPRINTF(5, ("psdHubClassScan()\n"));
 
     if(!(mp = CreateMsgPort())) {
         return;
@@ -8682,12 +9046,16 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
             break;
         }
         KPRINTF(5, ("Doing ClassScan on Device: %s\n", pd->pd_ProductStr));
+        memset(&scan, 0, sizeof(scan));
+        scan.ps = ps;
+        scan.pd = pd;
+        scan.pp = pp;
         /* First look if there is any interface binding. We may not change
            the current config in this case! */
-        hasifbinding = pGetBoundConfig(pd);
+        scan.boundcfg = pGetBoundConfig(pd);
 
-        owner = pCopyForcedBinding(ps, pd->pd_IDString, NULL, ownerbuf, sizeof(ownerbuf));
-        if((!hasifbinding) && owner) {
+        owner = pCopyForcedBinding(ps, pd->pd_IDString, NULL, scan.ownerbuf, sizeof(scan.ownerbuf));
+        if((!scan.boundcfg) && owner) {
             puc = (struct PsdUsbClass *) ps->ps_Classes.lh_Head;
             while(puc->puc_Node.ln_Succ) {
                 if(!strcmp(owner, puc->puc_ClassName)) {
@@ -8705,172 +9073,49 @@ void (psdHubClassScan)(struct PsdDevice * pd asm("a0"), struct PsdBase * ps asm(
                 break;
             }
             /* The forced class took no device binding: it may be one that binds
-               interfaces. The scan below offers the device's interfaces to that
+               interfaces. The passes below offer the device's interfaces to that
                class alone; the failure is reported only when that binds nothing. */
-            strncpy((char *) devownerbuf, (const char *) owner, sizeof(devownerbuf) - 1);
-            devownerbuf[sizeof(devownerbuf) - 1] = 0;
-            devowner = devownerbuf;
+            strncpy((char *) scan.devownerbuf, (const char *) owner, sizeof(scan.devownerbuf) - 1);
+            scan.devowner = scan.devownerbuf;
         }
 
-        /* Second attempt */
-        pc = (struct PsdConfig *) pd->pd_Configs.lh_Head;
-        while(pc->pc_Node.ln_Succ) {
-            if((!hasifbinding) || (hasifbinding == pc->pc_CfgNum)) {
-                /* If the current config is not the one selected, change it */
-                if(pd->pd_CurrCfg != pc->pc_CfgNum) {
-                    psdSetDeviceConfig(pp, pc->pc_CfgNum);
-                }
-                KPRINTF(5, ("  Config %ld\n", pc->pc_CfgNum));
-                /* If something went wrong above, we must exclude this config */
-                if(pd->pd_CurrCfg == pc->pc_CfgNum) {
-                    pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-                    while(pif->pif_Node.ln_Succ) {
-                        KPRINTF(5, ("    Interface %ld\n", pif->pif_IfNum));
-                        firstpif = pif;
-                        mainif = TRUE;
-                        if(!pif->pif_IfBinding) {
-                            binding = NULL;
-                            /* Offer the active alternate first, then the inactive ones, WITHOUT
-                               switching the wire per probe (classes decide from the parsed
-                               descriptors); the accepted alternate is switched to exactly once.
-                               While probing, the interface tree stays untouched, so iteration is
-                               simply firstpif followed by firstpif's pif_AlterIfs list. */
-                            do {
-                                owner = pCopyForcedBinding(ps, pd->pd_IDString, pif->pif_IDString, ownerbuf, sizeof(ownerbuf));
-                                puc = (struct PsdUsbClass *) ps->ps_Classes.lh_Head;
-                                while(puc->puc_Node.ln_Succ) {
-                                    KPRINTF(5, (">>>PING %s!\n", puc->puc_ClassName));
-                                    if(owner) {
-                                        if(!strcmp(owner, puc->puc_ClassName)) {
-                                            binding = (APTR) usbDoMethod(UCM_ForceInterfaceBinding, pif);
-                                            if(!binding) {
-                                                psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                                               "Forced interface binding of %s to %s failed.", pd->pd_ProductStr, owner);
-                                            }
-                                        }
-                                        if(!binding) {
-                                            puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
-                                            continue;
-                                        }
-                                    } else if(devowner) {
-                                        /* a class forced on the device: only it is asked, and
-                                           it chooses which of the interfaces are its own */
-                                        if(strcmp((const char *) devowner, puc->puc_ClassName)) {
-                                            puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
-                                            continue;
-                                        }
-                                        binding = (APTR) usbDoMethod(UCM_AttemptInterfaceBinding, pif);
-                                    } else {
-                                        binding = (APTR) usbDoMethod(UCM_AttemptInterfaceBinding, pif);
-                                    }
-                                    KPRINTF(5, ("<<<PONG!!\n"));
-                                    if(binding) {
-                                        KPRINTF(5, ("Got binding!\n"));
-                                        /* Make the accepted alternate the active one (wire
-                                           SET_INTERFACE + tree resort; no-op if already active). */
-                                        if(!psdSetAltInterface(pp, pif)) {
-                                            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                                           "Could not switch %s to alt %ld for binding, skipping alternate.",
-                                                           pd->pd_ProductStr, pif->pif_Alternate);
-                                            usbDoMethod(UCM_ReleaseInterfaceBinding, binding);
-                                            binding = NULL;
-                                            break; /* alternate unusable, try the next one */
-                                        }
-                                        Forbid();
-                                        /* Find root config structure (the accepted alternate,
-                                           now in the main interface list) */
-                                        pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-                                        while(pif->pif_Node.ln_Succ) {
-                                            if(pif->pif_IfNum == firstpif->pif_IfNum) {
-                                                break;
-                                            }
-                                            pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-                                        }
-                                        if(!pif->pif_Node.ln_Succ) {
-                                            KPRINTF(5, ("Interface list walk fell off the end!\n"));
-                                            psdAddErrorMsg0(RETURN_FAIL, (STRPTR) libname, "Interface list walk failed; giving up.");
-                                            Permit();
-                                            break;
-                                        }
-                                        pif->pif_IfBinding = binding;
-                                        pif->pif_ClsBinding = puc;
-                                        hasifbinding = pc->pc_CfgNum;
-                                        puc->puc_UseCnt++;
-                                        psdSendEvent(EHMB_ADDBINDING, pd, NULL);
-                                        Permit();
-                                        break;
-                                    }
-                                    puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
-                                }
-                                if(binding) {
-                                    break;
-                                }
-                                /* Advance to the next inactive alternate of the ORIGINAL main
-                                   interface - the tree was not resorted while probing. */
-                                if(mainif) {
-                                    if(!firstpif->pif_AlterIfs.lh_Head->ln_Succ) {
-                                        break; /* no alternates */
-                                    }
-                                    pif = (struct PsdInterface *) firstpif->pif_AlterIfs.lh_Head;
-                                    mainif = FALSE;
-                                } else {
-                                    pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-                                    if(!pif->pif_Node.ln_Succ) {
-                                        break; /* alternates exhausted */
-                                    }
-                                }
-                            } while(TRUE);
-                            /* No restore needed: without a binding the wire was never switched. */
-                            /* Hohum, search current main interface then */
-                            pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-                            while(pif->pif_Node.ln_Succ) {
-                                if(pif->pif_IfNum == firstpif->pif_IfNum) {
-                                    break;
-                                }
-                                pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-                            }
-                        }
-                        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ;
-                    }
-                }
+        /* The user's interface bindings, before any class may take the device */
+        scan.forcedpass = TRUE;
+        pOfferInterfaces(&scan, (struct PsdUsbClass *) ps->ps_Classes.lh_Head, NULL);
+        scan.forcedpass = FALSE;
+
+        /* Then the classes, one binding-priority tier at a time */
+        for(puc = (struct PsdUsbClass *) ps->ps_Classes.lh_Head; puc->puc_Node.ln_Succ; puc = tierend) {
+            tierend = pTierEnd(puc);
+            KPRINTF(5, ("  Classes with priority %ld\n", (LONG) puc->puc_Node.ln_Pri));
+            pOfferInterfaces(&scan, puc, tierend);
+            if(pOfferDevice(&scan, puc, tierend)) {
+                break;
             }
-            KPRINTF(5, ("End, next ConfigCheck!\n"));
-            pc = (struct PsdConfig *) pc->pc_Node.ln_Succ;
         }
-        /* Could not establish interface binding, try device binding then */
-        //psdUnlockPBase();
-        if(!hasifbinding) {
-            //pd->pd_DevBinding = (APTR) ~0UL;
+
+        /* The class forced on the device bound none of its interfaces: it is
+           asked for the device once more, and its refusal reported */
+        if((!scan.boundcfg) && scan.devowner) {
             binding = NULL;
-            owner = pCopyForcedBinding(ps, pd->pd_IDString, NULL, ownerbuf, sizeof(ownerbuf));
             puc = (struct PsdUsbClass *) ps->ps_Classes.lh_Head;
             while(puc->puc_Node.ln_Succ) {
-                binding = NULL;
-                if(owner) {
-                    if(!strcmp(owner, puc->puc_ClassName)) {
-                        binding = (APTR) usbDoMethod(UCM_ForceDeviceBinding, pd, TAG_END);
-                        if(!binding) {
-                            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                                           "Forced device binding of %s to %s failed.", pd->pd_ProductStr, owner);
-                        }
-                    }
+                if(!strcmp((const char *) scan.devowner, puc->puc_ClassName)) {
+                    binding = (APTR) usbDoMethod(UCM_ForceDeviceBinding, pd, TAG_END);
                     if(!binding) {
-                        puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
-                        continue;
+                        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                                       "Forced device binding of %s to %s failed.", pd->pd_ProductStr, scan.devowner);
                     }
-                } else {
-                    binding = (APTR) usbDoMethod(UCM_AttemptDeviceBinding, pd);
-                }
-                if(binding) {
-                    pd->pd_DevBinding = binding;
-                    pd->pd_ClsBinding = puc;
-                    puc->puc_UseCnt++;
-                    psdSendEvent(EHMB_ADDBINDING, pd, NULL);
                     break;
                 }
                 puc = (struct PsdUsbClass *) puc->puc_Node.ln_Succ;
             }
-            pd->pd_DevBinding = binding;
+            if(binding) {
+                pd->pd_DevBinding = binding;
+                pd->pd_ClsBinding = puc;
+                puc->puc_UseCnt++;
+                psdSendEvent(EHMB_ADDBINDING, pd, NULL);
+            }
         }
         break;
     }
