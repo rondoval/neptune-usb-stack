@@ -1,8 +1,8 @@
 # neptune.vhi tests
 
 The host suite of `neptune.vhi`, the VHI driver: which camera mode a picture is taken in, when the
-stream is set up again, a picture that does not come, and a picture size the bus has no room for. No
-Amiga and no camera are needed.
+stream is set up again, a picture that does not come, a picture size the bus has no room for, and
+Ctrl-C while the driver waits. No Amiga and no camera are needed.
 
 ```sh
 vhi/tests/run.sh host               # every tier below
@@ -44,4 +44,5 @@ commit after it that changes the driver, and lists the tests each commit makes p
 |---|---|---|
 | `unit/test_pictures.py` | `unit` | the mode a picture is taken in (the size asked for, the nearest, the camera's default), the stream kept for the next picture of that size and set again for another, a raw picture from a camera without JPEG, a frame that comes late, a picture that does not come |
 | `unit/test_bandwidth.py` | `unit` | a size the bus has no room for, at `NSCMD_UV_SETMODE` or `CMD_START`: the largest smaller mode that fits, kept for the next picture of that size; no mode that fits |
+| `unit/test_break.py` | `unit` | Ctrl-C while the driver waits: the wait ends and the break stays set; a break set before the picture does not end it |
 | `unit/test_code_gates.py` | `gates` | complexity at most 10, no duplicated block, kernel-doc on every function; over the runner and the shared models (the driver file is tested as it is) |

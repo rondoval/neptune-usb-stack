@@ -35,6 +35,9 @@ Neptune in it, build the ROM again with this release.
   for,** in the largest smaller size that fits, where they got an error. A size can need more than
   the camera's connection carries, or more than is left beside other devices streaming on the same
   USB controller. This concerns `neptune.vhi`.
+* **Ctrl-C ends a VHI program's wait for a camera picture at once,** and the program sees it
+  straight away. A picture that did not come held the program for up to 5 seconds. This concerns
+  `neptune.vhi`.
 * **A USB device goes to the class made for it when a more general class would also take it.** A
   device that offers both RNDIS and CDC Ethernet, as Linux USB gadgets do, is driven by
   `cdceth.usbclass`; an ASIX network adapter by `asixeth.usbclass` when `rawwrap.usbclass` is set

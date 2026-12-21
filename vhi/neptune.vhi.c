@@ -37,6 +37,10 @@
  * has no room for it beside the other devices. The stream starts in the
  * largest smaller mode that fits, and the picture comes in that size.
  *
+ * A picture that does not come ends the wait after VHI_FRAME_TIMEOUT
+ * seconds, or at once when the task gets a break (Ctrl-C) during it. The
+ * break is left set, for the application to see.
+ *
  * A handle belongs to the task that made the VHI_METHOD_OPEN call: the reply
  * port of its requests is that task's, and a call from any other task is
  * refused.
@@ -564,8 +568,11 @@ static ULONG vhiSelectInput(struct VhiHandle *vh, ULONG unit)
 /* \\\ */
 
 /* /// "vhiRead()" */
-/* The next frame of the running stream into buf. Returns the device's error,
-   IOERR_ABORTED if none came in VHI_FRAME_TIMEOUT seconds. */
+/* The next frame of the running stream into buf. Returns the device's error:
+   IOERR_ABORTED if none came in VHI_FRAME_TIMEOUT seconds, or if the task
+   got a break (Ctrl-C) while it waited. The break stays set, for the caller
+   to see. One that was set already when the wait began does not end it: a
+   program that never clears its break still gets pictures. */
 static LONG vhiRead(struct VhiHandle *vh, APTR buf, ULONG size, ULONG *actual)
 {
     struct ExecBase *SysBase = vh->vh_SysBase;
@@ -573,6 +580,8 @@ static LONG vhiRead(struct VhiHandle *vh, APTR buf, ULONG size, ULONG *actual)
     struct IOStdReq *read = vh->vh_Second;
     struct IORequest *timer = (struct IORequest *) vh->vh_Timer;
     ULONG sigmask = 1UL << vh->vh_Port->mp_SigBit;
+    ULONG breakmask = (SetSignal(0, 0) & SIGBREAKF_CTRL_C) ? 0 : SIGBREAKF_CTRL_C;
+    ULONG broken = 0;
 
     /* a second request for an open unit is one that names the same device
        and unit */
@@ -586,16 +595,17 @@ static LONG vhiRead(struct VhiHandle *vh, APTR buf, ULONG size, ULONG *actual)
     vh->vh_Timer->tr_time.tv_micro = 0;
     SendIO((struct IORequest *) read);
     SendIO(timer);
-    while(!CheckIO((struct IORequest *) read) && !CheckIO(timer))
+    while(!broken && !CheckIO((struct IORequest *) read) && !CheckIO(timer))
     {
-        Wait(sigmask);
+        broken = Wait(sigmask | breakmask) & breakmask;
     }
     if(!CheckIO((struct IORequest *) read))
     {
-        /* No frame in all that time: whatever the camera is doing, it is not
-           streaming. Stopping the stream is what brings the read back for
-           certain - one that is being filled waits for the next transfer
-           otherwise - and the next picture asked for starts it afresh. */
+        /* No frame in all that time, or the user broke the wait: whatever
+           the camera is doing, the picture is not to come. Stopping the
+           stream is what brings the read back for certain - one that is
+           being filled waits for the next transfer otherwise - and the next
+           picture asked for starts it afresh. */
         AbortIO((struct IORequest *) read);
         vhiCommand(vh, CMD_STOP, NULL, 0);
     }
@@ -603,6 +613,11 @@ static LONG vhiRead(struct VhiHandle *vh, APTR buf, ULONG size, ULONG *actual)
     AbortIO(timer);
     WaitIO(timer);
     SetSignal(0, sigmask);
+    /* Wait() took the break: it goes back to the caller, whose it is */
+    if(broken)
+    {
+        SetSignal(SIGBREAKF_CTRL_C, SIGBREAKF_CTRL_C);
+    }
 
     /* Whatever went wrong - the camera is gone, the stream was just given
        up - what is remembered of the stream is not to be relied on: the
