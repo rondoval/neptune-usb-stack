@@ -36,6 +36,10 @@ Neptune in it, build the ROM again with this release.
   port, for example from `usbDoMethodA()` on the caller's task. On a legacy (V1/V2) controller
   driver such a call needs one free signal while it runs; without one, the error is logged and the
   pipe is not aborted.
+* **`psdFreeRTIsoHandler()` stops a stream that is still running** before it frees the handler.
+  The controller driver refuses to remove the handler of a running stream, so it went on calling
+  the hooks of a handler that was freed. Calling `psdStopRTIso()` first, as every class in Neptune
+  does, is still the way to stop a stream.
 
 # Release notes - Neptune 6.5
 

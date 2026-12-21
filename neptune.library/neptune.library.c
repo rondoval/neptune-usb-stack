@@ -7841,7 +7841,14 @@ void (psdFreeRTIsoHandler)(struct PsdRTIsoHandler * prt asm("a1"), struct PsdBas
     Permit();
     pp = prt->prt_Pipe;
     if(prt->prt_Running) {
-        /* freed without psdStopRTIso(): the stream ends with the handler */
+        /* Freed without psdStopRTIso(): stop the stream first. The HCD
+           refuses to remove the handler of a running stream and would go on
+           calling the hooks of a handler freed below. The stop returns once
+           the endpoint has drained. */
+        psdStopRTIso(prt);
+    }
+    if(prt->prt_Running) {
+        /* the stop failed: the stream died with its endpoint */
         --pp->pp_Device->pd_IOBusyCount;
         prt->prt_Running = FALSE;
     }
