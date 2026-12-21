@@ -4,27 +4,40 @@
  *----------------------------------------------------------------------------
  * Lists, message ports, signals, software interrupts and memory as Exec keeps
  * them, for the one task a whitebox run has. Wait() plays the runner's script
- * until a signal it waits for is set. Devices are the runner's, found by name;
- * a library opens whatever its name. ColdReboot() does not return, as on the
- * Amiga: it jumps back to the runner, or ends the run.
+ * until a signal it waits for is set. Devices are the runner's, found by
+ * name: DoIO() and SendIO() hand them requests as Exec does, and a request a
+ * device does not finish at once comes back on its port. A library opens
+ * whatever its name. ColdReboot() does not return, as on the Amiga: it jumps
+ * back to the runner, or ends the run.
  *
  * Kept rules: a message is replied once, a signal freed only when allocated;
  * a run that keeps waking without end, or waits for a signal nothing will
  * set, is stopped with a fault. An AllocVec() block is exactly its size, and
  * without MEMF_CLEAR holds junk, so the sanitizers see a fold read past it or
- * rely on memory it never wrote.
+ * rely on memory it never wrote. A runner whose folds hand pointers back in a
+ * ULONG, as the 68k's 32-bit interfaces do, calls wbLowMemory() first.
  */
 
 #include "whitebox.h"
 
+#include <sanitizer/asan_interface.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 /* Exec keeps signals 0 to 15 for itself (SIGBREAKF_CTRL_C among them) */
 #define SYSTEM_SIGNALS 0x0000FFFFUL
 #define LAST_SIGNAL    31
 /* what an AllocVec() block without MEMF_CLEAR holds */
 #define JUNK 0xA5
+
+/* the low arena (wbLowMemory()): its size, the poisoned gap after each block, and the
+   header before it, which keeps the block's size and whether it is still allocated */
+#define LOW_ARENA_SIZE (64UL << 20)
+#define LOW_REDZONE    32
+#define LOW_HEADER     16
+#define LOW_LIVE       0x4C495645UL /* 'LIVE' */
+#define LOW_FREED      0x46524545UL /* 'FREE' */
 
 static ULONG pendingSignals;
 static ULONG allocatedSignals = SYSTEM_SIGNALS;
@@ -33,6 +46,8 @@ static ULONG wakeups;
 static jmp_buf *rebootJump;
 static struct List devices;
 static struct List softInts;
+static UBYTE *lowArena;
+static ULONG lowUsed;
 
 /**
  * wbSetReboot() - Name where ColdReboot() goes back to.
@@ -111,6 +126,79 @@ VOID FreeSignal(LONG signalNum)
 }
 
 /**
+ * wbLowMemory() - Serve AllocVec() from now on from memory below 2 GB.
+ *
+ * For folds that keep a pointer in a ULONG, as the 68k's 32-bit interfaces do
+ * (VHI's results): such a pointer comes back whole. The blocks lie in one
+ * arena, each with a poisoned gap after it and a poisoned header before it,
+ * and stay poisoned once freed, so AddressSanitizer still sees a fold read
+ * past a block or use one it freed. The arena is never given back.
+ */
+void wbLowMemory(void)
+{
+    void *arena = mmap(NULL, LOW_ARENA_SIZE, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT | MAP_NORESERVE, -1, 0);
+
+    if(arena == MAP_FAILED)
+    {
+        wbFault("no memory below 2 GB for the low arena");
+        return;
+    }
+    lowArena = arena;
+    lowUsed = LOW_REDZONE;
+    ASAN_POISON_MEMORY_REGION(lowArena, LOW_ARENA_SIZE);
+}
+
+/**
+ * lowAlloc() - Take a block from the low arena.
+ * @byteSize: its size
+ *
+ * Return: the block, addressable for exactly @byteSize octets; NULL when the arena is full
+ */
+static UBYTE *lowAlloc(ULONG byteSize)
+{
+    ULONG rounded = (byteSize + LOW_HEADER - 1) & ~(ULONG) (LOW_HEADER - 1);
+    ULONG *header = (ULONG *) (lowArena + lowUsed);
+    UBYTE *block = (UBYTE *) header + LOW_HEADER;
+
+    if(lowUsed + LOW_HEADER + rounded + LOW_REDZONE > LOW_ARENA_SIZE)
+    {
+        return NULL;
+    }
+    lowUsed += LOW_HEADER + rounded + LOW_REDZONE;
+    ASAN_UNPOISON_MEMORY_REGION(header, LOW_HEADER);
+    header[0] = byteSize;
+    header[1] = LOW_LIVE;
+    ASAN_POISON_MEMORY_REGION(header, LOW_HEADER);
+    ASAN_UNPOISON_MEMORY_REGION(block, byteSize);
+    return block;
+}
+
+/**
+ * lowFree() - Give a block back to the low arena: it stays poisoned, and is not used again.
+ * @block: the block
+ *
+ * Return: FALSE, with a fault, for a block freed already or one the arena never gave
+ */
+static BOOL lowFree(UBYTE *block)
+{
+    ULONG *header = (ULONG *) (block - LOW_HEADER);
+    BOOL live;
+
+    ASAN_UNPOISON_MEMORY_REGION(header, LOW_HEADER);
+    live = (header[1] == LOW_LIVE);
+    if(live)
+    {
+        header[1] = LOW_FREED;
+        ASAN_POISON_MEMORY_REGION(block, header[0]);
+    } else {
+        wbFault("FreeVec() of a block that is not allocated");
+    }
+    ASAN_POISON_MEMORY_REGION(header, LOW_HEADER);
+    return live;
+}
+
+/**
  * AllocVec() - Allocate a block that remembers its size.
  * @byteSize:     its size
  * @requirements: MEMF_ flags; without MEMF_CLEAR the block holds junk
@@ -119,7 +207,7 @@ VOID FreeSignal(LONG signalNum)
  */
 APTR AllocVec(ULONG byteSize, ULONG requirements)
 {
-    UBYTE *block = malloc(byteSize ? byteSize : 1);
+    UBYTE *block = lowArena ? lowAlloc(byteSize) : malloc(byteSize ? byteSize : 1);
 
     if(block)
     {
@@ -135,11 +223,22 @@ APTR AllocVec(ULONG byteSize, ULONG requirements)
  */
 VOID FreeVec(APTR memoryBlock)
 {
-    if(memoryBlock)
+    UBYTE *block = memoryBlock;
+
+    if(!block)
     {
-        free(memoryBlock);
-        wbHold(WB_VECS, -1);
+        return;
     }
+    if(lowArena && (block >= lowArena) && (block < lowArena + LOW_ARENA_SIZE))
+    {
+        if(!lowFree(block))
+        {
+            return;
+        }
+    } else {
+        free(block);
+    }
+    wbHold(WB_VECS, -1);
 }
 
 /**
@@ -208,6 +307,7 @@ void wbAddDevice(struct WbDevice *device, const char *name, void (*beginio)(stru
 {
     device->wd_Device.dd_Library.lib_Node.ln_Name = (char *) name;
     device->wd_BeginIO = beginio;
+    device->wd_AbortIO = NULL;
     AddTail(deviceList(), &device->wd_Device.dd_Library.lib_Node);
 }
 
@@ -569,9 +669,97 @@ BYTE DoIO(struct IORequest *ioRequest)
         wbFault("DoIO() on a request no device was opened for");
         return IOERR_OPENFAIL;
     }
+    ioRequest->io_Flags = IOF_QUICK;
     ioRequest->io_Error = 0;
     device->wd_BeginIO(ioRequest);
+    /* a device that clears IOF_QUICK replies the request later */
+    return WaitIO(ioRequest);
+}
+
+/**
+ * SendIO() - Hand a request to its device and return; the device replies it to its port when it is done.
+ * @ioRequest: the request; a request no device opened is a fault
+ */
+VOID SendIO(struct IORequest *ioRequest)
+{
+    struct WbDevice *device = (struct WbDevice *) ioRequest->io_Device;
+
+    if(!device)
+    {
+        wbFault("SendIO() on a request no device was opened for");
+        return;
+    }
+    ioRequest->io_Flags = 0;
+    ioRequest->io_Error = 0;
+    ioRequest->io_Message.mn_Node.ln_Type = NT_MESSAGE;
+    device->wd_BeginIO(ioRequest);
+}
+
+/**
+ * CheckIO() - Tell whether a request is done: done at once, or replied.
+ * @ioRequest: the request
+ *
+ * Return: the request if it is done, NULL while its device holds it
+ */
+struct IORequest *CheckIO(CONST struct IORequest *ioRequest)
+{
+    if((ioRequest->io_Flags & IOF_QUICK) || (ioRequest->io_Message.mn_Node.ln_Type == NT_REPLYMSG))
+    {
+        return (struct IORequest *) ioRequest;
+    }
+    return NULL;
+}
+
+/**
+ * WaitIO() - Wait until a request is done, and take its reply off its port.
+ * @ioRequest: the request; one whose reply was taken already is just done
+ *
+ * Return: its io_Error
+ */
+BYTE WaitIO(struct IORequest *ioRequest)
+{
+    struct MsgPort *port = ioRequest->io_Message.mn_ReplyPort;
+
+    while(!CheckIO(ioRequest))
+    {
+        Wait(1UL << port->mp_SigBit);
+    }
+    if(!(ioRequest->io_Flags & IOF_QUICK) && wbInList(&port->mp_MsgList, &ioRequest->io_Message.mn_Node))
+    {
+        Remove(&ioRequest->io_Message.mn_Node);
+    }
     return ioRequest->io_Error;
+}
+
+/**
+ * AbortIO() - Ask a request's device to end it early; it still has to be waited for.
+ * @ioRequest: the request; its device must have an abort, or it is a fault
+ */
+VOID AbortIO(struct IORequest *ioRequest)
+{
+    struct WbDevice *device = (struct WbDevice *) ioRequest->io_Device;
+
+    if(!device || !device->wd_AbortIO)
+    {
+        wbFault("AbortIO() on a request whose device cannot abort");
+        return;
+    }
+    device->wd_AbortIO(ioRequest);
+}
+
+/**
+ * SetSignal() - Set or clear signals of the task, or read them.
+ * @newSignals: the new state of the signals in @signalSet
+ * @signalSet:  the signals to change; 0 changes none
+ *
+ * Return: the task's signals before the change
+ */
+ULONG SetSignal(ULONG newSignals, ULONG signalSet)
+{
+    ULONG old = pendingSignals;
+
+    pendingSignals = (pendingSignals & ~signalSet) | (newSignals & signalSet);
+    return old;
 }
 
 /**

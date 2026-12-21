@@ -1,5 +1,5 @@
-"""A suite on its class (or neptune.library) as it was at a commit, or at each commit of a range: a suite's
-`run.sh rev`.
+"""A suite on its class (or neptune.library, or neptune.vhi) as it was at a commit, or at each commit of a
+range: a suite's `run.sh rev`.
 
 `run.sh rev <commit> [pytest options]` runs the host tier on that commit's class with today's tests: a new
 test should fail on the commit before its fix. `run.sh rev <from>..<to> [pytest options]` runs it at <from>,

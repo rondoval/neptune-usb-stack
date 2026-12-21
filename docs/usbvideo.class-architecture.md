@@ -457,7 +457,9 @@ it maps onto the device. `neptune.vhi` has no USB code and is laid out like a cl
 - **A handle belongs to its opening task** (`vhi_api` checks the reply port's task): replies
   signal that task, so a call from another would wait forever.
 - **No decoder**: cAMIra takes `VHI_JPEG`. A camera without MJPEG gets YUY2 sorted into the planes
-  of `VHI_YUV_422` without arithmetic (never run).
+  of `VHI_YUV_422` without arithmetic (never run on hardware).
+- **Tests**: `vhi/tests/` builds the driver's own code on a PC against a played `usbvideo.device`
+  and checks the mapping, the stream kept and the timeout.
 
 **Tools**: `USBVideo` is the user tool: in the Shell it gives info and modes, and records H.264,
 H.265, MJPEG, YUY2 or NV12 into Matroska files; from its icon or with `GUI` it is a MUI window (`tools/usbvideo_gui.c`, MUI opened at run time); with `PREVIEW` it shows the stream without

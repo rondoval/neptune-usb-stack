@@ -114,7 +114,7 @@ jobs:
           if-no-files-found: warn
 
   # Whitebox suites: an old class's own functions, built out of its class file, and neptune.library's
-  # (neptune_class/clstest/whitebox.py)
+  # and neptune.vhi's (neptune_class/clstest/whitebox.py)
   whitebox-host-tests:
     runs-on: ubuntu-latest
     strategy:
@@ -127,6 +127,8 @@ jobs:
             tests: classes/rawwrap/tests
           - suite: neptune.library
             tests: neptune.library/tests
+          - suite: neptune.vhi
+            tests: vhi/tests
 
     steps:
       - name: Checkout

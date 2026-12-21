@@ -28,7 +28,8 @@ this tier when its logic moves into Pure or Ports files of its own.
 
 neptune.library's own folds build the same way (library_program()), for a suite of the library's: its #include
 lines and the library's headers, behind whitebox/library/wbl_folds.h, which gives the host what the library's
-build settings give the Amiga. Its calls of its own functions take the library base, as its definitions do:
+build settings give the Amiga. So do another library's, neptune.vhi's, with all of its file before the first
+fold. Its calls of its own functions take the library base, as its definitions do:
 whitebox/library/ stands in for the inline headers and the class calls, and library_inline() makes the inline
 calls from neptune.sfd. Such a program links the Exec model and the world, but not the model of the library:
 the runner plays the rest of the library itself, and the classes.
@@ -77,27 +78,27 @@ def folds(path):
     return found
 
 
-def preamble(path, bodies):
-    """What the folds need from outside them: the file's #include lines before its first fold, and libname
-    if one of the fold bodies uses it."""
+def preamble(path, bodies, whole=False):
+    """What the folds need from outside them: the file's #include lines before its first fold, or with @whole
+    all of its lines there, and libname if one of the fold bodies uses it."""
     lines = path.read_text(encoding='latin-1').splitlines()
     first_fold = next(i for i, line in enumerate(lines) if FOLD_START.match(line))
-    includes = [line for line in lines[:first_fold] if line.startswith('#include')]
+    includes = [line for line in lines[:first_fold] if whole or line.startswith('#include')]
     if not any(re.search(r'\blibname\b', body) for body in bodies):
         return includes
     return includes + [line for line in lines if LIBNAME.match(line)]
 
 
-def unit(class_file, names, target, head='whitebox_folds.h', prelude=None):
-    """Write the C of the named folds, in the order given, after @head, the file's preamble and the suite's
-    @prelude header, if any; return the target."""
+def unit(class_file, names, target, head='whitebox_folds.h', prelude=None, whole_preamble=False):
+    """Write the C of the named folds, in the order given, after @head, the file's preamble (preamble()) and the
+    suite's @prelude header, if any; return the target."""
     available = folds(class_file)
     missing = [name for name in names if name not in available]
     if missing:
         raise KeyError(f'{class_file.name} has no fold named {", ".join(missing)}')
     bodies = [available[name][1] for name in names]
     text = [f'/* made by clstest.whitebox from {class_file.name}: do not edit */', f'#include "{head}"',
-            *preamble(class_file, bodies)]
+            *preamble(class_file, bodies, whole_preamble)]
     if prelude:
         text.append(f'#include "{prelude}"')
     for name in names:
@@ -209,29 +210,34 @@ def library_models():
     return [WHITEBOX / 'wb_exec.c', WHITEBOX / 'wb_world.c']
 
 
-def library_program(out, names, runner_sources, prelude):
+def library_program(out, names, runner_sources, prelude, source=LIBRARY_FILE, fold_flags=()):
     """A library suite's program, built if needed, from the named folds of neptune.library.c into
     out/whitebox, with the runner and library_models(); @out also keeps the NDK headers, sfdc's prototypes and
     library_inline()'s calls. A fold that defines one of the library's functions comes before the folds that
     call it. @prelude, a header of the runner's, follows the library's own #include lines: what the folds call
-    that the runner plays and no header declares, such as the file's static functions."""
+    that the runner plays and no header declares, such as the file's static functions.
+
+    @source names another of Neptune's libraries, one that keeps all its folds need in front of its first fold
+    (neptune.vhi.c): of that the whole preamble is taken, and its folder is on the include path. @fold_flags
+    go to the folds' compiler after the others."""
     target = out / 'whitebox' / 'runner'
     out.mkdir(parents=True, exist_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
-    generated = target.parent / 'neptune_library_folds.c'
+    generated = target.parent / f'{source.stem.replace(".", "_")}_folds.c'
     runner_dirs = sorted({path.parent for path in runner_sources})
-    inputs = [LIBRARY_FILE, SFD, *runner_sources, *library_models(), *headers(), *LIBRARY_SHIMS.rglob('*.h'),
-              *LIBRARY.glob('*.h'), pathlib.Path(__file__)]
+    inputs = [source, SFD, *runner_sources, *library_models(), *headers(), *LIBRARY_SHIMS.rglob('*.h'),
+              *source.parent.glob('*.h'), pathlib.Path(__file__)]
     if hostbuild.fresh(target, inputs):
         return target
-    unit(LIBRARY_FILE, names, generated, head='wbl_folds.h', prelude=prelude)
-    paths = [LIBRARY_SHIMS, library_inline(out), LIBRARY, *runner_dirs, WHITEBOX, SHIMS, framework.INCLUDE,
+    unit(source, names, generated, head='wbl_folds.h', prelude=prelude, whole_preamble=source != LIBRARY_FILE)
+    paths = [LIBRARY_SHIMS, library_inline(out), source.parent, *runner_dirs, WHITEBOX, SHIMS, framework.INCLUDE,
              framework.FRAMEWORK, toolchain.sfd_protos(out, SFD, 'neptune')]
     ndk = toolchain.ndk(out, 'WHITEBOX_NDK_INCLUDE')
     includes = [f'-I{p}' for p in paths] + [f'-isystem{ndk}', '-include', str(AROS_COMPAT)]
     defined = [f'-DWBL_FOLD_{name[:-2]}' for name in names if name.endswith('()')]
     folds_object = hostbuild.compile_files(generated.with_suffix('.o'), [generated],
-                                           [*class_flags(), *includes, *defined, '-c'], out, 'whitebox folds')
+                                           [*class_flags(), *includes, *defined, *fold_flags, '-c'], out,
+                                           'whitebox folds')
     options = hostbuild.flags(shared=False) + includes
     return hostbuild.compile_files(target, [folds_object, *runner_sources, *library_models()], options, out,
                                    'whitebox')

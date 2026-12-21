@@ -71,12 +71,16 @@ enum WbResource
 /**
  * struct WbDevice - A device that OpenDevice() finds by name.
  * @wd_Device:  Exec's part; its node, named, links the model's device list
- * @wd_BeginIO: carries out a request, as DoIO() runs it
+ * @wd_BeginIO: carries out a request, as DoIO() and SendIO() run it: one it
+ *              finishes later it clears IOF_QUICK of, and replies when done
+ * @wd_AbortIO: ends a request it holds early, as AbortIO() asks; NULL for a
+ *              device that never holds one (wbAddDevice() sets it so)
  */
 struct WbDevice
 {
     struct Device wd_Device;
     void (*wd_BeginIO)(struct IORequest *request);
+    void (*wd_AbortIO)(struct IORequest *request);
 };
 
 /**
@@ -137,6 +141,7 @@ void wbHold(enum WbResource kind, LONG delta);
 void wbCheckReleased(void);
 
 void wbSetReboot(jmp_buf *jump);
+void wbLowMemory(void);
 struct Task *wbTask(void);
 void wbAddDevice(struct WbDevice *device, const char *name, void (*beginio)(struct IORequest *request));
 void wbInitPort(struct MsgPort *port, UBYTE flags);
