@@ -868,14 +868,17 @@ void nRawWrapTask()
                         break;
 
                     case CMD_CLEAR:
+                        /* the read in flight first, waited for: aborted and left
+                           to the drain, it came back as a failing pipe (logged,
+                           throttled, and ending the next read short) */
+                        nStopRead(ncp);
                         ncp->ncp_RBufWrap = ncp->ncp_RBufSize;
                         ncp->ncp_RBufWOffset = 0;
                         ncp->ncp_RBufROffset = 0;
                         ncp->ncp_RBufFull = 0;
-                        if(ncp->ncp_ReadPending)
-                        {
-                            psdAbortPipe(ncp->ncp_EPInPipe);
-                        }
+                        /* a short packet ended data that is gone now: it must not
+                           end the next read */
+                        ncp->ncp_ShortPktRead = FALSE;
                         ReplyMsg((struct Message *) ioreq);
                         break;
 

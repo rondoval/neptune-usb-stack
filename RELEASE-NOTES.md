@@ -21,6 +21,10 @@ Neptune in it, build the ROM again with this release.
   This concerns `hid.usbclass`.
 * **A partition whose RDB entry has no usable geometry is skipped with a warning** instead of being
   mounted. The warning in the USB log names the unit and points to HDToolBox.
+* **USB devices used through `usbraw.device`** (`rawwrap.usbclass`): reads that keep timing out no
+  longer add a line each to the USB log, flushing or resetting a unit no longer crashes, clearing
+  it no longer cuts the next read short, and reading from a high-speed device no longer loses data
+  or overwrites memory.
 
 ## For class authors
 
