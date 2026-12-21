@@ -2091,6 +2091,23 @@ static void nDeleteTaskPort(struct NepClassMS *ncm)
     Permit();
     DeleteMsgPort(mp); /* NULL for no action */
 }
+
+/**
+ * nForgetPipes() - Clear the pointers to a binding's freed pipes.
+ * @ncm: the unit, its pipes already freed
+ *
+ * The unit struct outlives a binding: it is reused across replugs, and a
+ * rebind may run on the other transport (UAS <-> BOT), so the next binding
+ * must never see a dead pipe.
+ */
+static void nForgetPipes(struct NepClassMS *ncm)
+{
+    ncm->ncm_EPIntPipe = NULL;
+    ncm->ncm_EPCmdPipe = NULL;
+    ncm->ncm_EPInPipe = NULL;
+    ncm->ncm_EPOutPipe = NULL;
+    ncm->ncm_EP0Pipe = NULL;
+}
 /* \\\ */
 
 /* /// "nAllocMS()" */
@@ -2242,7 +2259,6 @@ struct NepClassMS * nAllocMS(void)
                             if(!nUasInitTags(ncm))
                             {
                                 psdFreePipe(ncm->ncm_EPCmdPipe);
-                                ncm->ncm_EPCmdPipe = NULL;
                                 psdFreePipe(ncm->ncm_EPInPipe);
                                 psdFreePipe(ncm->ncm_EPOutPipe);
                                 psdFreePipe(ncm->ncm_EP0Pipe);
@@ -2272,6 +2288,7 @@ struct NepClassMS * nAllocMS(void)
         }
     } while(FALSE);
     /* every way out of the loop has freed its pipes */
+    nForgetPipes(ncm);
     nDeleteTaskPort(ncm);
     CloseLibrary(ncm->ncm_Base);
     Forbid();
@@ -2316,13 +2333,7 @@ void nFreeMS(struct NepClassMS *ncm)
     psdFreePipe(ncm->ncm_EPInPipe);
     psdFreePipe(ncm->ncm_EPOutPipe);
     psdFreePipe(ncm->ncm_EP0Pipe);
-    /* the unit struct is reused across replugs: a later rebind on another
-       transport (UAS <-> BOT) must not see this binding's dead pipes */
-    ncm->ncm_EPIntPipe = NULL;
-    ncm->ncm_EPCmdPipe = NULL;
-    ncm->ncm_EPInPipe = NULL;
-    ncm->ncm_EPOutPipe = NULL;
-    ncm->ncm_EP0Pipe = NULL;
+    nForgetPipes(ncm);
     nDeleteTaskPort(ncm);
 
     psdFreeVec(ncm->ncm_OneBlock);
