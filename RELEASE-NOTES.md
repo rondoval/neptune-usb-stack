@@ -31,6 +31,10 @@ Neptune in it, build the ROM again with this release.
   or overwrites memory.
 * **`USBSonixcam` shows every image the camera sends.** It lost at least every other one, because
   it saw the end of an image only once the next one had begun.
+* **cAMIra and other VHI programs get a picture when the USB bus has no room for the size they ask
+  for,** in the largest smaller size that fits, where they got an error. A size can need more than
+  the camera's connection carries, or more than is left beside other devices streaming on the same
+  USB controller. This concerns `neptune.vhi`.
 * **A USB device goes to the class made for it when a more general class would also take it.** A
   device that offers both RNDIS and CDC Ethernet, as Linux USB gadgets do, is driven by
   `cdceth.usbclass`; an ASIX network adapter by `asixeth.usbclass` when `rawwrap.usbclass` is set

@@ -32,6 +32,11 @@
  * VhiStream) and asks the unit nothing before a picture; what it remembers
  * is dropped when a read fails.
  *
+ * A picture size the bus has no room for is not an error: the camera's
+ * stream would need more than its endpoint carries, or the host controller
+ * has no room for it beside the other devices. The stream starts in the
+ * largest smaller mode that fits, and the picture comes in that size.
+ *
  * A handle belongs to the task that made the VHI_METHOD_OPEN call: the reply
  * port of its requests is that task's, and a call from any other task is
  * refused.
@@ -266,11 +271,12 @@ static ULONG vhiModeDistance(const struct UsbVideoMode *uvm, ULONG askwidth, ULO
 
 /* /// "vhiFindMode()" */
 /* Of the camera's modes of one format, the nearest to the size asked for;
-   of several that are as near, the one the camera lists first. NULL if the
-   camera has no mode of that format. The table is a row of records of
-   varying length (NSCMD_UV_GETMODES). */
+   of several that are as near, the one the camera lists first. A mode of
+   `below` pixels or more is passed over, unless below is 0. NULL if the
+   camera has no such mode. The table is a row of records of varying length
+   (NSCMD_UV_GETMODES). */
 static const struct UsbVideoMode * vhiFindMode(const UBYTE *table, ULONG len, ULONG fourcc,
-                                               ULONG askwidth, ULONG askheight)
+                                               ULONG askwidth, ULONG askheight, ULONG below)
 {
     const struct UsbVideoMode *best = NULL;
     ULONG least = 0;
@@ -280,7 +286,8 @@ static const struct UsbVideoMode * vhiFindMode(const UBYTE *table, ULONG len, UL
         const struct UsbVideoMode *uvm = (const struct UsbVideoMode *) (table + pos);
 
         pos += uvm->uvm_Size;
-        if(uvm->uvm_FourCC != fourcc)
+        if((uvm->uvm_FourCC != fourcc) ||
+           (below && ((ULONG) uvm->uvm_Width * uvm->uvm_Height >= below)))
         {
             continue;
         }
@@ -306,9 +313,12 @@ static const struct UsbVideoMode * vhiFindMode(const UBYTE *table, ULONG len, UL
      fourcc        - out: the format the driver takes that picture in - the
                      first of VhiFormats the camera has
      uvi           - out: what the unit says about itself right now
+     below         - 0, or a number of pixels: only a smaller picture will
+                     do (vhiStream(), when the bus has no room for one)
    Returns 0, or the VHI error; then size and format are left as they were.
    The mode table is read from the device each time: nothing is kept. */
-static ULONG vhiPictureSize(struct VhiHandle *vh, struct UsbVideoInfo *uvi, ULONG *width, ULONG *height, ULONG *fourcc)
+static ULONG vhiPictureSize(struct VhiHandle *vh, struct UsbVideoInfo *uvi, ULONG *width, ULONG *height,
+                            ULONG *fourcc, ULONG below)
 {
     struct ExecBase *SysBase = vh->vh_SysBase;
     ULONG askwidth = VHI_MIN(*width, VHI_EVERYTHING);
@@ -333,7 +343,7 @@ static ULONG vhiPictureSize(struct VhiHandle *vh, struct UsbVideoInfo *uvi, ULON
         /* the first of the driver's formats that the camera has a mode of */
         for(ULONG cnt = 0; !mode && (cnt < VHI_NUM_FORMATS); cnt++)
         {
-            mode = vhiFindMode(table, len, VhiFormats[cnt], askwidth, askheight);
+            mode = vhiFindMode(table, len, VhiFormats[cnt], askwidth, askheight, below);
         }
         if(mode)
         {
@@ -341,7 +351,9 @@ static ULONG vhiPictureSize(struct VhiHandle *vh, struct UsbVideoInfo *uvi, ULON
             *height = mode->uvm_Height;
             *fourcc = mode->uvm_FourCC;
         } else {
-            err = UVERR_BADMODE; /* a camera with no pictures this driver can hand out */
+            /* a camera with no pictures this driver can hand out, or none
+               smaller than below */
+            err = UVERR_BADMODE;
         }
     }
     FreeVec(table);
@@ -357,62 +369,80 @@ static ULONG vhiPictureSize(struct VhiHandle *vh, struct UsbVideoInfo *uvi, ULON
    unit says what it is doing and the driver does what is missing: after the
    driver was opened, when another size is asked for, and after what was
    remembered was dropped - the camera was unplugged, a picture did not come
-   and the stream was given up, the input was changed. */
+   and the stream was given up, the input was changed.
+   A mode the bus has no room for (UVERR_NOBANDWIDTH, from NSCMD_UV_SETMODE
+   or CMD_START) is not the end: the largest smaller mode is tried next, and
+   so on down. The size asked for is remembered with the mode that worked,
+   so the next picture of that size does not try the larger ones again. */
 static ULONG vhiStream(struct VhiHandle *vh, const struct vhi_dimensions *dim)
 {
     struct VhiStream *vs = &vh->vh_Stream;
-    ULONG width = dim->dst_width;
-    ULONG height = dim->dst_height;
+    ULONG askwidth = dim->dst_width;
+    ULONG askheight = dim->dst_height;
+    ULONG below = 0;
 
-    if(vs->vs_Running && (width == vs->vs_AskWidth) && (height == vs->vs_AskHeight))
+    if(vs->vs_Running && (askwidth == vs->vs_AskWidth) && (askheight == vs->vs_AskHeight))
     {
         return 0;
     }
     /* nothing is remembered until all of the following has worked */
     vs->vs_Running = FALSE;
 
-    struct UsbVideoInfo uvi;
-    ULONG fourcc = 0;
-    ULONG vhierr = vhiPictureSize(vh, &uvi, &width, &height, &fourcc);
+    for(;;)
+    {
+        struct UsbVideoInfo uvi;
+        ULONG width = askwidth;
+        ULONG height = askheight;
+        ULONG fourcc = 0;
+        ULONG vhierr = vhiPictureSize(vh, &uvi, &width, &height, &fourcc, below);
 
-    if(vhierr)
-    {
-        return vhierr;
-    }
-    /* the mode in force, if it is the one wanted; else NSCMD_UV_SETMODE
-       writes the one the camera settled on over it */
-    struct UsbVideoModeReq uvq =
-    {
-        .uvq_FourCC = fourcc, .uvq_Width = width, .uvq_Height = height,
-        .uvq_MaxFrameSize = uvi.uvi_MaxFrameSize
-    };
-    BOOL running = (uvi.uvi_Flags & UVIF_STREAMING) != 0;
-    LONG err = 0;
+        if(vhierr)
+        {
+            return vhierr;
+        }
+        /* the mode in force, if it is the one wanted; else NSCMD_UV_SETMODE
+           writes the one the camera settled on over it */
+        struct UsbVideoModeReq uvq =
+        {
+            .uvq_FourCC = fourcc, .uvq_Width = width, .uvq_Height = height,
+            .uvq_MaxFrameSize = uvi.uvi_MaxFrameSize
+        };
+        BOOL running = (uvi.uvi_Flags & UVIF_STREAMING) != 0;
+        LONG err = 0;
 
-    /* another size or format - or no mode at all, which the unit reports as
-       0 x 0: newly opened, or its camera was unplugged and came back */
-    if((width != uvi.uvi_Width) || (height != uvi.uvi_Height) || (fourcc != uvi.uvi_FourCC))
-    {
-        vhiCommand(vh, CMD_STOP, NULL, 0);
-        running = FALSE;
-        err = vhiCommand(vh, NSCMD_UV_SETMODE, &uvq, sizeof(uvq));
+        /* another size or format - or no mode at all, which the unit reports as
+           0 x 0: newly opened, or its camera was unplugged and came back */
+        if((width != uvi.uvi_Width) || (height != uvi.uvi_Height) || (fourcc != uvi.uvi_FourCC))
+        {
+            vhiCommand(vh, CMD_STOP, NULL, 0);
+            running = FALSE;
+            err = vhiCommand(vh, NSCMD_UV_SETMODE, &uvq, sizeof(uvq));
+        }
+        if(!err && !running)
+        {
+            err = vhiCommand(vh, CMD_START, NULL, 0);
+        }
+        if(!err)
+        {
+            vs->vs_AskWidth = dim->dst_width;
+            vs->vs_AskHeight = dim->dst_height;
+            vs->vs_FourCC = uvq.uvq_FourCC;
+            vs->vs_Width = uvq.uvq_Width;
+            vs->vs_Height = uvq.uvq_Height;
+            vs->vs_MaxFrameSize = uvq.uvq_MaxFrameSize;
+            vs->vs_Running = TRUE;
+            return 0;
+        }
+        if(err != UVERR_NOBANDWIDTH)
+        {
+            return vhiError(err);
+        }
+        /* the largest picture smaller than this one; with none left,
+           vhiPictureSize() fails */
+        below = width * height;
+        askwidth = VHI_EVERYTHING;
+        askheight = VHI_EVERYTHING;
     }
-    if(!err && !running)
-    {
-        err = vhiCommand(vh, CMD_START, NULL, 0);
-    }
-    if(err)
-    {
-        return vhiError(err);
-    }
-    vs->vs_AskWidth = dim->dst_width;
-    vs->vs_AskHeight = dim->dst_height;
-    vs->vs_FourCC = uvq.uvq_FourCC;
-    vs->vs_Width = uvq.uvq_Width;
-    vs->vs_Height = uvq.uvq_Height;
-    vs->vs_MaxFrameSize = uvq.uvq_MaxFrameSize;
-    vs->vs_Running = TRUE;
-    return 0;
 }
 /* \\\ */
 
@@ -838,7 +868,7 @@ static ULONG vhiGet(struct VhiHandle *vh, ULONG submethod, APTR attr, ULONG *err
             ULONG height = VHI_EVERYTHING;
             ULONG fourcc = 0;
 
-            *errcode = vhiPictureSize(vh, &uvi, &width, &height, &fourcc);
+            *errcode = vhiPictureSize(vh, &uvi, &width, &height, &fourcc, 0);
             size->max_width = *errcode ? 0 : width;
             size->max_height = *errcode ? 0 : height;
             size->fixed = TRUE;     /* a picture comes whole: a JPEG file cannot be cut, and
@@ -905,8 +935,8 @@ static ULONG vhiPerform(struct VhiHandle *vh, ULONG submethod, APTR attr, ULONG 
             ULONG fourcc = 0;
             BOOL sized = VHI_SIZED(width, height);
 
-            if((*errcode = vhiPictureSize(vh, &uvi, &maxwidth, &maxheight, &fourcc)) ||
-               (sized && (*errcode = vhiPictureSize(vh, &uvi, &width, &height, &fourcc))))
+            if((*errcode = vhiPictureSize(vh, &uvi, &maxwidth, &maxheight, &fourcc, 0)) ||
+               (sized && (*errcode = vhiPictureSize(vh, &uvi, &width, &height, &fourcc, 0))))
             {
                 return 0;
             }

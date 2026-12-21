@@ -451,6 +451,10 @@ it maps onto the device. `neptune.vhi` has no USB code and is laid out like a cl
 - **The stream is remembered** (`struct VhiStream`): a picture of the same size asks the unit
   nothing. Otherwise `vhiStream` asks the unit its state, reads the mode table and does what is
   missing, remembering only after all of it worked. A failed read or an input change forgets.
+- **A size the bus has no room for** (`UVERR_NOBANDWIDTH` at `NSCMD_UV_SETMODE`: the endpoint
+  cannot carry the mode; at `CMD_START`: the controller has no room for it) is not an error:
+  `vhiStream` tries the largest smaller mode next, and so on down. The size asked for is
+  remembered with the mode that worked.
 - **A picture that does not come** is called back after a timeout and the stream stopped (the
   sure way to get a read back); the call fails, the next restarts. Empty JPEGs (SOI, EOI only,
   sent by some grabbers) are skipped up to a limit.
@@ -459,7 +463,7 @@ it maps onto the device. `neptune.vhi` has no USB code and is laid out like a cl
 - **No decoder**: cAMIra takes `VHI_JPEG`. A camera without MJPEG gets YUY2 sorted into the planes
   of `VHI_YUV_422` without arithmetic (never run on hardware).
 - **Tests**: `vhi/tests/` builds the driver's own code on a PC against a played `usbvideo.device`
-  and checks the mapping, the stream kept and the timeout.
+  and checks the mapping, the stream kept, the timeout and the bus fallback.
 
 **Tools**: `USBVideo` is the user tool: in the Shell it gives info and modes, and records H.264,
 H.265, MJPEG, YUY2 or NV12 into Matroska files; from its icon or with `GUI` it is a MUI window (`tools/usbvideo_gui.c`, MUI opened at run time); with `PREVIEW` it shows the stream without
