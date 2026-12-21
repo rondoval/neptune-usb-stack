@@ -814,7 +814,7 @@ void nRawWrapTask()
                                         ncp->ncp_RBufFull += len;
                                         ncp->ncp_RBufWOffset += len;
 
-                                        if(ncp->ncp_RBufWOffset + READBUFCHUNK >= ncp->ncp_RBufSize)
+                                        if(ncp->ncp_RBufWOffset + ncp->ncp_RBufChunk >= ncp->ncp_RBufSize)
                                         {
                                             KPRINTF(5, ("Wrapping read buffer\n"));
                                             ncp->ncp_RBufWrap = ncp->ncp_RBufWOffset;
@@ -839,7 +839,7 @@ void nRawWrapTask()
             if((ncp->ncp_CDC->cdc_InBufferMode == BUFMODE_READAHEAD) &&
                (!(ncp->ncp_DenyRequests || ncp->ncp_ReadPending)))
             {
-                psdSendPipe(ncp->ncp_EPInPipe, &ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset], READBUFCHUNK);
+                psdSendPipe(ncp->ncp_EPInPipe, &ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset], ncp->ncp_RBufChunk);
                 ncp->ncp_ReadPending = (struct IOStdReq *) -1;
             }
 
@@ -1104,7 +1104,13 @@ struct NepClassRawWrap * nAllocRawWrap(void)
 
         ncp->ncp_ReadPending = NULL;
         ncp->ncp_WritePending = NULL;
-        ncp->ncp_RBufWrap = ncp->ncp_RBufSize = ncp->ncp_CDC->cdc_InBufferSize*1024;
+        /* A read into the buffer takes whole packets: a shorter one fails with
+           babble when the device sends a full packet (512 bytes at high speed).
+           The ring keeps room for one such read past its write offset, plus the
+           NUL the debug output puts after it, so it holds at least two. */
+        ncp->ncp_RBufChunk = max(READBUFCHUNK, ncp->ncp_EPInMaxPktSize);
+        ncp->ncp_RBufSize = max(ncp->ncp_CDC->cdc_InBufferSize*1024, 2*ncp->ncp_RBufChunk);
+        ncp->ncp_RBufWrap = ncp->ncp_RBufSize;
         if(!(ncp->ncp_ReadBuffer = AllocVec(ncp->ncp_RBufSize, MEMF_PUBLIC|MEMF_CLEAR)))
         {
             KPRINTF(1, ("Out of memory for read buffer\n"));

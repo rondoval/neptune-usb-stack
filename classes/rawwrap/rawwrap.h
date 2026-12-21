@@ -92,6 +92,7 @@ struct NepClassRawWrap
     ULONG               ncp_RBufROffset;  /* Offset inside buffer for next read */
     ULONG               ncp_RBufFull;     /* Bytes in buffer */
     ULONG               ncp_RBufWrap;     /* Offset where read buffer wraps around */
+    ULONG               ncp_RBufChunk;    /* Longest read into the buffer: READBUFCHUNK, or a packet if larger */
     BOOL                ncp_ShortPktRead; /* if short packet has been read, abort */
     BOOL                ncp_AbortRead;    /* if true, abort pending read */
     BOOL                ncp_AbortWrite;   /* if true, abort pending write */
