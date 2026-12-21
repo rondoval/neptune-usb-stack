@@ -10,7 +10,8 @@ The seven Neptune ROM modules are found automatically - from the archive this sc
 ships in (the ROM/ drawer of Neptune-<ver>-<cpu>.lha, beside LIBS/ and DEVS/), or
 from the build tree when run out of a source checkout. Anything else is passed on the
 command line, so this stays driver-agnostic: on PiStorm/Emu68 that is normally
-bcmpcie.library + xhci.device, plus nvme.device if you want to boot from NVMe.
+pcie.library + bcm2711-pcie.hostbridge + xhci.device (bcmpcie.library + xhci.device
+with drivers older than 3.0), plus nvme.device if you want to boot from NVMe.
 
 Every module has to be ROM-clean - no writable data at all, because the image is mapped
 read-only and writes to it vanish silently.
@@ -361,8 +362,8 @@ def parse_args():
     parser.add_argument("kick", type=Path, metavar="kick.rom",
                         help="stock 512 KiB Kickstart")
     parser.add_argument("extra", type=Path, nargs="*", metavar="module",
-                        help="extra ROM-able binaries to embed, e.g. your bcmpcie.library, "
-                             "xhci.device and nvme.device")
+                        help="extra ROM-able binaries to embed, e.g. your pcie.library, "
+                             "bcm2711-pcie.hostbridge, xhci.device and nvme.device")
     parser.add_argument("--hcd", metavar="NAME",
                         help="host controller the startup resident should add, e.g. "
                              "--hcd myhci.device. Patches the name into a copy of the "
