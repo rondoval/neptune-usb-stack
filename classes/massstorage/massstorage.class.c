@@ -307,6 +307,7 @@ BOOL nMountDrive(struct NepClassMS *ncm, struct MountResult *stats)
         result.renamed        += vresult.renamed;
         result.recognized     |= vresult.recognized;
         result.failed         += vresult.failed;
+        result.unusable       += vresult.unusable;
         if(vresult.missingFsKind >= 0)
         {
             result.missingFsKind = vresult.missingFsKind;

@@ -432,7 +432,8 @@ flowchart TD
   drive the log line, "mounted, already, deferred, renamed". A volume that got no DOS node
   (`failed`) adds a warning; when no filesystem served it, `missingFsKind` gives its recipe family
   and `nMountFSHandler` the configured handler, so the warning names the missing file (a CD with no
-  `L:ODFileSystem` used to mount nothing without a word).
+  `L:ODFileSystem` used to mount nothing without a word). An RDB partition skipped for having no
+  usable geometry (`unusable`) adds a warning of its own, pointing at HDToolBox.
 - **Recipes.** `nMountDrive` builds one `MountFS` per row of `MSFsTable` (dostype, handler, DOS
   name, buffers, control string, stack, flags) and maps the per-LUN switches to `MSF_*` scan flags.
   `MSF_*` gates a scan; `MOUNTFS_*` describes a recipe. The CD recipe carries `MOUNTFS_FORCELOAD`,

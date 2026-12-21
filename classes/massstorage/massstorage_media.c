@@ -439,13 +439,21 @@ static void nMTAnnounceChange(struct NepMSBase *nh, struct NepClassMS *ncm)
  *
  * The mounter has no logging in a release build, so a medium whose filesystem
  * is missing (a CD with no CD filesystem in L:, the Kickstart or
- * FileSystem.resource) used to mount nothing without a word.
+ * FileSystem.resource), or an RDB partition with no usable geometry, used to
+ * mount nothing without a word.
  */
 static void nMTLogMountFailures(struct NepMSBase *nh, struct NepClassMS *ncm,
                                 const struct MountResult *mstats)
 {
     const char *handler = nMountFSHandler(ncm, mstats->missingFsKind);
 
+    if(mstats->unusable)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Unit %ld: %ld RDB partition(s) not mounted: no usable geometry. "
+                       "Check them in HDToolBox.",
+                       ncm->ncm_UnitNo, mstats->unusable);
+    }
     if(!mstats->failed)
     {
         return;

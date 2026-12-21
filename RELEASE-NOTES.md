@@ -19,6 +19,8 @@ Neptune in it, build the ROM again with this release.
   repeats them, and a keyboard with large reports no longer corrupts memory.
 * **A USB HID device whose report map carries a reserved item as padding** is no longer refused.
   This concerns `hid.usbclass`.
+* **A partition whose RDB entry has no usable geometry is skipped with a warning** instead of being
+  mounted. The warning in the USB log names the unit and points to HDToolBox.
 
 ## For class authors
 
