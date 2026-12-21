@@ -54,6 +54,39 @@ static inline UBYTE nUasIUId(const UBYTE *buf, ULONG actual_len)
     return actual_len ? buf[0] : 0;
 }
 
+/**
+ * nUasIUTag() - The tag an IU names.
+ * @buf:        the status or response transfer
+ * @actual_len: the bytes it carried
+ *
+ * Every IU carries its tag big-endian at bytes 2..3, the Sense IU's layout.
+ *
+ * Return: the tag; 0 for a read too short to hold one (tags are 1-based)
+ */
+static inline UWORD nUasIUTag(const UBYTE *buf, ULONG actual_len)
+{
+    return (actual_len >= offsetof(struct UasSenseIU, iu_Tag) + sizeof(UWORD))
+           ? AROS_BE2WORD(((const struct UasSenseIU *) buf)->iu_Tag) : 0;
+}
+
+/**
+ * nUasIsOwnSense() - Tell whether a tag's status transfer closes its command.
+ * @ut:         the tag; ut_StatusBuf holds the transfer
+ * @actual_len: the bytes it carried
+ *
+ * Only a Sense IU naming this tag closes the command. The stream already ties
+ * the read to the tag, so another tag in it is a bridge fault: the IU closes
+ * nothing, and the command's device-side fate is as unknown as after any other
+ * stray IU.
+ *
+ * Return: TRUE for a Sense IU naming this tag
+ */
+static inline BOOL nUasIsOwnSense(const struct UasTag *ut, ULONG actual_len)
+{
+    return (nUasIUId(ut->ut_StatusBuf, actual_len) == UAS_IU_ID_SENSE) &&
+           (nUasIUTag(ut->ut_StatusBuf, actual_len) == ut->ut_Tag);
+}
+
 /* Pick the Sense IU apart: SCSI status at byte 6, inline sense data behind
    the 16-byte header. Callers preinitialize *status / *iu_id / *sense_actual
    to their defaults; short IUs leave them untouched.
@@ -116,23 +149,22 @@ static void nUasAbortAndWait(struct NepClassMS *ncm, struct PsdPipe *pp)
     psdWaitPipe(pp);
 }
 
-/* The status closed the command successfully: a Sense IU with GOOD. The
-   device sends it only after the data phase, so the data completion is then
-   due (maybe not yet seen - two endpoints); any other status means the data
-   phase will never complete, and UAS has no stall to say so. Status pipe out
-   of flight only. */
+/* The status closed the command successfully: its own Sense IU with GOOD.
+   The device sends it only after the data phase, so the data completion is
+   then due (maybe not yet seen - two endpoints); any other status means the
+   data phase will never complete, and UAS has no stall to say so. Status pipe
+   out of flight only. */
 static BOOL nUasStatusGood(struct NepClassMS *ncm, struct UasTag *ut)
 {
     UBYTE status = SCSI_GOOD;
-    UBYTE iu_id = 0;
+    ULONG len = psdGetPipeActual(ut->ut_StatusPipe);
 
     if(!nUasErrForgiven(psdGetPipeError(ut->ut_StatusPipe)))
     {
         return FALSE;
     }
-    nUasParseStatusIU(ut->ut_StatusBuf, psdGetPipeActual(ut->ut_StatusPipe),
-                      &status, &iu_id, NULL, 0, NULL);
-    return (iu_id == UAS_IU_ID_SENSE) && (status == SCSI_GOOD);
+    nUasParseStatusIU(ut->ut_StatusBuf, len, &status, NULL, NULL, 0, NULL);
+    return nUasIsOwnSense(ut, len) && (status == SCSI_GOOD);
 }
 
 /*
@@ -340,11 +372,9 @@ static void nUasTagPipeDone(struct NepClassMS *ncm, struct UasTag *ut,
         ut->ut_StatusArmed = FALSE;
         if(nUasErrForgiven(ioerr))
         {
-            /* Only a Sense IU closes the command device-side; anything else
-               (or a failed read) leaves the device owning the tag. */
-            ULONG len = psdGetPipeActual(pp);
-
-            ut->ut_StatusSeen = (nUasIUId(ut->ut_StatusBuf, len) == UAS_IU_ID_SENSE);
+            /* Only the tag's own Sense IU closes the command device-side;
+               anything else (or a failed read) leaves the device owning it. */
+            ut->ut_StatusSeen = nUasIsOwnSense(ut, psdGetPipeActual(pp));
             /* a rejected command moves no data: stop waiting for it */
             if(ut->ut_DataArmed && !nUasStatusGood(ncm, ut))
             {
@@ -394,16 +424,19 @@ static void nUasTagPipeDone(struct NepClassMS *ncm, struct UasTag *ut,
 
     UBYTE scsistatus = SCSI_GOOD;
     UBYTE iu_id = 0;
-    nUasParseStatusIU(ut->ut_StatusBuf, psdGetPipeActual(ut->ut_StatusPipe),
-                      &scsistatus, &iu_id, NULL, 0, NULL);
-    if(iu_id != UAS_IU_ID_SENSE)
+    ULONG statuslen = psdGetPipeActual(ut->ut_StatusPipe);
+
+    nUasParseStatusIU(ut->ut_StatusBuf, statuslen, &scsistatus, &iu_id, NULL, 0, NULL);
+    if(!nUasIsOwnSense(ut, statuslen))
     {
-        /* Not a status at all (a Response IU, a READY IU we never negotiated,
-           an empty read): the command's device-side fate is unknown, so
-           ut_StatusSeen stayed clear and the finalize quarantines the tag. */
+        /* Not this command's status (a Response IU, a READY IU we never
+           negotiated, an empty read, a Sense IU naming another tag): its
+           device-side fate is unknown, so ut_StatusSeen stayed clear and the
+           finalize quarantines the tag. */
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                       "UAS tag %ld unexpected status IU 0x%02lx",
-                       (ULONG) ut->ut_Tag, (ULONG) iu_id);
+                       "UAS tag %ld unexpected status IU 0x%02lx naming tag %ld",
+                       (ULONG) ut->ut_Tag, (ULONG) iu_id,
+                       (ULONG) nUasIUTag(ut->ut_StatusBuf, statuslen));
         nUasFinalizeTag(ncm, ut, HFERR_Phase);
         return;
     }
@@ -1007,14 +1040,16 @@ static LONG nUasDoCommand(struct NepClassMS *ncm, const UBYTE *cdb, UWORD cdb_le
 
     ULONG len = psdGetPipeActual(statuspipe);
 
-    if(nUasIUId(ut->ut_StatusBuf, len) != UAS_IU_ID_SENSE)
+    if(!nUasIsOwnSense(ut, len))
     {
-        /* Only a Sense IU closes a command. Anything else here (a Response
-           IU, a READY IU we never negotiated, an empty read) is a protocol
-           violation, not a status - and leaves the tag quarantined. */
+        /* Only the tag's own Sense IU closes a command. Anything else here (a
+           Response IU, a READY IU we never negotiated, an empty read, a Sense
+           IU naming another tag) is a protocol violation, not a status - and
+           leaves the tag quarantined. */
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
-                       "UAS unexpected status IU 0x%02lx (%ld bytes)",
-                       (ULONG) nUasIUId(ut->ut_StatusBuf, len), len);
+                       "UAS tag %ld unexpected status IU 0x%02lx naming tag %ld (%ld bytes)",
+                       (ULONG) ut->ut_Tag, (ULONG) nUasIUId(ut->ut_StatusBuf, len),
+                       (ULONG) nUasIUTag(ut->ut_StatusBuf, len), len);
         nUasFinalizeTag(ncm, ut, 0);
         return HFERR_Phase;
     }

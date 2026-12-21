@@ -321,16 +321,16 @@ stateDiagram-v2
     [*] --> FREE
     FREE --> RUNNING: "async submit or sync claim"
     RUNNING --> RUNNING: "next chunk"
-    RUNNING --> FREE: "Sense IU seen, both pipes retired"
-    RUNNING --> QUARANTINE: "host-side kill after the Command IU, no Sense IU"
+    RUNNING --> FREE: "own Sense IU seen, both pipes retired"
+    RUNNING --> QUARANTINE: "host-side kill after the Command IU, no own Sense IU"
     QUARANTINE --> FREE: "ABORT TASK answered COMPLETE or SUCCEEDED"
     QUARANTINE --> FREE: "device reset, engine rebuilt"
 ```
 
 A host-side kill (NAK timeout, `AbortIO`, any pipe error) leaves the **device** owning the command
-whenever the Command IU was delivered and no Sense IU came back. Reusing that tag would let the old
-command's Sense IU land in the next command's status transfer, so the tag is quarantined and
-`nUasProcessQuarantine` runs the ladder:
+whenever the Command IU was delivered and no Sense IU naming its tag came back (a Sense IU naming
+another tag counts as none). Reusing that tag would let the old command's Sense IU land in the next
+command's status transfer, so the tag is quarantined and `nUasProcessQuarantine` runs the ladder:
 
 1. **ABORT TASK** Task Management IU for one quarantined tag at a time, carrying the reserved TM
    stream id. Without a reserved id the engine **borrows** a tag: it waits until every other tag is
@@ -582,8 +582,9 @@ Each rule exists because breaking it caused, or would cause, a real failure.
    reply, which is what lets a synchronous command block on one tag while others stay in flight.
 5. **A tag is reused only when both of its pipes have retired and the device has let go.** A late
    sibling reply would land in a reused tag's fresh transfer, and a quarantined tag's late Sense IU
-   would close the wrong command. Only a Sense IU closes a command; any other IU on a command tag is
-   a protocol violation and quarantines the tag.
+   would close the wrong command. Only a Sense IU naming the command's tag closes it; any other IU
+   on a command tag, a Sense IU naming another tag included, is a protocol violation and
+   quarantines the tag.
 6. **Stream rings are verified, and a missing ring fails the bind.** The library stays silently
    single-ring when stream allocation fails; at queue depth above 1 that interleaves tags on one ring
    and corrupts data. The binding already guaranteed a stream-capable HCD, so a failure here is a
