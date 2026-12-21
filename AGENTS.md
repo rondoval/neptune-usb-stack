@@ -43,7 +43,12 @@ layers of its design §2, written from the class's root), runs the golden dumps 
 through the toolchain image and vamos, on m68k, and binds every fixture through the class's ports on
 a simulated device. Its documents are in `docs/usbaudio2/`: "design §n" in its comments is
 `design.md` there, "arch §n" `architecture.md`, "tests §n" `test-strategy.md`. CI runs it as `audio2-host-tests`.
-A change to `neptune_class/` (the skeleton, the blocks, `clstest`) runs both suites. `run.sh hw --tier smoke` runs on the Amiga
+`bootkeyboard` and `rawwrap` have whitebox suites (`classes/<class>/tests/run.sh host`): `clstest/whitebox.py`
+compiles named functions out of the unchanged class file, by their fold markers, against host models of Exec
+and neptune.library (`clstest/whitebox/`) that fault on a broken rule, and a runner in the suite's `host/`
+plays a script through them; CI runs them as `whitebox-host-tests`. A class leaves that tier when its logic
+moves into pure and ports files of its own.
+A change to `neptune_class/` (the skeleton, the blocks, `clstest`) runs every suite. `run.sh hw --tier smoke` runs on the Amiga
 (the CM4 with the UMC204HD) from `RAM:uac2`, after the user agreed to the round.
 
 Build traps:

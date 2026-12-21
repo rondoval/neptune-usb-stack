@@ -9,6 +9,9 @@ A class's suite lives in classes/<class>/tests/ and keeps its own harness packag
     gates       the code gates: complexity, duplication, kernel-doc, the Pure/Ports header
     coverage    coverage per file against the gates for pure and ports files
     m68k        a libnix program built in the toolchain image and run under vamos
+    whitebox    an old class's own functions, compiled out of its class file by their folds, with host
+                models of Exec and neptune.library (whitebox/), for a class not yet split into Pure and
+                Ports files
 
 A suite's harness/__init__.py puts neptune_class/ on sys.path, so its modules import these as
 `from clstest import ...`.

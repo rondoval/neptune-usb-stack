@@ -1,0 +1,39 @@
+# rawwrap tests
+
+The host suite of `rawwrap.usbclass`: its unit task, `nRawWrapTask()`, which moves the clients' reads and
+writes of `usbraw.device` over a bulk IN and a bulk OUT pipe, with the functions that set the task up and
+take it down (`nAllocRawWrap()`, `nFreeRawWrap()`). No Amiga is needed.
+
+```sh
+classes/rawwrap/tests/run.sh host             # every tier below
+```
+
+The first run creates `tests/.venv` from `requirements.txt`. CI runs it in `whitebox-host-tests`. The suite
+is built on the class suites' shared harness, `neptune_class/clstest/`, which `harness/__init__.py` puts on
+the import path.
+
+## How the C is reached
+
+The class has not been split into pure and ports files, so the suite is a whitebox one
+(`clstest/whitebox.py`): the task's folds are compiled out of the unchanged `rawwrap.class.c`, with the
+sanitizers, against the shared host models of Exec and neptune.library (`clstest/whitebox/`), which fault
+on a broken rule: a request replied twice or never, a pipe sent while in flight, a pipe or block still held
+when the task ends. `host/runner.c` does what the binding does before the task starts, queues the clients'
+requests as `devBeginIO()` does, and plays the device on the bus: it sends the octets 0, 1, 2, ... (modulo
+256) in packets of the endpoint's size, so a read shows where it is in the stream, and the runner says
+when a read breaks the order or the read-ahead overruns octets not read yet. The ring and each client
+buffer are exactly their size. `harness/rawunit.py` wraps the program for the tests; the script commands
+and output lines are listed at the top of `host/runner.c`.
+
+`RAWWRAP_CLASS_FILE=<copy of rawwrap.class.c>` builds from another copy, with its headers beside it: an
+older one shows which tests fail on it.
+
+## Tiers
+
+| Folder | Marker | What |
+|---|---|---|
+| `unit/` | `unit` | failing IN pipes (the 20 ms wait, the log), requests while a transfer is in flight (a write, flush, reset, the unit going away), the ring and reads into it at full and high speed |
+| `unit/test_code_gates.py` | `gates` | complexity at most 10, no duplicated block, kernel-doc on every function; over the runner and the shared models (the class file is tested as it is) |
+| `property/` | `property` | generated traffic in read-ahead and read-on-request modes: no rule broken, no babble, the octets in order unless the read-ahead overran |
+
+`HYPOTHESIS_PROFILE=thorough` runs the property tier with 2000 examples.

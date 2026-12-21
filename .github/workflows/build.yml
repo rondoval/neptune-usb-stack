@@ -112,3 +112,31 @@ jobs:
           name: bthci-host-tests
           path: bthci-host-tests.xml
           if-no-files-found: warn
+
+  # Whitebox suites: an old class's own functions, built out of its class file (neptune_class/clstest/whitebox.py)
+  whitebox-host-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [bootkeyboard, rawwrap]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: The toolchain image (the NDK headers, sfdc for neptune.library's prototypes)
+        run: docker pull ghcr.io/rondoval/amiga-build-container:gcc-v16.2
+
+      - name: Host tiers
+        env:
+          CI: "1"
+        run: classes/${{ matrix.suite }}/tests/run.sh host --junitxml="$PWD/${{ matrix.suite }}-host-tests.xml"
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.suite }}-host-tests
+          path: ${{ matrix.suite }}-host-tests.xml
+          if-no-files-found: warn

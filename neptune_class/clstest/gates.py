@@ -127,6 +127,8 @@ def kerneldoc_function(lines, function, place):
     # lizard takes a bound parameter's binding for its name: read those names from the source instead
     bound = any('asm' in parameter or '_REG' in parameter for parameter in function.parameters)
     parameters = _parameter_names(lines, function) if bound else function.parameters
+    # lizard reads Exec's (VOID) as a parameter named VOID
+    parameters = [parameter for parameter in parameters if parameter != 'VOID']
     findings = [f'{place}: @{parameter} not described' for parameter in parameters
                 if f'@{parameter}:' not in comment]
     if not _returns_void(lines, function) and 'Return:' not in comment:
@@ -148,10 +150,10 @@ def _comment_before(lines, start):
 
 
 def _returns_void(lines, function):
-    """Whether the function's declaration says it returns void."""
+    """Whether the function's declaration says it returns void (or VOID, Exec's spelling)."""
     head = ' '.join(lines[function.start_line - 1:function.start_line + 1])
     before = head.split(function.name.split('::')[-1] + '(', 1)[0]
-    return re.search(r'\bvoid\s*$', before) is not None
+    return re.search(r'\b(?:void|VOID)\s*$', before) is not None
 
 
 def _parameter_names(lines, function):

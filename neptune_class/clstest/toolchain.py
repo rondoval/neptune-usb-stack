@@ -60,3 +60,20 @@ def system_headers(target, variable, copies):
 def ndk(out, variable):
     """The NDK's C headers: the variable's folder, else a copy taken once into out/ndk-include."""
     return system_headers(out / 'ndk-include', variable, [(f'{IMAGE_NDK}/.', '.')])
+
+
+def sfd_protos(out, sfd, basename):
+    """A library's C prototypes, made from its SFD by the image's sfdc as the build makes them, into
+    out/sfd-include/clib/<basename>_protos.h; made again when the SFD is newer. The folder is returned."""
+    folder = out / 'sfd-include'
+    target = folder / 'clib' / f'{basename}_protos.h'
+    if target.exists() and target.stat().st_mtime >= sfd.stat().st_mtime:
+        return folder
+    if not shutil.which('docker'):
+        raise RuntimeError(f'the host build needs {target.name}: docker and {image()}')
+    command = ['docker', 'run', '--rm', '-i', image(), 'sh', '-c',
+               'cat > /tmp/lib.sfd && sfdc --addvectors none --target m68k-amigaos --mode clib /tmp/lib.sfd']
+    made = subprocess.run(command, input=sfd.read_bytes(), capture_output=True, check=True).stdout
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(made)
+    return folder
