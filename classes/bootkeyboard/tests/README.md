@@ -6,6 +6,7 @@ No Amiga is needed.
 
 ```sh
 classes/bootkeyboard/tests/run.sh host        # every tier below
+classes/bootkeyboard/tests/run.sh rev <from>..<to>   # the same at each commit of a series
 ```
 
 The first run creates `tests/.venv` from `requirements.txt`. CI runs it in `whitebox-host-tests`. The suite
@@ -23,8 +24,10 @@ keyboard.device (the reset handler list). The class's context and each packet ar
 their size, so a read or write past either stops the run. `harness/keyboard.py` wraps the program for the
 tests.
 
-`BOOTKEYBOARD_CLASS_FILE=<copy of bootkeyboard.class.c>` builds from another copy, with its headers beside
-it: an older one shows which tests fail on it.
+`run.sh rev <commit>` runs the suite on the class as it was at a commit, with today's tests: an
+older one shows which tests fail on it. `run.sh rev <from>..<to>` runs it at `<from>` and at each
+commit after it that changes the class, and lists the tests each commit makes pass or fail
+(`clstest/revision.py`).
 
 ## Tiers
 

@@ -3,6 +3,8 @@
 #
 #   run.sh host [pytest options]        unit, property, the m68k leg and the code gates
 #   run.sh host --coverage              with the coverage build, reported per file against the gates
+#   run.sh rev <commit> [options]       the host tier on the class as it was at a commit, with today's tests
+#   run.sh rev <from>..<to> [options]   at <from> and each commit after it, listing what each makes pass or fail
 #
 # The first run creates tests/.venv from requirements.txt.
 set -e
@@ -23,8 +25,11 @@ case "$tier" in
         fi
         exec "$venv/bin/python" -m pytest unit property m68k "$@"
         ;;
+    rev)
+        exec "$venv/bin/python" "$here/../../../neptune_class/clstest/revision.py" "$here" "$@"
+        ;;
     *)
-        echo "usage: run.sh host [--coverage] [pytest options]" >&2
+        echo "usage: run.sh host [--coverage] [pytest options] | run.sh rev <commit>|<from>..<to> [pytest options]" >&2
         exit 20
         ;;
 esac

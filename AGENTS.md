@@ -48,6 +48,10 @@ compiles named functions out of the unchanged class file, by their fold markers,
 and neptune.library (`clstest/whitebox/`) that fault on a broken rule, and a runner in the suite's `host/`
 plays a script through them; CI runs them as `whitebox-host-tests`. A class leaves that tier when its logic
 moves into pure and ports files of its own.
+Every suite's `run.sh rev <commit>` runs its host tier on the class as it was at a commit, with
+today's tests (a new test should fail on the commit before its fix), and `run.sh rev <from>..<to>`
+at each commit of a series, listing the tests each commit makes pass or fail
+(`clstest/revision.py`).
 A change to `neptune_class/` (the skeleton, the blocks, `clstest`) runs every suite. `run.sh hw --tier smoke` runs on the Amiga
 (the CM4 with the UMC204HD) from `RAM:uac2`, after the user agreed to the round.
 

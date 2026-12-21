@@ -10,11 +10,17 @@ unit.
 ```sh
 classes/bthci/tests/run.sh host               # every tier below
 classes/bthci/tests/run.sh host --coverage    # with the coverage build and its gates
+classes/bthci/tests/run.sh rev <from>..<to>   # the host tier at each commit of a series
 ```
 
 The first run creates `tests/.venv` from `requirements.txt`. CI runs `run.sh host --coverage` as
 `bthci-host-tests`. The suite is built on the class suites' shared harness, `neptune_class/clstest/`,
 which `harness/__init__.py` puts on the import path.
+
+`run.sh rev <commit>` runs the suite on the class as it was at a commit, with today's tests: an
+older one shows which tests fail on it. `run.sh rev <from>..<to>` runs it at `<from>` and at each
+commit after it that changes the class, and lists the tests each commit makes pass or fail
+(`clstest/revision.py`).
 
 ## Tiers
 

@@ -4,6 +4,8 @@
 #   run.sh host [pytest options]        unit, property, golden, fuzz, scenario, sim and the code gates; no Amiga
 #   run.sh host --full                  the same with the long runs
 #   run.sh host --coverage              with the coverage build, reported per file against the gates
+#   run.sh rev <commit> [options]       the host tier on the class as it was at a commit, with today's tests
+#   run.sh rev <from>..<to> [options]   at <from> and each commit after it, listing what each makes pass or fail
 #   run.sh hw --tier smoke [--server amiga-cm4]   on the Amiga, after the user agreed to the round
 #   run.sh hw --tier perf [--update-baselines]      the CPU a stream takes, against (or seeding) baselines.json
 #   run.sh hw --tier full                           the fixes forced (implicit feedback on the UMC204HD)
@@ -36,8 +38,11 @@ case "$tier" in
         export UAC_HW=1
         exec "$venv/bin/python" -m pytest hw -m "$tier_name" "$@"
         ;;
+    rev)
+        exec "$venv/bin/python" "$here/../../../neptune_class/clstest/revision.py" "$here" "$@"
+        ;;
     *)
-        echo "usage: run.sh host [--full] [--coverage] [pytest options] | run.sh hw --tier <smoke|full|loopback|perf|soak|hands>" >&2
+        echo "usage: run.sh host [--full] [--coverage] [pytest options] | run.sh rev <commit>|<from>..<to> [pytest options] | run.sh hw --tier <smoke|full|loopback|perf|soak|hands>" >&2
         exit 20
         ;;
 esac

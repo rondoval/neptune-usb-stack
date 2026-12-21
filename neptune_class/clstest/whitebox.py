@@ -26,7 +26,6 @@ The NDK's integer types have the 68k's sizes on the host, but its pointers do no
 that converts byte order (aros_compat.h's AROS_*2* macros) needs a host override first. A class moves out of
 this tier when its logic moves into Pure or Ports files of its own.
 """
-import hashlib
 import os
 import pathlib
 import re
@@ -111,17 +110,10 @@ def include_flags(class_dir, out, extra):
     return [f'-I{p}' for p in paths] + [f'-isystem{ndk}', '-include', str(AROS_COMPAT)]
 
 
-def class_program(out, class_file, names, runner_sources, variable):
-    """A suite's program, built if needed: the named folds of the class file, or of the copy the environment
-    variable names (an older one, to see a test fail on it, with the class's headers as they were beside it).
-    Each copy gets a folder of its own under @out, which also keeps the NDK headers and sfdc's prototypes."""
-    named = os.environ.get(variable)
-    source = pathlib.Path(named).resolve() if named else class_file
-    folder = out / 'whitebox'
-    if named:
-        folder = out / f'whitebox-{hashlib.sha1(str(source).encode()).hexdigest()[:8]}'
-    folder.mkdir(parents=True, exist_ok=True)
-    return program(folder / 'runner', source, names, runner_sources, out)
+def class_program(out, class_file, names, runner_sources):
+    """A suite's program, built if needed, from the named folds of the class file into out/whitebox; @out also
+    keeps the NDK headers and sfdc's prototypes. The class as it was at a commit is the suite's run.sh rev."""
+    return program(out / 'whitebox' / 'runner', class_file, names, runner_sources, out)
 
 
 def program(target, class_file, names, runner_sources, out):

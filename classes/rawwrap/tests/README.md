@@ -6,6 +6,7 @@ take it down (`nAllocRawWrap()`, `nFreeRawWrap()`). No Amiga is needed.
 
 ```sh
 classes/rawwrap/tests/run.sh host             # every tier below
+classes/rawwrap/tests/run.sh rev <from>..<to> # the same at each commit of a series
 ```
 
 The first run creates `tests/.venv` from `requirements.txt`. CI runs it in `whitebox-host-tests`. The suite
@@ -25,8 +26,10 @@ when a read breaks the order or the read-ahead overruns octets not read yet. The
 buffer are exactly their size. `harness/rawunit.py` wraps the program for the tests; the script commands
 and output lines are listed at the top of `host/runner.c`.
 
-`RAWWRAP_CLASS_FILE=<copy of rawwrap.class.c>` builds from another copy, with its headers beside it: an
-older one shows which tests fail on it.
+`run.sh rev <commit>` runs the suite on the class as it was at a commit, with today's tests: an
+older one shows which tests fail on it. `run.sh rev <from>..<to>` runs it at `<from>` and at each
+commit after it that changes the class, and lists the tests each commit makes pass or fail
+(`clstest/revision.py`).
 
 ## Tiers
 

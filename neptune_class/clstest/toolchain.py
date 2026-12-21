@@ -18,7 +18,9 @@ IMAGE_SDK = '/opt/amiga/m68k-amigaos/include'
 
 
 def image():
-    """The toolchain image's tag, as scripts/docker-build.sh names it."""
+    """The toolchain image's tag, as scripts/docker-build.sh takes it: NEPTUNE_BUILD_IMAGE, else its default."""
+    if os.environ.get('NEPTUNE_BUILD_IMAGE'):
+        return os.environ['NEPTUNE_BUILD_IMAGE']
     script = (framework.NEPTUNE / 'scripts' / 'docker-build.sh').read_text()
     return re.search(r'IMAGE=\$\{NEPTUNE_BUILD_IMAGE:-"([^"]+)"\}', script).group(1)
 
