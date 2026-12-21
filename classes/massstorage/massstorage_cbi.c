@@ -47,7 +47,7 @@ LONG nCBIRequestSense(struct NepClassMS *ncm, UBYTE *senseptr, ULONG datalen)
         KPRINTF(2, ("sense data phase %ld bytes...\n", datalen));
         ioerr = psdDoPipe(ncm->ncm_EPInPipe, senseptr, datalen);
         actual = psdGetPipeActual(ncm->ncm_EPInPipe);
-        /* a STALL here is the library's to clear (neptune.library ง5.8):
+        /* a STALL here is the library's to clear (neptune.library ยง5.8):
            a clear of our own would be a second one */
         if((!ioerr) || (ioerr == UHIOERR_RUNTPACKET))
         {

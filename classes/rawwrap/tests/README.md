@@ -40,3 +40,18 @@ commit after it that changes the class, and lists the tests each commit makes pa
 | `property/` | `property` | generated traffic in read-ahead and read-on-request modes: no rule broken, no babble, the octets in order unless the read-ahead overran |
 
 `HYPOTHESIS_PROFILE=thorough` runs the property tier with 2000 examples.
+
+## On hardware
+
+Which device the class is bound to decides what a run can show. A Bulk-Only bridge (the ASM1153E
+of a USB SSD, forced onto `rawwrap.usbclass` and driven through `usbraw.device`) stalls a bulk IN
+read sent with no command outstanding, then stalls every CBW until a Bulk-Only reset recovery:
+class request `0xFF` to the interface, then `psdClearEndpointHalt()` on both bulk endpoints.
+Neptune's own halt clear is not enough, and in read-ahead mode it turns into an endless stall
+loop. With such a drive only reads sent after their command test anything (INQUIRY, READ
+CAPACITY, chunked reads of one READ(10)), and the drive needs a reset recovery between tests.
+
+The cases with a read waiting (a double submit, `CMD_CLEAR`, `CMD_FLUSH` and `CMD_RESET` with a
+read waiting, read-ahead, the NAK timeout, unbind) need a device whose idle IN endpoint NAKs: a
+USB serial adapter, or the UMC204HD with a MIDI cable from its MIDI OUT to its MIDI IN (high
+speed, 512-byte bulk).

@@ -19,6 +19,24 @@ report: Save report).
 - 500 mA, bus powered. On a port without its own supply it often comes up with its audio side
   stuck until it is unplugged; behind a powered hub it starts cleanly (`device-behaviour.md` §15).
 
+## Other firmware, and what the stack does for this one
+
+- **Firmware 1.35** (a public listing of another unit's descriptors) fixes both descriptor faults:
+  one configuration, and the MIDI function's header names interface 4. Its MIDI endpoints are
+  0x82 IN and 0x03 OUT. Whether a user can install it is not known: Behringer's public updater was
+  reported to carry 1.12.
+- **The repeated configuration:** neptune.library's `pGetDevConfig` skips an index that returns a
+  configuration value it already has, so the class scan binds the MIDI function once.
+- **The MIDI header's wrong interface:** the old `usbaudio.usbclass` (`nVerifyAudioStreamDevice`)
+  takes only streaming interfaces of the header's own protocol, so it doesn't take interface 1, a
+  2.0 one, for the 1.0 header's.
+- **Address recovery:** neptune.library waits 10 ms after the host controller addresses a device
+  (`CTX_SETADDRESS_RECOVERY_MS`; USB 2.0 asks for 2 ms). Without it this unit fails its first
+  `GET_DESCRIPTOR` at the new address with a transaction error.
+- **Its clock** runs about 244 ppm slow against the Amiga's (explicit feedback 0x5FFA0 at 48 kHz;
+  the Status page reads -244 ppm), so a long recording comes in that much short of the Amiga's
+  time.
+
 ## Interfaces
 
 | Interface | What | Notes |

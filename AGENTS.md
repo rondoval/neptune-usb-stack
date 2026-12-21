@@ -47,7 +47,8 @@ a simulated device. Its documents are in `docs/usbaudio2/`: "design §n" in its 
 compiles named functions out of the unchanged class file, by their fold markers, against host models of Exec
 and neptune.library (`clstest/whitebox/`) that fault on a broken rule, and a runner in the suite's `host/`
 plays a script through them; CI runs them as `whitebox-host-tests`. A class leaves that tier when its logic
-moves into pure and ports files of its own.
+moves into pure and ports files of its own; the tier grows one class at a time, toward a suite for
+every class that has none.
 Every suite's `run.sh rev <commit>` runs its host tier on the class as it was at a commit, with
 today's tests (a new test should fail on the commit before its fix), and `run.sh rev <from>..<to>`
 at each commit of a series, listing the tests each commit makes pass or fail
@@ -67,6 +68,13 @@ Build traps:
 - Neptune also builds inside a bigger CMake project (`add_subdirectory`): name its own folders
   `PROJECT_SOURCE_DIR` / `PROJECT_BINARY_DIR`, never `CMAKE_SOURCE_DIR` / `CMAKE_BINARY_DIR` (the outer
   project's). There it leaves the install prefix alone and its archive target is `neptune_package`.
+- The Amiga build adds no `-Wall`: its zero warnings are gcc's defaults only. The class host
+  suites build their pure and ports files with `-Wall -Wextra -Werror`; a file only the Amiga build
+  compiles (a GUI, a class's glue) is checked with the build's own flags plus
+  `-Wall -Wextra -fsyntax-only`, run in the toolchain image.
+- make in the container can take a source just edited for older than its object (it warns of
+  clock skew; a file restored from a tar keeps its old time too) and skip it: before comparing
+  binaries, delete the target's objects under `build/`.
 
 ## Layout
 
@@ -84,6 +92,23 @@ Build traps:
 
 Open work lives in `docs/implementation-plan.md` only.
 
+## Names
+
+- Programs are `USB` plus CamelCase, with no `Tool` suffix (`USBAddHardware`, `USBRadio`,
+  `USBVideo`); the gadget tools go to `SYS:Tools/`. Classes are `<name>.usbclass`, the VHI driver
+  is `neptune.vhi`.
+- Kept on purpose, although they are Poseidon's too:
+  - the class devices' names (`usbscsi.device` and the rest): a class that finds its device name
+    taken does not start (`nDevNameTaken()`);
+  - the class windows' MUI application bases, because they name the ARexx ports (`HID.1`,
+    `HIDCTRL`, ...). The window settings in `ENV:MUI/<base>.prefs` are therefore shared with
+    Poseidon's windows of the same name;
+  - `devices/usb.h`, `devices/usbhardware.h`, `libraries/lowlevel_ext.h`, and `DEVS:USBHardware`
+    as the drivers' drawer;
+  - `xhci.device` for the 6.x context driver. Renaming it breaks settings imported on a dual-boot
+    system, a ROM-resident driver whose disk file has the other name, Kickstarts built with mixed
+    names and the Installer's downgrade path.
+
 ## Hard constraints
 
 - **Runtime floor is Kickstart/Workbench 3.1 (V40)** although the build uses NDK 3.2 headers: no
@@ -97,8 +122,7 @@ Open work lives in `docs/implementation-plan.md` only.
   but also classic 4.x) loads only with 6.x's `GCFG` length. The other IFF IDs (`STKC`, …) stay,
   and `struct PsdGlobalCfg` is the raw `GCFG` chunk - append-only, retired fields keep their slot.
 - **Catalogs:** a `MSG_*` number is both the catalog id and the `CatCompArray` index; adding,
-  removing or reordering messages needs a `CATALOG_VERSION` bump. `.ct` files are ISO-8859 or
-  cp1251 - use `grep -a`.
+  removing or reordering messages needs a `CATALOG_VERSION` bump.
 - The class scan must not wire-switch alternates while probing, and endpoint-recipient class
   requests carry the full endpoint address in `wIndex`.
 - The address-0 enumeration lock is `hub.usbclass`-local (`nh_Adr0Sema`, held across all of
@@ -112,12 +136,21 @@ Open work lives in `docs/implementation-plan.md` only.
 - **New public functions:** append to `neptune.sfd` *and* `neptune_funcs.inc`, same order.
 - **RawDoFmt:** no `%p` (use `0x%08lx`); always `l`-size (`%ld`/`%lu`/`%lx`).
 - **ROM-clean:** `__NOLIBBASE__`, no writable data (string tables `const`, pointer tables as locals).
+- **Kickstart-ROM romtag:** `RTF_AUTOINIT | RTF_COLDSTART` and a priority in -41..-49.
+  `InitCode()` masks `rt_Flags` against the start class, so a romtag with `RTF_AUTOINIT` alone is
+  never initialised from ROM. `scripts/build-kickstart.py` checks the priority but not the flags.
+  Both fields are inert for a `LIBS:` or `DEVS:` copy, so shared binaries carry them too.
 - **Exec's base:** a read of `$4` costs about 1.5 us on Emu68, so hot code never takes it from there.
   In `neptune.library.c` exec calls go through `ps->ps_SysBase`: a helper that calls exec takes `ps`.
   `usbaudio2`, `bthci` and the class blocks (`cls_*`) use a local `SysBase`; the other classes still
   read `$4`.
 - **MUI:** `include/mui_compat.h` is force-included; don't use the SDK's inline `MUI_NewObject`.
 - Declare variables at first use; comments technical and terse.
+- **Encodings:** the `.ct` catalogs are ISO-8859 or cp1251, and some sources and docs still carry
+  a latin-1 byte (`massstorage_cbi.c`, `neptuneusb/locale.h`, `docs/hubss.class-architecture.md`).
+  GNU grep takes such a file for binary and leaves its lines out, so a tree-wide search, or a file
+  list that drives a `sed` sweep, uses `grep -a` (`grep -rlao` for a list). Check a sweep's count
+  with `grep -rao ... | wc -l` before trusting it; `sed -i` itself keeps the bytes.
 
 ## Docs
 

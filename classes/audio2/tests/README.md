@@ -48,3 +48,24 @@ touch the knobs while the tier runs.
 
 **Recordings:** the latest recording of each take is kept in `runs/loopback/` (raw 16-bit stereo,
 big-endian), with the tier's `junit.xml`.
+
+## Working by hand
+
+- **The rig outside the tiers:** make `RAM:uac2` first; the rig's `DUMP ... TO=` fails
+  (`dumped=-3`) when the drawer is missing. The hardware tiers load
+  `DEVS:USBClasses/usbaudio2.usbclass` again at their end: to look at the window of the class under
+  test afterwards, `UNLOAD` it and `LOAD FILE=RAM:uac2/usbaudio2.usbclass`.
+- **The host library outside pytest** (a probe script) needs AddressSanitizer preloaded:
+  `LD_PRELOAD=$(gcc -print-file-name=libasan.so)`.
+- **libFuzzer without clang:** run `harness/libfuzzer.py` in a throwaway Ubuntu container with
+  `clang` and `python3` installed and the checkout mounted; give `tests/.build` back to your own
+  user afterwards.
+- **Checking a test against a mutant:**
+  - put the original back and touch it: a copy moved back keeps its old time, the host library is
+    not rebuilt, and it still holds the mutant;
+  - a mutant that leaves a variable, table or parameter unused fails to build (`-Werror`) and shows
+    as a pytest error, not a failure: no test caught it;
+  - one that adds `&&` or `||` can trip the complexity gate before any test runs: write it without
+    them;
+  - the 68k leg (`unit/test_convert.py`) can fail first under a mutant and stop an `-x` run:
+    deselect it.

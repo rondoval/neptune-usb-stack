@@ -201,7 +201,12 @@ infrastructure make most of it mechanical. No per-class `.sfd` (the 3 usbclass A
    don't add a writable global (§3.3). In ROM a write to one is lost silently, so
    `ldscripts/module.lds` fails the link on a non-empty `.data` or `.bss`.
 5. **New `aros_compat.h` definitions / non-NDK headers** carried into `include/` as they are needed.
-6. **Build 0/0**; deploy adds it to the install automatically.
+6. **Forgive babble where the class forgives overflow.** xHCI has no bulk overflow code: a device
+   that sends more than was asked for ends the transfer with `UHIOERR_BABBLE`, where the older
+   HCDs reported `UHIOERR_OVERFLOW`. A class that forgives `UHIOERR_OVERFLOW` (a drive that
+   ignores the REQUEST SENSE allocation length, say) must forgive both, or every such transfer
+   costs a needless reset; massstorage does it through `nIsOverflowErr()`.
+7. **Build 0/0**; deploy adds it to the install automatically.
 
 ### 3.2 `add_neptune_class()` CMake helper
 

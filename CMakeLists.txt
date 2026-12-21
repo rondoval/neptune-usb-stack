@@ -91,12 +91,14 @@ endfunction()
 # the fleet ships in lockstep, so there is nothing to state per class.
 #
 # Every class is held to the ROM-cleanliness rule - no writable data at all - by
-# and a writable section that reaches a ROM faults at boot with no diagnostic.
+# nep_module_layout() below (an ASSERT in ldscripts/module.lds). It is not an opt-in: any
+# class may end up in a Kickstart image, and a writable section that reaches a ROM faults
+# at boot with no diagnostic.
 #
 # The romtag priority follows from the same rule, so it is a default rather than a
 # per-class decision: NEP_CLASS_PRI (-45) is the one slot in the Kickstart ROM band
-# that works for a class - under neptune.library (-44) and above both startup
-# residents (-46/-47), which psdAddClass() us and must find us already initialised.
+# that works for a class - under neptune.library (-44) and above the startup resident
+# (romstartup, -46), which psdAddClass() us and must find us already initialised.
 # Pass PRI only to opt a class *out* of ever being ROM-able - see classes/audio.
 #
 # Options:  GUI       links mui_headers + -lamiga (config dialog: MUI + BOOPSI DoMethod)

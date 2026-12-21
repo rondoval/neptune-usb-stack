@@ -173,6 +173,17 @@ inactive ones hang off it.
   device it frees. A walk that needs a device's lock drops PBase, locks the device and looks it up
   on the lists again (`pLockListedDevice`). A list walk that must block drops PBase around the
   blocking call and restarts from the head - the "`psdRemClass` idiom" (rule 14).
+- **The config lock under PBase: reading only.** `psdParseCfg` holds the config lock shared while
+  it adds classes and controllers, and those take PBase for writing. A task that holds PBase and
+  asks for the config lock for writing (`psdAddCfgEntry`, `psdRemCfgForm`, `psdAddStringChunk`,
+  any config write) therefore waits for that `psdParseCfg`, which waits for it. A shared request
+  waits only for a writer, so reading the config under PBase is safe. Neptune USB follows from
+  this: it writes the config only on Save, Use and hardware edits (`InternalCreateConfigGUI`), from
+  copies of the hardware and class lists taken under PBase (`CopyOnlineHardware`,
+  `CopyLoadedClassNames`), with PBase released before it writes; it never syncs the config on a
+  class event. Save is lit by `ConfigUnsaved()`. `psdRemClass` frees the class node with no lock
+  held, so a class pointer kept in a window's list is stale until that window has handled the
+  `REMCLASS` event.
 - **Lock borrowing.** `psdBorrowLocksWait(task, signals)` lends every custom lock the caller holds
   to `task` for the length of a `Wait`. Lending moves nothing: it notes who waits for whom
   (`PsdLockLend`), and a waiting task's locks are not in the way of the task it waits for, nor of

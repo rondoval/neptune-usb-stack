@@ -14,8 +14,7 @@
 > This document describes structure, behaviour and the rules that keep it correct. It names
 > functions as anchors; the code is the reference for wire and field layouts, timings and retry
 > counts. Open work: [implementation-plan.md](implementation-plan.md) §2.2 (stages), §3 (built,
-> never run), §4.2 (video regression list). Notes on the specification and VHI:
-> [uvc/notes/](uvc/notes/).
+> never run), §4.2 (video regression list).
 
 ---
 
@@ -441,7 +440,6 @@ not keep it awake.
 with one entry, `vhi_api()`, centred on "digitize one picture into memory the application frees".
 It has no mode list, rate, stream or control channel, so it cannot be the class's interface, but
 it maps onto the device. `neptune.vhi` has no USB code and is laid out like a class module.
-Details: [uvc/notes/vhi-notes.md](uvc/notes/vhi-notes.md).
 
 - **Mapping**: OPEN makes a handle (reply port, three requests, timer, the first unit that
   opens); input n is unit n; sizes are the camera's picture sizes in its first of MJPEG, YUY2 - a
@@ -687,6 +685,15 @@ and the key frame requests other than the H.264 unit's (§5.4); the bulk transpo
 Quirk-table candidates, should a camera need one: echo `dwMaxVideoFrameSize` in PROBE
 SET_CUR; `SET_INTERFACE(0)` before the first video request; compute an uncompressed payload size
 from size and rate when the camera states one far too high.
+
+**Cameras at hand.** The Logitech C930e (046D:0843), the regression camera: UVC 1.00, one
+configuration, YUY2 and MJPEG in 17 sizes up to 1920x1080 at 30 fps, 17 controls, none
+asynchronous, a 30 MHz presentation clock and no serial number. It sends empty status packets
+and drops a manual exposure at stream start (rule 13). Its MJPEG `dwMaxVideoFrameSize` is width x
+height x 2, while real frames take 6 to 15 % of that. Extension unit 12 is the H.264 Payload 1.00
+unit (§5.6), at 3 Mbit/s and a key frame every 10 s by default. The MS2109 HDMI grabber
+(534D:2109) sends a 4-byte empty JPEG between frames at 1920x1080 and 60 fps; tests run it at
+30 fps.
 
 Planned work ([implementation-plan.md](implementation-plan.md) §2.2) and where it lands - none
 reopens the structure:

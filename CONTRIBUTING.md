@@ -136,7 +136,11 @@ The script adds it.
    `--shallow-since` can cut the history at a later merge and silently hide commits.
 2. Review every commit against our tree and decide for each: port, adapted, superseded,
    not applicable, or deferred. The review is a working document for the cycle; it is
-   not kept.
+   not kept. To read one upstream commit's change to a file, use
+   `git diff <sha>^ <sha> -- <file>`: `git format-patch -1 <sha> -- <path>` gives the newest
+   commit up to `<sha>` that touched the path, an older one when `<sha>` itself did not, and says
+   nothing about it. A commit that claims to change only AutoDoc comments can be checked with a
+   comment-stripped diff, which comes out empty when no code changed.
 3. Port what was accepted. A port that changes something a user would notice adds its
    line to the release notes in the same commit.
 4. Close the cycle by moving `AROS-SYNC` to the head that was reviewed; anything deferred
