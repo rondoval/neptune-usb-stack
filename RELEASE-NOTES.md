@@ -29,6 +29,8 @@ Neptune in it, build the ROM again with this release.
   longer add a line each to the USB log, flushing or resetting a unit no longer crashes, clearing
   it no longer cuts the next read short, and reading from a high-speed device no longer loses data
   or overwrites memory.
+* **`USBSonixcam` shows every image the camera sends.** It lost at least every other one, because
+  it saw the end of an image only once the next one had begun.
 
 ## For class authors
 

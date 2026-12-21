@@ -113,6 +113,29 @@ void nInReqHook(struct Hook * hook asm("a0"), struct IOUsbHWRTIso * urti asm("a2
 
 }
 
+/* A whole image is in the current raw buffer: hand it to the main task and
+   go on in the next buffer it is not reading. */
+static void ImageDone(struct NepClassSonixcam *nch)
+{
+    nch->nch_LastDoneNum = nch->nch_IsoBufNum;
+    nch->nch_BufState[nch->nch_IsoBufNum] = BUF_READY;
+    Signal(nch->nch_Task, 1UL<<nch->nch_ImgDoneSig);
+    if(++nch->nch_IsoBufNum == 3)
+    {
+        nch->nch_IsoBufNum = 0;
+    }
+    if(nch->nch_BufState[nch->nch_IsoBufNum] == BUF_BUSY)
+    {
+        if(++nch->nch_IsoBufNum == 3)
+        {
+            nch->nch_IsoBufNum = 0;
+        }
+    }
+    KPRINTF(10, ("Next Img: %ld\n", nch->nch_IsoBufNum));
+    nch->nch_CurrIsoBuf = nch->nch_RawBuf[nch->nch_IsoBufNum];
+    nch->nch_IsoBufPos = 0;
+}
+
 void nInDoneHook(struct Hook * hook asm("a0"), struct IOUsbHWRTIso * urti asm("a2"), struct IOUsbHWBufferReq * ubr asm("a1"))
 {
 
@@ -121,32 +144,15 @@ void nInDoneHook(struct Hook * hook asm("a0"), struct IOUsbHWRTIso * urti asm("a
     UBYTE *bufptr = &nch->nch_CurrIsoBuf[nch->nch_IsoBufPos];
     //KPRINTF(10, ("%ld\n", ubr->ubr_Length));
     nch->nch_FrameCnt++;
+    /* No data: an interval that brought none, or a packet nInReqHook
+       refused as it would not fit. A whole image has ended at its last
+       packet already, so one still open is cut short: wait for the next
+       image's marker. */
     if(!ubr->ubr_Length)
     {
         if(nch->nch_IsoBufPos > nch->nch_HeaderSize)
         {
-            if(nch->nch_IsoBufPos == 320*240+nch->nch_HeaderSize)
-            {
-                // image done
-                nch->nch_LastDoneNum = nch->nch_IsoBufNum;
-                nch->nch_BufState[nch->nch_IsoBufNum] = BUF_READY;
-                Signal(nch->nch_Task, 1UL<<nch->nch_ImgDoneSig);
-                if(++nch->nch_IsoBufNum == 3)
-                {
-                    nch->nch_IsoBufNum = 0;
-                }
-                if(nch->nch_BufState[nch->nch_IsoBufNum] == BUF_BUSY)
-                {
-                    if(++nch->nch_IsoBufNum == 3)
-                    {
-                        nch->nch_IsoBufNum = 0;
-                    }
-                }
-                KPRINTF(10, ("Next Img: %ld\n", nch->nch_IsoBufNum));
-                nch->nch_CurrIsoBuf = nch->nch_RawBuf[nch->nch_IsoBufNum];
-            } else {
-                KPRINTF(10, ("Restart at %ld/%ld\n", nch->nch_IsoBufPos, nch->nch_FrameCnt));
-            }
+            KPRINTF(10, ("Restart at %ld/%ld\n", nch->nch_IsoBufPos, nch->nch_FrameCnt));
             nch->nch_IsoBufPos = 0;
         }
         return;
@@ -161,6 +167,12 @@ void nInDoneHook(struct Hook * hook asm("a0"), struct IOUsbHWRTIso * urti asm("a
             nch->nch_IsoBufPos += ubr->ubr_Length;
             nch->nch_FrameCnt = 0;
         }
+    }
+    /* An image ends with its last byte, not at the next packet: that one is
+       the next image's first and carries its marker. */
+    if(nch->nch_IsoBufPos == nch->nch_RawBufSize)
+    {
+        ImageDone(nch);
     }
 
 }
