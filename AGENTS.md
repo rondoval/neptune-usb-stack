@@ -48,7 +48,9 @@ compiles named functions out of the unchanged class file, by their fold markers,
 and neptune.library (`clstest/whitebox/`) that fault on a broken rule, and a runner in the suite's `host/`
 plays a script through them; CI runs them as `whitebox-host-tests`. A class leaves that tier when its logic
 moves into pure and ports files of its own; the tier grows one class at a time, toward a suite for
-every class that has none.
+every class that has none. neptune.library has a whitebox suite too (`neptune.library/tests/run.sh host`):
+its class scan's folds against the Exec model (`clstest/whitebox/library/` stands in for the library's own
+headers), with the rest of the library and the classes played by the suite's runner.
 Every suite's `run.sh rev <commit>` runs its host tier on the class as it was at a commit, with
 today's tests (a new test should fail on the commit before its fix), and `run.sh rev <from>..<to>`
 at each commit of a series, listing the tests each commit makes pass or fail

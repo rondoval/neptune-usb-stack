@@ -281,6 +281,25 @@ VOID AddTail(struct List *list, struct Node *node)
 }
 
 /**
+ * Insert() - Link a node after another, or in front of a list's first.
+ * @list: the list
+ * @node: the node
+ * @pred: the node to follow; NULL links it first
+ */
+VOID Insert(struct List *list, struct Node *node, struct Node *pred)
+{
+    if(!pred)
+    {
+        AddHead(list, node);
+        return;
+    }
+    node->ln_Succ = pred->ln_Succ;
+    node->ln_Pred = pred;
+    pred->ln_Succ->ln_Pred = node;
+    pred->ln_Succ = node;
+}
+
+/**
  * Remove() - Unlink a node from whatever list holds it.
  * @node: the node
  */

@@ -113,13 +113,20 @@ jobs:
           path: bthci-host-tests.xml
           if-no-files-found: warn
 
-  # Whitebox suites: an old class's own functions, built out of its class file (neptune_class/clstest/whitebox.py)
+  # Whitebox suites: an old class's own functions, built out of its class file, and neptune.library's
+  # (neptune_class/clstest/whitebox.py)
   whitebox-host-tests:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        suite: [bootkeyboard, rawwrap]
+        include:
+          - suite: bootkeyboard
+            tests: classes/bootkeyboard/tests
+          - suite: rawwrap
+            tests: classes/rawwrap/tests
+          - suite: neptune.library
+            tests: neptune.library/tests
 
     steps:
       - name: Checkout
@@ -131,7 +138,7 @@ jobs:
       - name: Host tiers
         env:
           CI: "1"
-        run: classes/${{ matrix.suite }}/tests/run.sh host --junitxml="$PWD/${{ matrix.suite }}-host-tests.xml"
+        run: ${{ matrix.tests }}/run.sh host --junitxml="$PWD/${{ matrix.suite }}-host-tests.xml"
 
       - name: Upload results
         if: always()

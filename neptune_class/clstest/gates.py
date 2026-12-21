@@ -122,16 +122,18 @@ def without_initializers(text):
 def kerneldoc_function(lines, function, place):
     """One function's kernel-doc findings: its comment, each parameter described, its Return: line."""
     comment = _comment_before(lines, function.start_line)
-    if not comment.lstrip().startswith('/**') or f'{function.name}() - ' not in comment:
+    name = _defined_name(function)
+    if not comment.lstrip().startswith('/**') or f'{name}() - ' not in comment:
         return [f'{place}: no kernel-doc comment']
-    # lizard takes a bound parameter's binding for its name: read those names from the source instead
+    # lizard takes a bound parameter's binding for its name, and a parenthesised name's parameters wrongly:
+    # read those names from the source instead
     bound = any('asm' in parameter or '_REG' in parameter for parameter in function.parameters)
-    parameters = _parameter_names(lines, function) if bound else function.parameters
+    parameters = _parameter_names(lines, function) if bound or name != function.name else function.parameters
     # lizard reads Exec's (VOID) as a parameter named VOID
     parameters = [parameter for parameter in parameters if parameter != 'VOID']
     findings = [f'{place}: @{parameter} not described' for parameter in parameters
                 if f'@{parameter}:' not in comment]
-    if not _returns_void(lines, function) and 'Return:' not in comment:
+    if not _returns_void(lines, function, name) and 'Return:' not in comment:
         findings.append(f'{place}: no Return: line')
     return findings
 
@@ -149,18 +151,27 @@ def _comment_before(lines, start):
     return '\n'.join(lines[index:end + 1]) if index >= 0 else ''
 
 
-def _returns_void(lines, function):
+def _defined_name(function):
+    """The name a function is defined under. lizard reads a parenthesised one, `VOID (psdDoPipe)(...)`, the
+    way a library defines a function its own headers make a macro, as `VOID( psdDoPipe`."""
+    if '(' not in function.name:
+        return function.name
+    return re.findall(r'\w+', function.name)[-1]
+
+
+def _returns_void(lines, function, name):
     """Whether the function's declaration says it returns void (or VOID, Exec's spelling)."""
     head = ' '.join(lines[function.start_line - 1:function.start_line + 1])
-    before = head.split(function.name.split('::')[-1] + '(', 1)[0]
-    return re.search(r'\b(?:void|VOID)\s*$', before) is not None
+    plain = re.escape(name.split('::')[-1])
+    return re.search(rf'\b(?:void|VOID)\s*(?:\(\s*)?{plain}\s*\)?\s*\(', head) is not None
 
 
 def _parameter_names(lines, function):
     """A function's parameter names from its source: lizard takes the register binding of an LVO's or a
     hook entry's parameter for its name."""
     text = ' '.join(lines[function.start_line - 1:function.start_line + 5])
-    inside = text[text.index('(') + 1:]
+    name = re.escape(_defined_name(function).split('::')[-1])
+    inside = text[re.search(rf'\b{name}\s*\)?\s*\(', text).end():]
     depth, parameters, current = 0, [], ''
     for character in inside:
         if character == ')' and depth == 0:
