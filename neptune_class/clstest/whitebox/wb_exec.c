@@ -2,11 +2,11 @@
  *----------------------------------------------------------------------------
  *              class suites: the whitebox model of Exec
  *----------------------------------------------------------------------------
- * Lists, message ports, signals and memory as Exec keeps them, for the one
- * task a whitebox run has. Wait() plays the runner's script until a signal it
- * waits for is set. Devices are the runner's, found by name; a library opens
- * whatever its name. ColdReboot() does not return, as on the Amiga: it jumps
- * back to the runner, or ends the run.
+ * Lists, message ports, signals, software interrupts and memory as Exec keeps
+ * them, for the one task a whitebox run has. Wait() plays the runner's script
+ * until a signal it waits for is set. Devices are the runner's, found by name;
+ * a library opens whatever its name. ColdReboot() does not return, as on the
+ * Amiga: it jumps back to the runner, or ends the run.
  *
  * Kept rules: a message is replied once, a signal freed only when allocated;
  * a run that keeps waking without end, or waits for a signal nothing will
@@ -32,6 +32,7 @@ static struct Task classTask;
 static ULONG wakeups;
 static jmp_buf *rebootJump;
 static struct List devices;
+static struct List softInts;
 
 /**
  * wbSetReboot() - Name where ColdReboot() goes back to.
@@ -555,12 +556,42 @@ BYTE DoIO(struct IORequest *ioRequest)
 }
 
 /**
- * Cause() - Run a software interrupt: print its name.
- * @interrupt: the interrupt
+ * softIntList() - Give Exec's software interrupt queue, made empty on first use.
+ *
+ * Return: the queue Cause() links an interrupt into until it runs
+ */
+static struct List *softIntList(void)
+{
+    if(!softInts.lh_Head)
+    {
+        NEWLIST(&softInts);
+    }
+    return &softInts;
+}
+
+/**
+ * Cause() - Run a software interrupt, as Exec does outside Disable(): link it
+ * into the software interrupt queue, then take it off and run it, which here
+ * prints its name.
+ * @interrupt: the interrupt; one already queued (NT_SOFTINT) is not queued again
+ *
+ * The node's own links are its way into the queue, so it leaves any list it was
+ * on, and Remove() leaves them as they were: afterwards its ln_Succ leads to the
+ * queue's tail, not to the node that followed it before.
  */
 VOID Cause(CONST struct Interrupt *interrupt)
 {
-    wbOut("cause %s", interrupt->is_Node.ln_Name ? interrupt->is_Node.ln_Name : "(unnamed)");
+    struct Node *node = (struct Node *) &interrupt->is_Node;
+
+    if(node->ln_Type == NT_SOFTINT)
+    {
+        return;
+    }
+    node->ln_Type = NT_SOFTINT;
+    Enqueue(softIntList(), node);
+    Remove(node);
+    node->ln_Type = NT_INTERRUPT;
+    wbOut("cause %s", node->ln_Name ? node->ln_Name : "(unnamed)");
 }
 
 /**

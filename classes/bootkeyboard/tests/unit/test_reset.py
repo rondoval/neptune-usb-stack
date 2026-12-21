@@ -2,7 +2,9 @@
 
 A reset handler is a program's interrupt on keyboard.device's list, caused before a keyboard reset so the
 program can finish its writes. The class finds the list by adding a handler of its own and following its
-links, takes its handler off again, causes every handler, waits the configured delay and reboots.
+links, takes its handler off again, causes every handler, waits the configured delay and reboots. Cause()
+links a handler into Exec's software interrupt queue, so the class must read the next handler before it
+causes one: the host model of Exec does the same to the list as Exec does.
 """
 import pytest
 
@@ -13,8 +15,8 @@ CONTROL_AMIGA_AMIGA = report(LEFT_CONTROL | LEFT_GUI | RIGHT_GUI)
 
 @pytest.mark.unit
 def test_control_amiga_amiga_warns_the_reset_handlers_by_priority_then_reboots(keyboard):
-    run = keyboard.type(CONTROL_AMIGA_AMIGA, handlers=[('low', -5), ('high', 10)])
-    assert run.lines_starting('cause') == ['cause high', 'cause low']
+    run = keyboard.type(CONTROL_AMIGA_AMIGA, handlers=[('low', -32), ('middle', 0), ('high', 32)])
+    assert run.lines_starting('cause') == ['cause high', 'cause middle', 'cause low']
     assert run.lines_starting('delay') == ['delay 10000']
     assert run.lines_starting('reboot') == ['reboot']
 
