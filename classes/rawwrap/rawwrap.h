@@ -95,6 +95,7 @@ struct NepClassRawWrap
     BOOL                ncp_ShortPktRead; /* if short packet has been read, abort */
     BOOL                ncp_AbortRead;    /* if true, abort pending read */
     BOOL                ncp_AbortWrite;   /* if true, abort pending write */
+    ULONG               ncp_InFailures;   /* IN transfers failed in a row; only the first is logged */
 
     struct IOStdReq    *ncp_ReadPending;  /* read IORequest pending */
     struct IOStdReq    *ncp_WritePending; /* write IORequest pending */

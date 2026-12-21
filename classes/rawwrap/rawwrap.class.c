@@ -606,6 +606,46 @@ LONG nOpenBindingCfgWindow(struct NepRawWrapBase *nh, struct NepClassRawWrap *nc
 #undef  ps
 #define ps ncp->ncp_Base
 
+/* /// "nInFailed()" */
+/**
+ * nInFailed() - Note a failed IN transfer, logging only the first of a run.
+ * @ncp:   the binding
+ * @ioerr: the transfer's error
+ *
+ * A pipe that keeps failing (a device going away, an endpoint that stalls on
+ * every read, an idle device's NAK timeouts) would otherwise add a line to
+ * neptune.library's error log, which has no limit, for every transfer.
+ */
+static void nInFailed(struct NepClassRawWrap *ncp, LONG ioerr)
+{
+    if(!ncp->ncp_InFailures++)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "RawWrap receive failed: %s (%ld)",
+                       psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+    }
+}
+/* \\\ */
+
+/* /// "nInWorked()" */
+/**
+ * nInWorked() - Note a working IN transfer, ending a run of failures.
+ * @ncp: the binding
+ *
+ * Says how long the run was, when nInFailed() logged only its first failure.
+ */
+static void nInWorked(struct NepClassRawWrap *ncp)
+{
+    if(ncp->ncp_InFailures > 1)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "RawWrap receive failed %ld times in a row, now works again.",
+                       ncp->ncp_InFailures);
+    }
+    ncp->ncp_InFailures = 0;
+}
+/* \\\ */
+
 /* /// "nRawWrapTask()" */
 void nRawWrapTask()
 {
@@ -681,10 +721,10 @@ void nRawWrapTask()
                                 ioreq->io_Actual = psdGetPipeActual(pp);
                                 if(ioerr)
                                 {
-                                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                                   "RawWrap receive failed: %s (%ld)",
-                                                   psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+                                    nInFailed(ncp, ioerr);
                                     ioreq->io_Error = (ioerr > 0) ? IOERR_BADLENGTH : ioerr;
+                                } else {
+                                    nInWorked(ncp);
                                 }
                                 ReplyMsg((struct Message *) ioreq);
                             }
@@ -698,9 +738,7 @@ void nRawWrapTask()
                             KPRINTF(1, ("IO=%08lx, err=%ld, len=%ld\n", ioreq, ioerr, len));
                             if(ioerr)
                             {
-                                psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                               "RawWrap receive failed: %s (%ld)",
-                                               psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+                                nInFailed(ncp, ioerr);
                                 if(ioreq)
                                 {
                                     if (ioreq == (APTR)-1)
@@ -717,6 +755,7 @@ void nRawWrapTask()
                                 }
                                 break;
                             }
+                            nInWorked(ncp);
                             ncp->ncp_ShortPktRead = len & (ncp->ncp_EPInMaxPktSize-1);
                             if(!len)
                             {
