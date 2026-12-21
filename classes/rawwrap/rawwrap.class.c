@@ -646,6 +646,46 @@ static void nInWorked(struct NepClassRawWrap *ncp)
 }
 /* \\\ */
 
+/* /// "nStopRead()" */
+/**
+ * nStopRead() - Abort the IN transfer in flight, if any, and wait for it.
+ * @ncp: the binding
+ *
+ * Afterwards nothing writes into the class buffer or a request any more, and
+ * the drain never sees the transfer. The request it read into directly gets
+ * IOERR_ABORTED here, unless the read queue still holds it (read-on-request
+ * fills the queue's head in place): then whoever flushes the queue replies
+ * it, once. Membership decides, not the buffer mode, which the prefs can
+ * change while the transfer is in flight.
+ */
+static void nStopRead(struct NepClassRawWrap *ncp)
+{
+    struct IOStdReq *ioreq = ncp->ncp_ReadPending;
+
+    if(!ioreq)
+    {
+        return;
+    }
+    KPRINTF(1, ("Aborting pending read...\n"));
+    psdAbortPipe(ncp->ncp_EPInPipe);
+    psdWaitPipe(ncp->ncp_EPInPipe);
+    ncp->ncp_ReadPending = NULL;
+    if(ioreq == (struct IOStdReq *) -1)
+    {
+        return;     /* the class buffer's */
+    }
+    for(struct Node *node = ncp->ncp_ReadQueue.lh_Head; node->ln_Succ; node = node->ln_Succ)
+    {
+        if(node == &ioreq->io_Message.mn_Node)
+        {
+            return;
+        }
+    }
+    ioreq->io_Error = IOERR_ABORTED;
+    ReplyMsg((struct Message *) ioreq);
+}
+/* \\\ */
+
 /* /// "nRawWrapTask()" */
 void nRawWrapTask()
 {
@@ -850,6 +890,9 @@ void nRawWrapTask()
                         }
                         /* Reset does a flush too */
                     case CMD_FLUSH:
+                        /* the read in flight first: nothing may write into a
+                           request once it is replied */
+                        nStopRead(ncp);
                         ioreq2 = (struct IOStdReq *) ncp->ncp_WriteQueue.lh_Head;
                         while(ioreq2->io_Message.mn_Node.ln_Succ)
                         {
@@ -865,14 +908,6 @@ void nRawWrapTask()
                             ioreq2->io_Error = IOERR_ABORTED;
                             ReplyMsg((struct Message *) ioreq2);
                             ioreq2 = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
-                        }
-                        if((ioreq2 = ncp->ncp_ReadPending))
-                        {
-                            psdAbortPipe(ncp->ncp_EPInPipe);
-                            psdWaitPipe(ncp->ncp_EPInPipe);
-                            ioreq2->io_Error = IOERR_ABORTED;
-                            ReplyMsg((struct Message *) ioreq2);
-                            ncp->ncp_ReadPending = NULL;
                         }
                         //ncp->ncp_WritePending = NULL;
                         ReplyMsg((struct Message *) ioreq);
@@ -999,18 +1034,7 @@ void nRawWrapTask()
             ReplyMsg((struct Message *) ioreq);
             ncp->ncp_WritePending = NULL;
         }
-        if((ioreq = ncp->ncp_ReadPending))
-        {
-            KPRINTF(1, ("Aborting pending read...\n"));
-            psdAbortPipe(ncp->ncp_EPInPipe);
-            psdWaitPipe(ncp->ncp_EPInPipe);
-            if (ioreq != (APTR)-1)
-            {
-                ioreq->io_Error = IOERR_ABORTED;
-                ReplyMsg((struct Message *) ioreq);
-            }
-            ncp->ncp_ReadPending = NULL;
-        }
+        nStopRead(ncp);
         /* Read/Write queues */
         ioreq = (struct IOStdReq *) ncp->ncp_WriteQueue.lh_Head;
         while(ioreq->io_Message.mn_Node.ln_Succ)
