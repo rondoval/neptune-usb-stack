@@ -40,8 +40,9 @@ def test_with_the_reset_handlers_off_control_amiga_amiga_reboots_at_once(keyboar
 
 
 @pytest.mark.unit
-def test_with_no_reset_handlers_control_amiga_amiga_still_reboots(keyboard):
+def test_with_no_reset_handlers_control_amiga_amiga_reboots_at_once(keyboard):
     run = keyboard.type(CONTROL_AMIGA_AMIGA)
+    assert run.lines_starting('delay') == []
     assert run.lines_starting('reboot') == ['reboot']
 
 

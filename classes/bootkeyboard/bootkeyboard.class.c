@@ -8,6 +8,7 @@
 #include "debug.h"
 
 #include "bootkeyboard.class.h"
+#include "common/cls_kbreset.h"
 
 /* /// "Lib Stuff" */
 static const STRPTR libname = CLASS_NAME;
@@ -523,61 +524,10 @@ void nParseKeys(struct NepClassHid *nch, UBYTE *buf)
     if((qualifier & (IEQUALIFIER_CONTROL|IEQUALIFIER_LCOMMAND|IEQUALIFIER_RCOMMAND)) ==
                     (IEQUALIFIER_CONTROL|IEQUALIFIER_LCOMMAND|IEQUALIFIER_RCOMMAND))
     {
-        struct MsgPort *mp;
-        struct IOStdReq *ioreq;
-        struct Interrupt tempint;
-        struct Node *node;
-        struct List *listhead = NULL;
         KPRINTF(20, ("Reboot!\n"));
-
-        if(nch->nch_ClsBase->nh_CurrentCGC.cgc_RHEnable)
+        if(nch->nch_ClsBase->nh_CurrentCGC.cgc_RHEnable && clsWarnResetHandlers())
         {
-            if((mp = CreateMsgPort()))
-            {
-                if((ioreq = (struct IOStdReq *) CreateIORequest(mp, sizeof(struct IOStdReq))))
-                {
-                    if(!OpenDevice("keyboard.device", 0, (struct IORequest *) ioreq, 0))
-                    {
-                        /* Find list header of reset handlers */
-                        tempint.is_Node.ln_Pred = NULL;
-                        tempint.is_Node.ln_Succ = NULL;
-                        tempint.is_Node.ln_Pri = 32;
-                        tempint.is_Code = NULL;
-                        ioreq->io_Command = KBD_ADDRESETHANDLER;
-                        ioreq->io_Data = &tempint;
-                        Forbid();
-                        DoIO((struct IORequest *) ioreq);
-                        if((node = tempint.is_Node.ln_Pred))
-                        {
-                            while(node->ln_Pred)
-                            {
-                                node = node->ln_Pred;
-                            }
-                            listhead = (struct List *) node;
-                        }
-                        ioreq->io_Command = KBD_REMRESETHANDLER;
-                        DoIO((struct IORequest *) ioreq);
-                        Permit();
-                        if(listhead)
-                        {
-                            node = listhead->lh_Head;
-                            while(node->ln_Succ)
-                            {
-                                KPRINTF(20, ("Kicking %s\n", node->ln_Name));
-                                Cause((struct Interrupt *) node);
-                                node = node->ln_Succ;
-                            }
-                            KPRINTF(20, ("Done... awaiting doom\n"));
-                            psdDelayMS(nch->nch_ClsBase->nh_CurrentCGC.cgc_ResetDelay*1000);
-                        } else {
-                            KPRINTF(20, ("Reset handler list not found!\n"));
-                        }
-                        CloseDevice((struct IORequest *) ioreq);
-                    }
-                    DeleteIORequest((struct IORequest *) ioreq);
-                }
-                DeleteMsgPort(mp);
-            }
+            psdDelayMS(nch->nch_ClsBase->nh_CurrentCGC.cgc_ResetDelay*1000);
         }
         ColdReboot();
     }

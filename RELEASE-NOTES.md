@@ -17,6 +17,10 @@ Neptune in it, build the ROM again with this release.
   `bootkeyboard.usbclass`: a released modifier key is reported as released, two keys pressed at the
   same moment both arrive, holding more keys than the keyboard can report no longer releases and
   repeats them, and a keyboard with large reports no longer corrupts memory.
+* **Ctrl-Amiga-Amiga on a USB keyboard warns every program that asked to be warned before a
+  reset,** as the Amiga's own keyboard does. Only the first of them was warned, so a file system
+  such as PFS3 could lose the writes it still held. This concerns `hid.usbclass` and
+  `bootkeyboard.usbclass`.
 * **A USB HID device whose report map carries a reserved item as padding** is no longer refused.
   This concerns `hid.usbclass`.
 * **A partition whose RDB entry has no usable geometry is skipped with a warning** instead of being
