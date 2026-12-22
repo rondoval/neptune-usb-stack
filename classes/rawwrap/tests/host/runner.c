@@ -191,6 +191,54 @@ static void onReplied(struct Message *message)
 }
 
 /**
+ * onQueue() - Whether a node is on the class's read or write queue.
+ * @node: the node
+ *
+ * Return: TRUE if one of the queues holds it
+ */
+static BOOL onQueue(const struct Node *node)
+{
+    return wbInList(&ncp->ncp_ReadQueue, node) || wbInList(&ncp->ncp_WriteQueue, node);
+}
+
+/**
+ * onRemoving() - The class unlinks a node: a client's request comes off a queue only inside Forbid().
+ * @node: the node
+ *
+ * devAbortIO() takes a request off the read or write queue on the client's
+ * task, inside Forbid(). The unit task, unlinking one outside it, can be
+ * pre-empted halfway, and a client's abort then breaks the queue's links.
+ */
+static void onRemoving(struct Node *node)
+{
+    struct Request *request = requestOf(node);
+
+    if(request && (struct Node *) &request->rq_IO == node && onQueue(node) && !wbForbidden())
+    {
+        wbFault("request %u taken off a queue outside Forbid()", request->rq_Id);
+    }
+}
+
+/**
+ * onCopying() - The class copies into memory: into a queued read only inside Forbid().
+ * @dest: where to
+ * @size: the octets
+ *
+ * A read on the queue is the client's to abort: devAbortIO() takes it off
+ * and replies it, and the copy would then write into a request replied.
+ */
+static void onCopying(APTR dest, ULONG size)
+{
+    struct Request *request = requestOf(dest);
+
+    (void) size;
+    if(request && dest != (APTR) request && onQueue(&request->rq_IO.io_Message.mn_Node) && !wbForbidden())
+    {
+        wbFault("a copy into request %u, still queued, outside Forbid()", request->rq_Id);
+    }
+}
+
+/**
  * checkRingRead() - Check an IN transfer armed into the class's ring.
  * @offset: where in the ring it starts
  * @length: its length
@@ -598,7 +646,11 @@ static BOOL rebind(void)
  */
 int main(void)
 {
-    static const struct WbHooks hooks = { .wh_Step = step, .wh_Replied = onReplied, .wh_Sent = onSent };
+    static const struct WbHooks hooks =
+    {
+        .wh_Step = step, .wh_Replied = onReplied, .wh_Sent = onSent, .wh_Removing = onRemoving,
+        .wh_Copying = onCopying
+    };
 
     if(!bind() || !readSettings())
     {
@@ -608,6 +660,7 @@ int main(void)
     do
     {
         nRawWrapTask();
+        wbTaskEnded();
         wbCheckReleased();
     }
     while(rebind());

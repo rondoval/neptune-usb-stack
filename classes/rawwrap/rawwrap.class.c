@@ -660,19 +660,22 @@ static void nInWorked(struct NepClassRawWrap *ncp)
  */
 static void nRingReadFailed(struct NepClassRawWrap *ncp, LONG ioerr)
 {
-    struct IOStdReq *ioreq = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
+    struct IOStdReq *ioreq;
 
     if(ioerr == UHIOERR_NAKTIMEOUT)
     {
         ncp->ncp_ShortPktRead = TRUE;
         return;
     }
+    Forbid();
+    ioreq = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
     if(ioreq->io_Message.mn_Node.ln_Succ)
     {
         ioreq->io_Error = (ioerr > 0) ? IOERR_BADLENGTH : ioerr;
         Remove((struct Node *) ioreq);
         ReplyMsg((struct Message *) ioreq);
     }
+    Permit();
 }
 /* \\\ */
 
@@ -891,7 +894,9 @@ void nRawWrapTask()
                                     } else {
                                         ioreq->io_Actual += len;
                                         ioreq->io_Error = (ioerr > 0) ? IOERR_BADLENGTH : ioerr;
+                                        Forbid();
                                         Remove((struct Node *) ioreq);
+                                        Permit();
                                         ReplyMsg((struct Message *) ioreq);
                                     }
                                 }
@@ -972,6 +977,7 @@ void nRawWrapTask()
                         /* the read in flight first: nothing may write into a
                            request once it is replied */
                         nStopRead(ncp);
+                        Forbid();
                         ioreq2 = (struct IOStdReq *) ncp->ncp_WriteQueue.lh_Head;
                         while(ioreq2->io_Message.mn_Node.ln_Succ)
                         {
@@ -988,6 +994,7 @@ void nRawWrapTask()
                             ReplyMsg((struct Message *) ioreq2);
                             ioreq2 = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
                         }
+                        Permit();
                         //ncp->ncp_WritePending = NULL;
                         ReplyMsg((struct Message *) ioreq);
                         break;
@@ -1001,6 +1008,7 @@ void nRawWrapTask()
             switch(ncp->ncp_BufMode)
             {
                 case BUFMODE_NO:
+                    Forbid();
                     ioreq = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
                     if((!ncp->ncp_ReadPending) && ioreq->io_Message.mn_Node.ln_Succ)
                     {
@@ -1008,10 +1016,14 @@ void nRawWrapTask()
                         ncp->ncp_ReadPending = ioreq;
                         psdSendPipe(ncp->ncp_EPInPipe, ioreq->io_Data, ioreq->io_Length);
                     }
+                    Permit();
                     break;
 
                 case BUFMODE_READAHEAD:
                 case BUFMODE_READONREQ:
+                    /* the clients' AbortIO() takes a request off the queue and replies it: not
+                       while it is filled or replied here */
+                    Forbid();
                     ioreq = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
                     while(ioreq->io_Message.mn_Node.ln_Succ)
                     {
@@ -1089,6 +1101,7 @@ void nRawWrapTask()
                             break;
                         }
                     }
+                    Permit();
                     break;
             }
             /* once the reads above have taken what they could: a full ring waits for them */
@@ -1102,6 +1115,7 @@ void nRawWrapTask()
                     ncp->ncp_ReadPending = (struct IOStdReq *) -1;
                 }
             }
+            Forbid();
             ioreq = (struct IOStdReq *) ncp->ncp_WriteQueue.lh_Head;
             if((!ncp->ncp_WritePending) && ioreq->io_Message.mn_Node.ln_Succ)
             {
@@ -1109,6 +1123,7 @@ void nRawWrapTask()
                 ncp->ncp_WritePending = ioreq;
                 psdSendPipe(ncp->ncp_EPOutPipe, ioreq->io_Data, ioreq->io_Length);
             }
+            Permit();
             sigs = Wait(sigmask);
         } while(!(sigs & SIGBREAKF_CTRL_C));
         Forbid();

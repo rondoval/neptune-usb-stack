@@ -110,3 +110,13 @@ def test_clear_keeps_the_octets_a_read_on_request_had_taken(unit):
 def test_flush_aborts_a_read_without_a_buffer_with_the_octets_it_had(unit):
     run = unit.run('read 200', 'device 128', 'flush', settings={'mode': 'no', **OPEN_BURSTS})
     assert run.reply(0) == (0, 'read', IOERR_ABORTED, 128)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('mode', ['no', 'readahead', 'readonreq'])
+def test_the_queues_change_only_inside_forbid(unit, mode):
+    """devAbortIO() edits the read and write queues on the client's task, inside Forbid(): the unit task takes
+    a request off them, or copies into a queued read, only inside Forbid() too (the runner faults otherwise).
+    The script goes through each place that does: a read served and replied, a failed read, a write, a flush."""
+    unit.run('read 100', 'write 4', 'device 100', 'read 1', 'fail stall 1', 'read 200', 'device 128', 'flush',
+             settings={'mode': mode, 'zlp': 0})

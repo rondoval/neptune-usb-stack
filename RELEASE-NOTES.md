@@ -48,6 +48,8 @@ Neptune in it, build the ROM again with this release.
   while the buffer is full. A read waiting when the device stalls or goes away ends with an error,
   where it could end with no data and no error; a NAK timeout still ends it short. What the device
   had sent when a read was flushed, reset, or cut off by a timeout or a stall is no longer dropped.
+  A program that aborts a read or a write just as the class handles it can no longer have it
+  answered twice or break the class's queue of requests.
 * **`USBSonixcam` shows every image the camera sends.** It lost at least every other one, because
   it saw the end of an image only once the next one had begun.
 * **cAMIra and other VHI programs get a picture when the USB bus has no room for the size they ask
