@@ -646,6 +646,36 @@ static void nInWorked(struct NepClassRawWrap *ncp)
 }
 /* \\\ */
 
+/* /// "nRingReadFailed()" */
+/**
+ * nRingReadFailed() - Tell the read waiting for a failed read into the ring.
+ * @ncp:   the binding
+ * @ioerr: the transfer's error
+ *
+ * A NAK timeout means the device had nothing to send in time: the waiting
+ * read ends short, with what it has and no error, if short reads terminate.
+ * Any other error, a stall or the device gone, ends the first read in the
+ * queue with the error and the octets it holds, as a read straight into a
+ * request ends; a read that comes later waits for data.
+ */
+static void nRingReadFailed(struct NepClassRawWrap *ncp, LONG ioerr)
+{
+    struct IOStdReq *ioreq = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
+
+    if(ioerr == UHIOERR_NAKTIMEOUT)
+    {
+        ncp->ncp_ShortPktRead = TRUE;
+        return;
+    }
+    if(ioreq->io_Message.mn_Node.ln_Succ)
+    {
+        ioreq->io_Error = (ioerr > 0) ? IOERR_BADLENGTH : ioerr;
+        Remove((struct Node *) ioreq);
+        ReplyMsg((struct Message *) ioreq);
+    }
+}
+/* \\\ */
+
 /* /// "nRingWrap()" */
 /**
  * nRingWrap() - Take the ring's write offset back to its start, once a chunk no longer fits after it.
@@ -828,7 +858,7 @@ void nRawWrapTask()
                                 {
                                     if (ioreq == (APTR)-1)
                                     {
-                                        ncp->ncp_ShortPktRead = TRUE;
+                                        nRingReadFailed(ncp, ioerr);
                                         /* read-ahead is re-armed below: don't spin on a failing pipe */
                                         psdDelayMS(20);
                                     } else {

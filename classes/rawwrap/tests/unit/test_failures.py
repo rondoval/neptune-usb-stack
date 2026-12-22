@@ -1,11 +1,15 @@
 """An IN pipe that keeps failing: a device that stalls every read, or an idle one whose reads time out.
 
 The class re-arms the read-ahead at once after a failure; it waits 20 ms first, so a failing pipe doesn't
-take the machine, and logs the first failure of a run and how long the run was, not every failure.
+take the machine, and logs the first failure of a run and how long the run was, not every failure. A read
+waiting for a failed read into the ring gets the error; after a NAK timeout, which only says that no data came
+in time, it ends short with no error instead.
 """
 import pytest
 
 from harness.rawunit import IOERR_BADLENGTH
+
+NO_SHORT_READS = {'shortterm': 0}
 
 READ_AHEAD = {'mode': 'readahead'}
 
@@ -53,3 +57,35 @@ def test_a_new_binding_counts_its_own_run_of_failures(unit):
                           'RawWrap receive failed: error 4 (4)',
                           'RawWrap receive failed 3 times in a row, now works again.']
     assert run.streamed() == 10
+
+
+@pytest.mark.unit
+def test_a_stall_ends_the_read_waiting_for_the_read_ahead_in_an_error(unit):
+    run = unit.run('read 10', 'fail stall 1', 'device 10', 'read 10', settings=READ_AHEAD)
+    assert run.reply(0) == (0, 'read', IOERR_BADLENGTH, 0)
+    assert run.reply(1).actual == 10
+
+
+@pytest.mark.unit
+def test_a_read_ended_by_a_stall_keeps_the_octets_it_had(unit):
+    run = unit.run('read 10', 'device 3', 'fail stall 1', settings={**READ_AHEAD, **NO_SHORT_READS})
+    assert run.reply(0) == (0, 'read', IOERR_BADLENGTH, 3)
+
+
+@pytest.mark.unit
+def test_a_stall_ends_a_small_read_on_request_in_an_error(unit):
+    run = unit.run('read 1', 'fail stall 1', 'read 1', 'device 1')
+    assert run.reply(0) == (0, 'read', IOERR_BADLENGTH, 0)
+    assert run.reply(1) == (1, 'read', 0, 1)
+
+
+@pytest.mark.unit
+def test_a_read_that_comes_after_a_stall_waits_for_data(unit):
+    run = unit.run('fail stall 1', 'read 4', 'device 4', settings=READ_AHEAD)
+    assert run.reply(0) == (0, 'read', 0, 4)
+
+
+@pytest.mark.unit
+def test_a_nak_timeout_ends_the_waiting_read_short_with_no_error(unit):
+    run = unit.run('read 10', 'fail naktimeout 1', settings=READ_AHEAD)
+    assert run.reply(0) == (0, 'read', 0, 0)

@@ -35,7 +35,7 @@ commit after it that changes the class, and lists the tests each commit makes pa
 
 | Folder | Marker | What |
 |---|---|---|
-| `unit/` | `unit` | failing IN pipes (the 20 ms wait, the log, a new binding of the unit counting its own), a buffer mode changed in the prefs while bound, requests while a transfer is in flight (a write, flush, reset, the unit going away), the ring and reads into it at full and high speed |
+| `unit/` | `unit` | failing IN pipes (the 20 ms wait, the log, a new binding of the unit counting its own, the read waiting for a failed read into the ring), a buffer mode changed in the prefs while bound, requests while a transfer is in flight (a write, flush, reset, the unit going away), the ring and reads into it at full and high speed |
 | `unit/test_code_gates.py` | `gates` | complexity at most 10, no duplicated block, kernel-doc on every function; over the runner and the shared models (the class file is tested as it is) |
 | `property/` | `property` | generated traffic in read-ahead and read-on-request modes: no rule broken, no babble, the octets in order, no read-ahead over octets not read yet |
 
