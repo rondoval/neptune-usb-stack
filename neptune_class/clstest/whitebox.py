@@ -127,26 +127,29 @@ def include_flags(class_dir, out, extra):
     return [f'-I{p}' for p in paths] + [f'-isystem{ndk}', '-include', str(AROS_COMPAT)]
 
 
-def class_program(out, class_file, names, runner_sources):
+def class_program(out, class_file, names, runner_sources, prelude=None):
     """A suite's program, built if needed, from the named folds of the class file into out/whitebox; @out also
-    keeps the NDK headers and sfdc's prototypes. The class as it was at a commit is the suite's run.sh rev."""
-    return program(out / 'whitebox' / 'runner', class_file, names, runner_sources, out)
+    keeps the NDK headers and sfdc's prototypes. @prelude, a header in the runner's folder, follows the class
+    file's own #include lines. The class as it was at a commit is the suite's run.sh rev."""
+    return program(out / 'whitebox' / 'runner', class_file, names, runner_sources, out, prelude)
 
 
-def program(target, class_file, names, runner_sources, out):
+def program(target, class_file, names, runner_sources, out, prelude=None):
     """Build the folds with the runner and the models into a host program, if anything changed; return it.
 
     The folds' C and object go beside the target; the NDK headers and sfdc's prototypes into @out. The
-    class's name for CLASS_NAME is its folder's, as add_neptune_class() gives it."""
+    class's name for CLASS_NAME is its folder's, as add_neptune_class() gives it. @prelude, if given, is
+    included after the class file's #include lines (unit())."""
     out.mkdir(parents=True, exist_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     generated = target.parent / f'{class_file.stem.split(".")[0]}_folds.c'
     runner_dirs = sorted({path.parent for path in runner_sources})
-    inputs = [class_file, *runner_sources, *sources(), *headers(), *class_file.parent.glob('*.h'),
+    preludes = [folder / prelude for folder in runner_dirs if prelude and (folder / prelude).exists()]
+    inputs = [class_file, *runner_sources, *sources(), *headers(), *class_file.parent.glob('*.h'), *preludes,
               pathlib.Path(__file__)]
     if hostbuild.fresh(target, inputs):
         return target
-    unit(class_file, names, generated)
+    unit(class_file, names, generated, prelude=prelude)
     includes = include_flags(class_file.parent, out, runner_dirs)
     includes.append(f'-DCLASS_NAME="{class_file.parent.name}.usbclass"')
     folds_object = hostbuild.compile_files(generated.with_suffix('.o'), [generated],

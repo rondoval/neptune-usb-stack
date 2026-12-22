@@ -121,6 +121,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - suite: arosx
+            tests: classes/arosx/tests
           - suite: bootkeyboard
             tests: classes/bootkeyboard/tests
           - suite: rawwrap
