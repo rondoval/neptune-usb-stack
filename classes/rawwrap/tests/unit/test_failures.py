@@ -89,3 +89,14 @@ def test_a_read_that_comes_after_a_stall_waits_for_data(unit):
 def test_a_nak_timeout_ends_the_waiting_read_short_with_no_error(unit):
     run = unit.run('read 10', 'fail naktimeout 1', settings=READ_AHEAD)
     assert run.reply(0) == (0, 'read', 0, 0)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('error', ['naktimeout', 'stall'])
+def test_a_read_ahead_that_fails_after_some_packets_keeps_them(unit, error):
+    """Two full packets came, then the device paused past the NAK timeout, or stalled: the transfer ends with
+    them, and they are read in order."""
+    run = unit.run('device 16', f'fail {error} 1', 'device 4', 'read 20',
+                   settings={**READ_AHEAD, **NO_SHORT_READS, 'maxpkt': 8, 'zlp': 0})
+    assert run.lines_starting('stream break') == []
+    assert sum(reply.actual for reply in run.replies()) == 20

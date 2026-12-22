@@ -42,7 +42,12 @@ Neptune in it, build the ROM again with this release.
 * **USB devices used through `usbraw.device`** (`rawwrap.usbclass`): reads that keep timing out no
   longer add a line each to the USB log, flushing or resetting a unit no longer crashes, clearing
   it no longer cuts the next read short, and reading from a high-speed device no longer loses data
-  or overwrites memory.
+  or overwrites memory. Changing a unit's buffer mode in its settings while the device is plugged
+  in no longer crashes: the new mode applies when the device is plugged in again. With read-ahead,
+  a program that reads more slowly than the device sends no longer loses data: the device waits
+  while the buffer is full. A read waiting when the device stalls or goes away ends with an error,
+  where it could end with no data and no error; a NAK timeout still ends it short. What the device
+  had sent when a read was flushed, reset, or cut off by a timeout or a stall is no longer dropped.
 * **`USBSonixcam` shows every image the camera sends.** It lost at least every other one, because
   it saw the end of an image only once the next one had begun.
 * **cAMIra and other VHI programs get a picture when the USB bus has no room for the size they ask

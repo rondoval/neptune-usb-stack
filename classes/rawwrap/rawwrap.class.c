@@ -698,6 +698,27 @@ static void nRingWrap(struct NepClassRawWrap *ncp)
 }
 /* \\\ */
 
+/* /// "nRingTook()" */
+/**
+ * nRingTook() - Count the octets a read into the ring took.
+ * @ncp: the binding
+ * @len: how many, after the write offset
+ *
+ * nRingHasRoom() keeps every read clear of the octets not read yet, so the
+ * ring cannot overflow.
+ */
+static void nRingTook(struct NepClassRawWrap *ncp, ULONG len)
+{
+    if(len)
+    {
+        KPRINTF(1, ("Received %ld bytes\n", len));
+        ncp->ncp_RBufFull += len;
+        ncp->ncp_RBufWOffset += len;
+        nRingWrap(ncp);
+    }
+}
+/* \\\ */
+
 /* /// "nRingHasRoom()" */
 /**
  * nRingHasRoom() - Whether a read-ahead into the ring can take a whole chunk.
@@ -728,7 +749,8 @@ static BOOL nRingHasRoom(struct NepClassRawWrap *ncp)
  * @ncp: the binding
  *
  * Afterwards nothing writes into the class buffer or a request any more, and
- * the drain never sees the transfer. The request it read into directly gets
+ * the drain never sees the transfer. The octets it took before it stopped are
+ * kept, in the ring or the request. The request it read into directly gets
  * IOERR_ABORTED here, unless the read queue still holds it (read-on-request
  * fills the queue's head in place): then whoever flushes the queue replies
  * it, once.
@@ -736,6 +758,7 @@ static BOOL nRingHasRoom(struct NepClassRawWrap *ncp)
 static void nStopRead(struct NepClassRawWrap *ncp)
 {
     struct IOStdReq *ioreq = ncp->ncp_ReadPending;
+    ULONG len;
 
     if(!ioreq)
     {
@@ -745,10 +768,13 @@ static void nStopRead(struct NepClassRawWrap *ncp)
     psdAbortPipe(ncp->ncp_EPInPipe);
     psdWaitPipe(ncp->ncp_EPInPipe);
     ncp->ncp_ReadPending = NULL;
+    len = psdGetPipeActual(ncp->ncp_EPInPipe);
     if(ioreq == (struct IOStdReq *) -1)
     {
-        return;     /* the class buffer's */
+        nRingTook(ncp, len);
+        return;
     }
+    ioreq->io_Actual += len;
     for(struct Node *node = ncp->ncp_ReadQueue.lh_Head; node->ln_Succ; node = node->ln_Succ)
     {
         if(node == &ioreq->io_Message.mn_Node)
@@ -858,6 +884,7 @@ void nRawWrapTask()
                                 {
                                     if (ioreq == (APTR)-1)
                                     {
+                                        nRingTook(ncp, len);
                                         nRingReadFailed(ncp, ioerr);
                                         /* read-ahead is re-armed below: don't spin on a failing pipe */
                                         psdDelayMS(20);
@@ -882,19 +909,7 @@ void nRawWrapTask()
                             {
                                 if (ioreq == (APTR)-1)
                                 {
-                                    if(len)
-                                    {
-                                        KPRINTF(1, ("Received %ld bytes\n", len));
-                                        ncp->ncp_RBufFull += len;
-                                        ncp->ncp_RBufWOffset += len;
-                                        nRingWrap(ncp);
-                                        if(ncp->ncp_RBufFull > ncp->ncp_RBufWrap)
-                                        {
-                                            KPRINTF(5, ("Read buffer overflow by %ld bytes\n",
-                                                        ncp->ncp_RBufFull - ncp->ncp_RBufWrap));
-                                            ncp->ncp_RBufFull = ncp->ncp_RBufWrap;
-                                        }
-                                    }
+                                    nRingTook(ncp, len);
                                 } else {
                                     ioreq->io_Actual += len;
                                 }

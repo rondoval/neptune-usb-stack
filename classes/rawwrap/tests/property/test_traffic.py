@@ -1,6 +1,6 @@
-"""Generated traffic through the class's task: the device sending bursts, clients reading and writing, flushes
-and resets, failing transfers among them, at full and high speed, with the ring's size drawn too. Whatever the
-traffic:
+"""Generated traffic through the class's task: the device sending bursts, which a short or zero-length packet
+ends or which stay open for more, clients reading and writing, flushes and resets, failing transfers among
+them, at full and high speed, with the ring's size drawn too. Whatever the traffic:
 
 - the models and the runner see no broken rule: no request replied twice or never, nothing written into a
   request once replied, no pipe sent while in flight, no read that can run past the ring, nothing held when
@@ -28,6 +28,7 @@ settings = st.fixed_dictionaries({
     'maxpkt': st.sampled_from([8, 16, 64, 512]),
     'buffer': st.sampled_from([1, 2, 4]),
     'shortterm': st.integers(0, 1),
+    'zlp': st.integers(0, 1),
 })
 
 

@@ -6,6 +6,7 @@ import pytest
 from harness.rawunit import IOERR_ABORTED
 
 READ_AHEAD = {'mode': 'readahead'}
+OPEN_BURSTS = {'zlp': 0}
 
 
 @pytest.mark.unit
@@ -88,3 +89,24 @@ def test_the_task_gives_back_everything_it_took(unit):
     """nAllocRawWrap()'s pipes, ring, signal, port and library open, given back by nFreeRawWrap(): the models
     fault on anything still held when the task ends."""
     unit.run('read 1', 'write 1', 'device 1')
+
+
+@pytest.mark.unit
+def test_flush_keeps_the_octets_the_read_ahead_had_taken(unit):
+    """The device sent two full packets and left the transfer open for more: the abort ends it with them."""
+    run = unit.run('device 128', 'flush', 'read 128', settings={**READ_AHEAD, **OPEN_BURSTS})
+    assert run.reply(1).actual == 128
+    assert not run.broken()
+
+
+@pytest.mark.unit
+def test_clear_keeps_the_octets_a_read_on_request_had_taken(unit):
+    run = unit.run('read 200', 'device 128', 'clear', 'device 72', settings=OPEN_BURSTS)
+    assert run.reply(0) == (0, 'read', 0, 200)
+    assert not run.broken()
+
+
+@pytest.mark.unit
+def test_flush_aborts_a_read_without_a_buffer_with_the_octets_it_had(unit):
+    run = unit.run('read 200', 'device 128', 'flush', settings={'mode': 'no', **OPEN_BURSTS})
+    assert run.reply(0) == (0, 'read', IOERR_ABORTED, 128)
