@@ -96,6 +96,19 @@ Neptune in it, build the ROM again with this release.
 * **A USB Attached SCSI (UAS) drive that is unplugged or loses power while it reads or writes no
   longer hangs the hub it was on.** That hub saw no device plugged into any of its ports again
   until a reboot. This concerns `massstorage.usbclass`.
+* **A USB device switched to another of its configurations no longer keeps the endpoints of the
+  one before** (with `xhci.device` 6.9). Neptune switches a device to its next configuration when
+  no class takes the first. The controller kept the old configuration's endpoints, and the USB
+  bandwidth set aside for them, which other devices on the same controller then could not use.
+* **A USB 3 device that starts streaming no longer keeps power-saving settings that do not suit
+  the stream.** Neptune set up a USB 3 device's link power saving once, when the device was
+  configured. When a program then switched the device to a setting that streams audio or video,
+  its link could still enter power-saving states that take longer to leave than the stream allows
+  between packets, which USB 3 does not permit.
+* **A class that sets a device's configuration again can switch the device's settings as
+  before.** Setting a configuration puts a USB device's interfaces back at their first settings,
+  but Neptune went on listing the settings from before. A request for one of those was answered
+  as done without reaching the device, which stayed at its first setting.
 
 ## For class authors
 
@@ -107,6 +120,10 @@ Neptune in it, build the ROM again with this release.
   The controller driver refuses to remove the handler of a running stream, so it went on calling
   the hooks of a handler that was freed. Calling `psdStopRTIso()` first, as every class in Neptune
   does, is still the way to stop a stream.
+* **`psdSetDeviceConfig()` puts every interface of the configuration at its alternate setting 0,**
+  as the device does, also when the configuration is the current one. When the device refuses the
+  configuration, the controller gets the endpoints of the configuration it stays in back.
+  `psdSetDeviceConfig(pp, 0)` unconfigures the device on `xhci.device` 6.x, where it failed.
 * **`UCCA_Priority` ranks a class across the whole device.** The class scan offers a device to the
   classes one priority at a time: every unbound interface, in every configuration, then the device
   as a whole. A class that binds the device is asked before a class of lower priority that binds

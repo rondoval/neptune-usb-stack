@@ -19,11 +19,16 @@ HELPERS = ['struct PsdScan', 'pFindMainInterface()', 'pTakeInterfaceBinding()', 
            'pOfferDevice()', 'pTierEnd()']
 
 
+# psdSetAltInterface()'s helper; a revision before it has none
+ALTERNATE_HELPERS = ['pMakeAlternateCurrent()']
+
+
 def folds():
     """The folds the program builds, definitions before their callers."""
     available = whitebox.folds(whitebox.LIBRARY_FILE)
+    alternates = [name for name in ALTERNATE_HELPERS if name in available]
     helpers = [name for name in HELPERS if name in available]
-    return ['psdSetAltInterface()', 'pGetBoundConfig()', 'pMayBind()', *helpers, 'psdHubClassScan()']
+    return [*alternates, 'psdSetAltInterface()', 'pGetBoundConfig()', 'pMayBind()', *helpers, 'psdHubClassScan()']
 
 
 def runner_sources():

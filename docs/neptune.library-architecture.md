@@ -321,9 +321,13 @@ has allocated, placed (parent, port, speed) and reset, or in `psdEnumerateHardwa
    budget.
 
 - **Configured during enumeration**, deliberately: some devices misbehave unconfigured, and an
-  unconfigured device may draw only 100 mA. `psdSetDeviceConfig` builds the endpoint contexts,
-  sends the wire `SET_CONFIGURATION`, arms remote wake when power saving is on, corrects the
-  self-powered bit from `GET_STATUS`, and arms link power (§5.10).
+  unconfigured device may draw only 100 mA. `psdSetDeviceConfig` disarms link power, puts each
+  interface of the configuration at alternate 0 (the device's default, USB 2.0 9.6.5), has the
+  backend replace the device's endpoints with the configuration's (`CONFIGURE_ENDPOINTS` with
+  `UHCD_CEF_REPLACE`; `DECONFIGURE` for configuration 0), sends the wire `SET_CONFIGURATION` and,
+  when the device refuses it, gives the backend the endpoints of the configuration it stays in. It
+  then arms remote wake when power saving is on, corrects the self-powered bit from `GET_STATUS`,
+  and arms link power (§5.10).
 - **A hub's endpoints come last** on a context backend. The controller takes a hub's hub fields (hub
   bit, port count, TT think time, multi-TT) only from the slot's first Configure Endpoint (xHCI
   4.5.2), and they come from the hub descriptor, which a hub need answer only once it is configured
@@ -681,7 +685,10 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
   U1/U2 and LTM enables. Every step that took is recorded in `pd_LpmArmed`, so **disarming** takes
   back exactly that, in reverse, ending with a `SET_LINK_POWER` that withholds everything
   (rule 16). Disarm is best-effort; only a failed HCD op keeps its bit, for the next sweep to retry.
-  Arming happens in `psdSetDeviceConfig` and from the sweep.
+  Arming happens in `psdSetDeviceConfig` and from the sweep. The HCD computes U1 and U2 for the
+  periodic endpoints the device has when it is armed (USB 3.2 9.4.9), so a configuration or
+  alternate switch disarms first and arms again afterwards, whatever its outcome
+  (`pLinkPowerOff`, `pLinkPowerOn`).
 - **Policy changes** reach running devices through `pLinkPowerSweep` on the event task. `psdSetAttrs`
   raises the request only on a real change - Neptune USB rewrites every setting on each click - and
   so does loading settings that change the switch. The sweep visits configured, connected, awake
@@ -719,8 +726,9 @@ the HCD's endpoint contexts are rebuilt.
 3. **Port reset** by the parent hub's class (`UCM_HubResetPort`, in the hub task, which borrows the
    lock).
 4. **`RESET_DEVICE`** re-addresses the handle and drops every endpoint context but EP0.
-5. **Restore:** `psdSetDeviceConfig` rebuilds the contexts (new tokens,
-   stream counts cleared, link power re-armed), then `SET_INTERFACE` for each non-default alternate.
+5. **Restore:** `pSetDeviceConfig` with `restore` rebuilds the contexts of the current alternates
+   (new tokens, stream counts cleared, link power re-armed), then `SET_INTERFACE` for each
+   non-default alternate.
    A hub's facts and endpoints follow those, as at enumeration (§5.3).
 
 The caller owns quiescence: whatever is in flight fails and is not replayed.

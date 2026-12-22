@@ -22,6 +22,8 @@ const char libname[] = "neptune.library";
 
 static LONG deviceLocks;
 static LONG baseLocks;
+/* link power management taken off for an endpoint change, and not set up again yet */
+static LONG linkPowerOffs;
 static struct PsdPipe *openPipe;
 static UWORD setupRequest;
 static UWORD setupValue;
@@ -204,6 +206,34 @@ void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd)
 {
     (void) ps;
     (void) pd;
+}
+
+/**
+ * pLinkPowerOff() - Take link power management off for an endpoint change: counted, as a lock is.
+ * @ps: library base
+ * @pd: the device
+ * @pp: the control pipe
+ */
+void pLinkPowerOff(struct PsdBase *ps, struct PsdDevice *pd, struct PsdPipe *pp)
+{
+    (void) ps;
+    (void) pd;
+    (void) pp;
+    linkPowerOffs++;
+}
+
+/**
+ * pLinkPowerOn() - Set link power management up again after the change: the script's device has none.
+ * @ps: library base
+ * @pd: the device
+ * @pp: the control pipe
+ */
+void pLinkPowerOn(struct PsdBase *ps, struct PsdDevice *pd, struct PsdPipe *pp)
+{
+    (void) ps;
+    (void) pd;
+    (void) pp;
+    unlock(&linkPowerOffs, "link power");
 }
 
 /**
@@ -491,6 +521,10 @@ void scanCheckReleased(void)
     if(openPipe)
     {
         wbFault("the control pipe still open");
+    }
+    if(linkPowerOffs)
+    {
+        wbFault("link power management left off %d times", (int) linkPowerOffs);
     }
 }
 

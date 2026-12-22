@@ -2567,7 +2567,7 @@ psdClearEndpointHalt
    INPUTS
         pp - pointer to the default control pipe of a device.
         cfgnum - configuration number as given in the configuration
-                 descriptor.
+                 descriptor, or 0 to unconfigure the device.
 
    RESULT
         success - TRUE, if the change was successful or FALSE, if the config
@@ -2578,6 +2578,12 @@ psdClearEndpointHalt
         Neptune's own driver interface (devices/usbhcd_context.h), this locks
         the device for writing and wakes it if it is asleep. If you wait for
         a task that calls this, wait with psdBorrowLocksWait().
+
+        Since version 6.6, every interface of the configuration is at its
+        alternate setting 0 afterwards, as the device is, also when cfgnum
+        is the current configuration. A device that refuses the
+        configuration stays in the one it was in, and the driver gets that
+        one's endpoints back. A cfgnum of 0 works with such a driver too.
 
    SEE ALSO
         psdGetAttrs(), psdBorrowLocksWait()

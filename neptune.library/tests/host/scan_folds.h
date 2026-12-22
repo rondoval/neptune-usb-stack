@@ -19,5 +19,7 @@ extern const char libname[];
 BOOL pLockListedDevice(struct PsdBase *ps, struct PsdDevice *pd);
 STRPTR pCopyForcedBinding(struct PsdBase *ps, STRPTR devid, STRPTR ifid, STRPTR buf, ULONG size);
 void pWakeForBinding(struct PsdBase *ps, struct PsdDevice *pd);
+void pLinkPowerOff(struct PsdBase *ps, struct PsdDevice *pd, struct PsdPipe *pp);
+void pLinkPowerOn(struct PsdBase *ps, struct PsdDevice *pd, struct PsdPipe *pp);
 
 #endif /* NEPTUNE_LIBRARY_TESTS_SCAN_FOLDS_H */
