@@ -406,6 +406,24 @@ ULONG wbPipeDeliver(struct WbPipe *pipe, const UBYTE *data, ULONG length)
 }
 
 /**
+ * psdPipeSetup() - Give a control pipe the request its next transfer sends.
+ * @pp:  the pipe
+ * @rt:  bmRequestType
+ * @rq:  bRequest
+ * @val: wValue
+ * @idx: wIndex
+ */
+VOID psdPipeSetup(APTR pp, UWORD rt, UWORD rq, UWORD val, UWORD idx)
+{
+    struct WbPipe *pipe = pp;
+
+    pipe->wp_Setup.bmRequestType = rt;
+    pipe->wp_Setup.bRequest = rq;
+    pipe->wp_Setup.wValue = val;
+    pipe->wp_Setup.wIndex = idx;
+}
+
+/**
  * psdSendPipe() - Arm a pipe's transfer; a pipe still in flight is a fault.
  * @pp:   the pipe
  * @data: the transfer's buffer
@@ -421,6 +439,7 @@ VOID psdSendPipe(APTR pp, APTR data, ULONG len)
     }
     pipe->wp_Data = data;
     pipe->wp_Length = len;
+    pipe->wp_Setup.wLength = len;
     pipe->wp_Actual = 0;
     pipe->wp_Error = 0;
     pipe->wp_InFlight = TRUE;

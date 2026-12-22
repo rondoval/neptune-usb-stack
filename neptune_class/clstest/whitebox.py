@@ -89,9 +89,10 @@ def preamble(path, bodies, whole=False):
     return includes + [line for line in lines if LIBNAME.match(line)]
 
 
-def unit(class_file, names, target, head='whitebox_folds.h', prelude=None, whole_preamble=False):
+def unit(class_file, names, target, head='whitebox_folds.h', prelude=None, whole_preamble=False, external=()):
     """Write the C of the named folds, in the order given, after @head, the file's preamble (preamble()) and the
-    suite's @prelude header, if any; return the target."""
+    suite's @prelude header, if any; return the target. The folds named in @external lose the static of their
+    definitions, so the runner can call them: a definition starts its line, a function's static variables do not."""
     available = folds(class_file)
     missing = [name for name in names if name not in available]
     if missing:
@@ -103,6 +104,8 @@ def unit(class_file, names, target, head='whitebox_folds.h', prelude=None, whole
         text.append(f'#include "{prelude}"')
     for name in names:
         first, body = available[name]
+        if name in external:
+            body = re.sub(r'^static\s+', '', body, flags=re.MULTILINE)
         text += [f'#line {first} "{class_file}"', body]
     target.write_text('\n'.join(text) + '\n', encoding='latin-1')
     return target
@@ -134,26 +137,29 @@ def class_program(out, class_file, names, runner_sources, prelude=None):
     return program(out / 'whitebox' / 'runner', class_file, names, runner_sources, out, prelude)
 
 
-def program(target, class_file, names, runner_sources, out, prelude=None):
+def program(target, class_file, names, runner_sources, out, prelude=None, external=(), include_dirs=(),
+            fold_flags=()):
     """Build the folds with the runner and the models into a host program, if anything changed; return it.
 
     The folds' C and object go beside the target; the NDK headers and sfdc's prototypes into @out. The
     class's name for CLASS_NAME is its folder's, as add_neptune_class() gives it. @prelude, if given, is
-    included after the class file's #include lines (unit())."""
+    included after the class file's #include lines; the folds in @external can be called from the runner
+    (unit()). @include_dirs are searched after the runner's folders, for headers the class's build finds
+    outside its folder; @fold_flags go to the folds' compiler after the others."""
     out.mkdir(parents=True, exist_ok=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     generated = target.parent / f'{class_file.stem.split(".")[0]}_folds.c'
     runner_dirs = sorted({path.parent for path in runner_sources})
-    preludes = [folder / prelude for folder in runner_dirs if prelude and (folder / prelude).exists()]
-    inputs = [class_file, *runner_sources, *sources(), *headers(), *class_file.parent.glob('*.h'), *preludes,
-              pathlib.Path(__file__)]
+    found = [*runner_dirs, *map(pathlib.Path, include_dirs)]
+    inputs = [class_file, *runner_sources, *sources(), *headers(), *class_file.parent.glob('*.h'),
+              *[header for folder in found for header in folder.glob('*.h')], pathlib.Path(__file__)]
     if hostbuild.fresh(target, inputs):
         return target
-    unit(class_file, names, generated, prelude=prelude)
-    includes = include_flags(class_file.parent, out, runner_dirs)
+    unit(class_file, names, generated, prelude=prelude, external=external)
+    includes = include_flags(class_file.parent, out, [*runner_dirs, *include_dirs])
     includes.append(f'-DCLASS_NAME="{class_file.parent.name}.usbclass"')
     folds_object = hostbuild.compile_files(generated.with_suffix('.o'), [generated],
-                                           [*class_flags(), *includes, '-c'], out, 'whitebox folds')
+                                           [*class_flags(), *includes, *fold_flags, '-c'], out, 'whitebox folds')
     options = hostbuild.flags(shared=False) + includes
     return hostbuild.compile_files(target, [folds_object, *runner_sources, *sources()], options, out, 'whitebox')
 

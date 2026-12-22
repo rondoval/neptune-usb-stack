@@ -121,6 +121,8 @@ struct WbEndpoint
  * @wp_NakTimeoutTime:   PPA_NakTimeoutTime, in milliseconds
  * @wp_NoZeroPktTerm:    PPA_NoZeroPktTerm
  * @wp_AllowRuntPackets: PPA_AllowRuntPackets
+ * @wp_Setup:            the control request psdPipeSetup() last gave it, in the CPU's byte
+ *                       order; wLength is the octets of the transfer that sent it
  */
 struct WbPipe
 {
@@ -137,6 +139,7 @@ struct WbPipe
     ULONG              wp_NakTimeoutTime;
     BOOL               wp_NoZeroPktTerm;
     BOOL               wp_AllowRuntPackets;
+    struct UsbSetupData wp_Setup;
 };
 
 void wbOut(const char *format, ...) __attribute__((format(printf, 1, 2)));
