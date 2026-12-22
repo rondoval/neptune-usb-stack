@@ -16,7 +16,8 @@ CLASS_FILE = CLASS / 'rawwrap.class.c'
 HOST = TESTS / 'host'
 OUT = TESTS / '.build'
 
-FOLDS = ['nInFailed()', 'nInWorked()', 'nStopRead()', 'nRawWrapTask()', 'nAllocRawWrap()', 'nFreeRawWrap()']
+FOLDS = ['nInFailed()', 'nInWorked()', 'nRingWrap()', 'nRingHasRoom()', 'nStopRead()', 'nRawWrapTask()',
+         'nAllocRawWrap()', 'nFreeRawWrap()']
 
 
 def runner_sources():

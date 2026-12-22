@@ -646,6 +646,52 @@ static void nInWorked(struct NepClassRawWrap *ncp)
 }
 /* \\\ */
 
+/* /// "nRingWrap()" */
+/**
+ * nRingWrap() - Take the ring's write offset back to its start, once a chunk no longer fits after it.
+ * @ncp: the binding
+ *
+ * The offset becomes the wrap point the reads go round at. While octets not
+ * read yet run up to the last wrap point, the reads still need that point, so
+ * the offset stays where it is; nRingHasRoom() finds no room there, and the
+ * read-ahead calls this again before it arms the next read.
+ */
+static void nRingWrap(struct NepClassRawWrap *ncp)
+{
+    if((ncp->ncp_RBufWOffset + ncp->ncp_RBufChunk >= ncp->ncp_RBufSize) &&
+       (!ncp->ncp_RBufFull || ncp->ncp_RBufROffset < ncp->ncp_RBufWOffset))
+    {
+        KPRINTF(5, ("Wrapping read buffer\n"));
+        ncp->ncp_RBufWrap = ncp->ncp_RBufWOffset;
+        ncp->ncp_RBufWOffset = 0;
+    }
+}
+/* \\\ */
+
+/* /// "nRingHasRoom()" */
+/**
+ * nRingHasRoom() - Whether a read-ahead into the ring can take a whole chunk.
+ * @ncp: the binding, its write offset taken round by nRingWrap()
+ *
+ * The read goes to the write offset and must not reach the octets no client
+ * has read yet: they run from the read offset up to the write offset, or up
+ * to the wrap point and on from the ring's start. A write offset after the
+ * read offset has the ring's end after it: nRingWrap() left it a chunk short
+ * of the end. Without room the read-ahead waits for the clients to read, and
+ * the device NAKs meanwhile.
+ *
+ * Return: TRUE if the read-ahead may be armed
+ */
+static BOOL nRingHasRoom(struct NepClassRawWrap *ncp)
+{
+    if(!ncp->ncp_RBufFull || ncp->ncp_RBufWOffset > ncp->ncp_RBufROffset)
+    {
+        return(TRUE);
+    }
+    return((BOOL) (ncp->ncp_RBufWOffset + ncp->ncp_RBufChunk <= ncp->ncp_RBufROffset));
+}
+/* \\\ */
+
 /* /// "nStopRead()" */
 /**
  * nStopRead() - Abort the IN transfer in flight, if any, and wait for it.
@@ -808,17 +854,10 @@ void nRawWrapTask()
                                 {
                                     if(len)
                                     {
-                                        ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset+len] = 0;
-                                        KPRINTF(1, ("Received %ld bytes...('%s')\n", len, &ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset]));
+                                        KPRINTF(1, ("Received %ld bytes\n", len));
                                         ncp->ncp_RBufFull += len;
                                         ncp->ncp_RBufWOffset += len;
-
-                                        if(ncp->ncp_RBufWOffset + ncp->ncp_RBufChunk >= ncp->ncp_RBufSize)
-                                        {
-                                            KPRINTF(5, ("Wrapping read buffer\n"));
-                                            ncp->ncp_RBufWrap = ncp->ncp_RBufWOffset;
-                                            ncp->ncp_RBufWOffset = 0;
-                                        }
+                                        nRingWrap(ncp);
                                         if(ncp->ncp_RBufFull > ncp->ncp_RBufWrap)
                                         {
                                             KPRINTF(5, ("Read buffer overflow by %ld bytes\n",
@@ -835,13 +874,6 @@ void nRawWrapTask()
                     ncp->ncp_ReadPending = NULL;
                 }
             }
-            if((ncp->ncp_BufMode == BUFMODE_READAHEAD) &&
-               (!(ncp->ncp_DenyRequests || ncp->ncp_ReadPending)))
-            {
-                psdSendPipe(ncp->ncp_EPInPipe, &ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset], ncp->ncp_RBufChunk);
-                ncp->ncp_ReadPending = (struct IOStdReq *) -1;
-            }
-
             while((ioreq = (struct IOStdReq *) GetMsg(&ncp->ncp_Unit.unit_MsgPort)))
             {
                 KPRINTF(5, ("command ioreq: 0x%08lx cmd: %lu len: %ld\n",
@@ -1014,6 +1046,17 @@ void nRawWrapTask()
                     }
                     break;
             }
+            /* once the reads above have taken what they could: a full ring waits for them */
+            if((ncp->ncp_BufMode == BUFMODE_READAHEAD) &&
+               (!(ncp->ncp_DenyRequests || ncp->ncp_ReadPending)))
+            {
+                nRingWrap(ncp);
+                if(nRingHasRoom(ncp))
+                {
+                    psdSendPipe(ncp->ncp_EPInPipe, &ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset], ncp->ncp_RBufChunk);
+                    ncp->ncp_ReadPending = (struct IOStdReq *) -1;
+                }
+            }
             ioreq = (struct IOStdReq *) ncp->ncp_WriteQueue.lh_Head;
             if((!ncp->ncp_WritePending) && ioreq->io_Message.mn_Node.ln_Succ)
             {
@@ -1113,8 +1156,8 @@ struct NepClassRawWrap * nAllocRawWrap(void)
         ncp->ncp_InFailures = 0;
         /* A read into the buffer takes whole packets: a shorter one fails with
            babble when the device sends a full packet (512 bytes at high speed).
-           The ring keeps room for one such read past its write offset, plus the
-           NUL the debug output puts after it, so it holds at least two. */
+           The ring keeps room for one such read past its write offset, so it
+           holds at least two. */
         ncp->ncp_RBufChunk = max(READBUFCHUNK, ncp->ncp_EPInMaxPktSize);
         ncp->ncp_RBufSize = max(ncp->ncp_CDC->cdc_InBufferSize*1024, 2*ncp->ncp_RBufChunk);
         ncp->ncp_RBufWrap = ncp->ncp_RBufSize;

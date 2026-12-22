@@ -6,9 +6,8 @@ traffic:
   request once replied, no pipe sent while in flight, no read that can run past the ring, nothing held when
   the task ends, no sanitizer report;
 - no read ends in babble;
-- a client reads the device's octets in order. Read-ahead has no flow control: a device that sends faster than
-  the clients read overruns the ring, losing octets, and the runner says "overrun" when a read into the ring
-  goes over octets not read yet. Only after one may the order break; read on request never overruns.
+- a client reads the device's octets in order, and no read into the ring goes over octets not read yet (the
+  runner says "overrun"): a device that sends faster than the clients read waits while the ring is full.
 
 CMD_CLEAR, which empties the ring by design, and the no-buffer mode, where a read shorter than a packet ends in
 babble, are left to the unit tests.
@@ -37,8 +36,5 @@ settings = st.fixed_dictionaries({
 def test_any_traffic_keeps_the_rules_and_the_order_of_the_octets(unit, traffic, chosen):
     run = unit.run(*traffic, settings=chosen)
     assert run.lines_starting('babble') == []
-    if chosen['mode'] == 'readonreq':
-        assert run.lines_starting('overrun') == []
-    if run.broken():
-        first = {line.split()[0]: index for index, line in reversed(list(enumerate(run.lines)))}
-        assert first.get('overrun', len(run.lines)) < first['stream']
+    assert run.lines_starting('overrun') == []
+    assert not run.broken()

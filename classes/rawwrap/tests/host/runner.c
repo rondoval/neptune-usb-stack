@@ -196,7 +196,7 @@ static void onReplied(struct Message *message)
  * @length: its length
  *
  * A transfer that can run past the ring's end is a fault; one over octets no
- * client has read yet is an "overrun": the read-ahead has no flow control.
+ * client has read yet is an "overrun": they would be lost.
  */
 static void checkRingRead(ULONG offset, ULONG length)
 {
