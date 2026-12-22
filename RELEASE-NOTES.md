@@ -77,6 +77,8 @@ Neptune in it, build the ROM again with this release.
   over-current each time it gets power" when the wait reaches a minute, where it added a line at
   every change the hub reported: about 400 a minute on a Raspberry Pi 5 whose USB power limit had
   tripped. This concerns `hub.usbclass` and `hubss.usbclass`.
+* **`USBEject` logs the drives it offers only when their number changes,** where it added a line
+  each time any USB device came, went or was bound to a class.
 
 ## For class authors
 

@@ -79,6 +79,9 @@ static ULONG titlekey = 0;
 static ULONG nextid = 0;
 static BOOL dirty = FALSE;
 static BOOL nomenuwarned = FALSE;   /* the "no AppMenu" warning is logged once, not every retry */
+static ULONG loggedcount = 0;       /* the drives the log last said were offered... */
+static BOOL loggedunder = FALSE;    /* ...and whether under our own title: MenuSync() runs on every
+                                       binding event, so it logs only what changes */
 
 /* /// "Timer helpers" */
 static void TimerStop(void)
@@ -204,6 +207,7 @@ static void MenuSync(void)
     struct EjectDev *ed = (struct EjectDev *) devlist.lh_Head;
     if(!ed->ed_Node.ln_Succ)
     {
+        loggedcount = 0;
         return;   /* nothing to offer - no "USB" title either */
     }
 
@@ -229,6 +233,7 @@ static void MenuSync(void)
                            (ULONG) RETRY_SECS);
         }
         MenuTeardown();   /* nothing published yet, so this just drops the list */
+        loggedcount = 0;
         TimerStart(RETRY_SECS);
         return;
     }
@@ -255,9 +260,14 @@ static void MenuSync(void)
         }
         ed = (struct EjectDev *) ed->ed_Node.ln_Succ;
     }
-    psdAddErrorMsg(RETURN_OK, LOGNAME,
-                   "%ld drive(s) offered in the %s menu.",
-                   count, titlekey ? (STRPTR) _(MSG_MENU_TITLE) : (STRPTR) "Tools");
+    if((count != loggedcount) || ((titlekey != 0) != loggedunder))
+    {
+        loggedcount = count;
+        loggedunder = (titlekey != 0);
+        psdAddErrorMsg(RETURN_OK, LOGNAME,
+                       "%ld drive(s) offered in the %s menu.",
+                       count, titlekey ? (STRPTR) _(MSG_MENU_TITLE) : (STRPTR) "Tools");
+    }
 }
 /* \\\ */
 
