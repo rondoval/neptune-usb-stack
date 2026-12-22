@@ -432,6 +432,20 @@ VOID psdSendPipe(APTR pp, APTR data, ULONG len)
 }
 
 /**
+ * psdDoPipe() - Do a transfer and wait for it: the runner's device ends it as it is sent (wh_Sent).
+ * @pp:   the pipe
+ * @data: the transfer's buffer
+ * @len:  its octets
+ *
+ * Return: how the transfer ended; one the device left in flight is a fault (psdWaitPipe())
+ */
+LONG psdDoPipe(APTR pp, APTR data, ULONG len)
+{
+    psdSendPipe(pp, data, len);
+    return psdWaitPipe(pp);
+}
+
+/**
  * psdAbortPipe() - End the transfer in flight, if any, as aborted.
  * @pp: the pipe
  */

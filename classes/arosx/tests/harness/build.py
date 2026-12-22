@@ -14,7 +14,7 @@ CLASS_FILE = CLASS / 'arosx.class.c'
 HOST = TESTS / 'host'
 OUT = TESTS / '.build'
 
-FOLDS = ['Gamepad_ParseMsg()']
+FOLDS = ['GIP (Xbox One and Series controllers)', 'Gamepad_ParseMsg()']
 PRELUDE = 'arosx_prelude.h'
 
 

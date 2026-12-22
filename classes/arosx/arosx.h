@@ -53,6 +53,11 @@ struct AROSXClassBase
 
 };
 
+#define AROSX_PROTOCOL_XINPUT   0   /* interface 255/93/1 */
+#define AROSX_PROTOCOL_GIP      1   /* interface 255/71/208: Xbox One and Series controllers */
+
+#define XINPUT_REPORT_SIZE      20  /* an XInput input report, its octet 1 too */
+
 struct AROSXClassController
 {
     struct Node         Node;         /* Node linkage */
@@ -61,6 +66,9 @@ struct AROSXClassController
     UBYTE   name[64];
 
     UBYTE   controller_type;
+    UBYTE   protocol;           /* AROSX_PROTOCOL_* */
+    UBYTE   gip_seq;            /* GIP: the sequence number of the class's last message */
+    UBYTE   gip_report[XINPUT_REPORT_SIZE]; /* GIP: the last input, in the XInput report layout */
 
     ULONG                        initial_tv_secs;
     ULONG                        initial_tv_micro;

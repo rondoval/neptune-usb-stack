@@ -11,6 +11,7 @@ static const STRPTR libname = CLASS_NAME;
 //void usbReleaseInterfaceBinding(struct AROSXClassBase *nh, struct AROSXClassController *arosxc);
 
 BOOL Gamepad_ParseMsg(struct AROSXClassController *arosxc, UBYTE *buf, ULONG len);
+void nGipRun(struct AROSXClassController *arosxc, ULONG sigmask);
 
 struct AROSXClassController * nAllocHid(void);
 void nFreeHid(struct AROSXClassController *arosxc);

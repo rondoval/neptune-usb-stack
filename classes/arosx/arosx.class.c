@@ -114,6 +114,7 @@ struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *
 
     UBYTE buf[64];
     struct Task *tmptask;
+    BOOL gip;
 
     KPRINTF(10, ("nepHidAttemptInterfaceBinding(%08lx)\n", pif));
 
@@ -137,7 +138,19 @@ struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *
                but for now it's only XInput Gamepad
         */
         pdd = psdFindDescriptor(pd, NULL, DDA_DescriptorType, 33, DDA_Interface, pif, TAG_END);
-        if(((ifclass != 255) || (subclass != 93) || (proto != 1) || (pdd == NULL)))
+        gip = ((ifclass == 255) && (subclass == 71) && (proto == 208));
+        if(gip)
+        {
+            /* the controller is interface 0; the others carry audio */
+            IPTR ifnum = ~0;
+            psdGetAttrs(PGA_INTERFACE, pif, IFA_InterfaceNum, &ifnum, TAG_END);
+            if(ifnum != 0)
+            {
+                CloseLibrary(ps);
+                return(NULL);
+            }
+        }
+        else if(((ifclass != 255) || (subclass != 93) || (proto != 1) || (pdd == NULL)))
         {
             KPRINTF(10, ("nepHidAttemptInterfaceBinding(%08lx) %ld %ld %ld no match\n", pif, ifclass, subclass, proto));
             CloseLibrary(ps);
@@ -154,18 +167,22 @@ struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *
             TODO: Make the class bailout earlier if the interface isn't what we want and clean this mess
         */
 
-        psdGetAttrs(PGA_DESCRIPTOR, pdd, DDA_DescriptorData, &xinput_desc, TAG_END);
-
-        UBYTE nibble_check;
-        nibble_check = ( (( (xinput_desc[5]>>1) + (xinput_desc[5] & 1) ) - 2) );
-
-        KPRINTF(10, ("nepHidAttemptInterfaceBinding(%08lx) Nibble check %ld\n", pif, nibble_check));
-
-        if( (xinput_desc[6] != 129) | (nibble_check != xinput_desc[0]) )
+        if(!gip)
         {
-            KPRINTF(10, ("nepHidAttemptInterfaceBinding(%08lx) Not a recognised gamepad\n", pif));
-            CloseLibrary(ps);
-            return(NULL);
+            UBYTE nibble_check;
+
+            psdGetAttrs(PGA_DESCRIPTOR, pdd, DDA_DescriptorData, &xinput_desc, TAG_END);
+
+            nibble_check = ( (( (xinput_desc[5]>>1) + (xinput_desc[5] & 1) ) - 2) );
+
+            KPRINTF(10, ("nepHidAttemptInterfaceBinding(%08lx) Nibble check %ld\n", pif, nibble_check));
+
+            if( (xinput_desc[6] != 129) | (nibble_check != xinput_desc[0]) )
+            {
+                KPRINTF(10, ("nepHidAttemptInterfaceBinding(%08lx) Not a recognised gamepad\n", pif));
+                CloseLibrary(ps);
+                return(NULL);
+            }
         }
 
         if((arosxc = AROSXClass_ConnectController(arosxb, AROSX_CONTROLLER_TYPE_GAMEPAD)))
@@ -173,6 +190,7 @@ struct AROSXClassController * usbAttemptInterfaceBinding(struct AROSXClassBase *
 
             arosxc->Device = pd;
             arosxc->Interface = pif;
+            arosxc->protocol = gip ? AROSX_PROTOCOL_GIP : AROSX_PROTOCOL_XINPUT;
 
             psdSafeRawDoFmt(buf, 64, CLASS_NAME ".gamepad.%01lx", arosxc->id);
             arosxc->ReadySignal = SIGB_SINGLE;
@@ -554,6 +572,207 @@ BOOL AROSXClass_SendEvent(struct AROSXClassBase * arosxb, ULONG ehmt, APTR param
 #undef  TimerBase
 #define TimerBase arosxc->TimerBase
 
+/* /// "GIP (Xbox One and Series controllers)" */
+
+/*
+    A message is: command, flags, sequence, payload length, payload. The controller announces itself (0x02)
+    until it is told to power on (0x05); then it sends its state (0x20) when something changes, and the
+    guide button in a message of its own (0x07). Flag 0x10 asks for an acknowledge (0x01).
+
+    The state is rewritten in the XInput report layout, which the rest of the class works with:
+        buttons: sync 0x0001, menu 0x0004, view 0x0008, A B X Y 0x0010.., dpad 0x0100.., LB RB LS RS 0x1000..
+        triggers 0..1023, sticks -32768..32767 with up positive
+*/
+
+#define GIP_CMD_ACK         0x01
+#define GIP_CMD_ANNOUNCE    0x02
+#define GIP_CMD_POWER       0x05
+#define GIP_CMD_GUIDE       0x07
+#define GIP_CMD_INPUT       0x20
+#define GIP_FLAG_ACK        0x10
+#define GIP_FLAG_INTERNAL   0x20
+
+#define GIP_HEADER_SIZE     4       /* command, flags, sequence, payload length */
+#define GIP_ACK_SIZE        13      /* an acknowledge: header and its 9-octet payload */
+#define GIP_POWER_SIZE      5       /* power on: header and one octet, 0 (on) */
+#define GIP_GUIDE_SIZE      5       /* the guide button: header and its state first in the payload */
+#define GIP_INPUT_SIZE      18      /* the input up to the right stick's Y */
+#define GIP_READ_SIZE       64      /* one IN transfer: a message never spans two */
+#define GIP_TRIGGER_MAX     1023    /* a trigger's travel: 10 bits */
+
+/**
+ * nGipFeed() - Hand the rewritten report to the report parser and tell programs if it changed.
+ * @arosxc: the controller
+ */
+static void nGipFeed(struct AROSXClassController *arosxc)
+{
+    struct AROSXClassBase *arosxb = arosxc->arosxb;
+
+    if(Gamepad_ParseMsg(arosxc, arosxc->gip_report, XINPUT_REPORT_SIZE))
+    {
+        AROSXClass_SendEvent(arosxb, (((1L<<(arosxc->id)))<<28), (APTR)1, (APTR)2);
+    }
+}
+
+/**
+ * nGipAcknowledge() - Acknowledge a message that asks for it.
+ * @arosxc: the controller
+ * @msg:    the message, its header at least
+ */
+static void nGipAcknowledge(struct AROSXClassController *arosxc, UBYTE *msg)
+{
+    UBYTE *out = arosxc->EPOutBuf;
+    LONG ioerr;
+
+    out[0] = GIP_CMD_ACK;
+    out[1] = GIP_FLAG_INTERNAL;
+    out[2] = msg[2];
+    out[3] = GIP_ACK_SIZE - GIP_HEADER_SIZE;
+    out[4] = 0x00;
+    out[5] = msg[0];
+    out[6] = GIP_FLAG_INTERNAL;
+    out[7] = msg[3];
+    out[8] = out[9] = out[10] = out[11] = out[12] = 0x00;
+    if((ioerr = psdDoPipe(arosxc->EPOutPipe, out, GIP_ACK_SIZE)))
+    {
+        KPRINTF(1, ("GIP acknowledge failed %ld\n", ioerr));
+    }
+}
+
+/**
+ * nGipPowerOn() - Answer an announce: tell the controller to power on.
+ * @arosxc: the controller
+ */
+static void nGipPowerOn(struct AROSXClassController *arosxc)
+{
+    UBYTE *out = arosxc->EPOutBuf;
+    LONG ioerr;
+
+    out[0] = GIP_CMD_POWER;
+    out[1] = GIP_FLAG_INTERNAL;
+    out[2] = ++arosxc->gip_seq;
+    out[3] = GIP_POWER_SIZE - GIP_HEADER_SIZE;
+    out[4] = 0x00;
+    /* the controller announces itself again if this did not arrive */
+    if((ioerr = psdDoPipe(arosxc->EPOutPipe, out, GIP_POWER_SIZE)))
+    {
+        KPRINTF(1, ("GIP power on failed %ld\n", ioerr));
+    }
+}
+
+/**
+ * nGipInput() - Rewrite an input message in the XInput report layout, the guide button kept.
+ * @arosxc: the controller
+ * @msg:    the message, GIP_INPUT_SIZE octets at least
+ */
+static void nGipInput(struct AROSXClassController *arosxc, UBYTE *msg)
+{
+    UBYTE *xr = arosxc->gip_report;
+    UWORD lt = msg[6] | (msg[7] << 8);
+    UWORD rt = msg[8] | (msg[9] << 8);
+    UBYTE guide = xr[3] & 0x04;
+
+    xr[2] = (msg[5] & 0x0f)                 /* dpad */
+          | ((msg[4] & 0x04) ? 0x10 : 0)    /* menu -> start */
+          | ((msg[4] & 0x08) ? 0x20 : 0)    /* view -> back */
+          | (msg[5] & 0xc0);                /* stick buttons */
+    xr[3] = ((msg[5] & 0x10) ? 0x01 : 0)    /* LB */
+          | ((msg[5] & 0x20) ? 0x02 : 0)    /* RB */
+          | guide
+          | (msg[4] & 0xf0);                /* A B X Y */
+    xr[4] = (lt > GIP_TRIGGER_MAX ? GIP_TRIGGER_MAX : lt) >> 2;
+    xr[5] = (rt > GIP_TRIGGER_MAX ? GIP_TRIGGER_MAX : rt) >> 2;
+    CopyMem(msg + 10, xr + 6, 8);           /* sticks, same form */
+}
+
+/**
+ * nGipMessage() - Carry out one message from the controller: acknowledge it if it asks, answer an
+ * announce with power on, take in its input.
+ * @arosxc: the controller
+ * @msg:    the message
+ * @len:    its octets
+ */
+static void nGipMessage(struct AROSXClassController *arosxc, UBYTE *msg, ULONG len)
+{
+    UBYTE *xr = arosxc->gip_report;
+
+    if(len < GIP_HEADER_SIZE)
+    {
+        return;
+    }
+
+    if(msg[1] & GIP_FLAG_ACK)
+    {
+        nGipAcknowledge(arosxc, msg);
+    }
+
+    switch(msg[0])
+    {
+        case GIP_CMD_ANNOUNCE:
+            nGipPowerOn(arosxc);
+            return;
+
+        case GIP_CMD_INPUT:
+            if(len >= GIP_INPUT_SIZE)
+            {
+                nGipInput(arosxc, msg);
+                nGipFeed(arosxc);
+            }
+            break;
+
+        case GIP_CMD_GUIDE:
+            if(len >= GIP_GUIDE_SIZE)
+            {
+                xr[3] = (xr[3] & ~0x04) | ((msg[4] & 0x01) ? 0x04 : 0);
+                nGipFeed(arosxc);
+            }
+            break;
+    }
+}
+
+/**
+ * nGipRun() - The class task's loop for a GIP controller: read its messages until Ctrl-C.
+ * @arosxc:  the controller, its pipes and buffers allocated
+ * @sigmask: the task's message port signal and SIGBREAKF_CTRL_C
+ */
+void nGipRun(struct AROSXClassController *arosxc, ULONG sigmask)
+{
+    struct PsdPipe *pp;
+    UBYTE *epinbuf = arosxc->EPInBuf;
+    ULONG sigs;
+    LONG ioerr;
+
+    arosxc->status.wireless = FALSE;
+    arosxc->gip_seq = 0;
+    memset(arosxc->gip_report, 0, sizeof(arosxc->gip_report));
+    arosxc->gip_report[1] = XINPUT_REPORT_SIZE;
+    arosxc->gip_report[14] = (1<<4);    /* signal present */
+
+    psdSendPipe(arosxc->EPInPipe, epinbuf, GIP_READ_SIZE);
+    do
+    {
+        sigs = Wait(sigmask);
+        while((pp = (struct PsdPipe *) GetMsg(arosxc->TaskMsgPort)))
+        {
+            if(pp == arosxc->EPInPipe)
+            {
+                if(!(ioerr = psdGetPipeError(pp)))
+                {
+                    nGipMessage(arosxc, epinbuf, psdGetPipeActual(pp));
+                }
+                else
+                {
+                    KPRINTF(1, ("Int Pipe failed %ld\n", ioerr));
+                    psdDelayMS(200);
+                }
+                psdSendPipe(arosxc->EPInPipe, epinbuf, GIP_READ_SIZE);
+                break;
+            }
+        }
+    } while(!(sigs & SIGBREAKF_CTRL_C));
+}
+/* \\\ */
+
 /* /// "nHidTask()" */
 void nHidTask()
 {
@@ -597,6 +816,12 @@ void nHidTask()
         }
         Permit();
         sigmask = (1L<<arosxc->TaskMsgPort->mp_SigBit)|SIGBREAKF_CTRL_C;
+
+        if(arosxc->protocol == AROSX_PROTOCOL_GIP)
+        {
+            nGipRun(arosxc, sigmask);
+            goto down;
+        }
 
         psdDelayMS(2000);
 
@@ -711,6 +936,7 @@ void nHidTask()
             }
         } while(!(sigs & SIGBREAKF_CTRL_C));
 
+down:
         KPRINTF(10, ("(%ld) Going down the river!\n", arosxc->id));
         psdAbortPipe(arosxc->EPInPipe);
         psdWaitPipe(arosxc->EPInPipe);

@@ -5,6 +5,13 @@ Everything in this archive reports version **6.6**, followed by the CPU it was b
 **Upgrading from 6.5:** run the installer and restart the Amiga. If your Kickstart ROM has
 Neptune in it, build the ROM again with this release.
 
+## Xbox One and Xbox Series controllers
+
+* **Xbox One and Xbox Series controllers work on a USB cable** through `arosx.usbclass`, as Xbox
+  360 controllers do: programs that read controllers through `arosx.library` get the same buttons,
+  sticks and triggers. The Series controllers' Share button is not read, they do not rumble, and
+  the Xbox Wireless Adapter is not supported. Not tested yet.
+
 ## Bug fixes
 
 * **USB tethering (RNDIS, as Android phones offer it) no longer corrupts memory** when full-size

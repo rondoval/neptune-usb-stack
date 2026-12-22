@@ -165,7 +165,7 @@ Each is `DEVS:USBClasses/<name>.usbclass`.
 | **Networking (SANA-II)** | `cdceth`, `asixeth` (ASIX), `pegasus` (Pegasus), `dm9601eth` (Davicom DM9601), `moschipeth` (MosChip), `ethwrap`, `rndis`, `lan78xx` (Microchip LAN78xx) |
 | **MIDI & audio** | `simplemidi`, `camdusbmidi` (CAMD), `usbaudio2` (USB Audio 2.0, and 1.0 when chosen for a device → `ahi.device`), `usbaudio` (USB Audio 1.0 → `ahi.device`) |
 | **Video** | `usbvideo` (UVC webcams: Motion-JPEG, uncompressed, H.264, H.265 (untested); provides `usbvideo.device`) |
-| **Other** | `bthci` (Bluetooth dongles, as the transport of the Harald stack), `stir4200` (IrDA), `palmpda`, `arosx` (Xbox gamepad) |
+| **Other** | `bthci` (Bluetooth dongles, as the transport of the Harald stack), `stir4200` (IrDA), `palmpda`, `arosx` (Xbox 360, One and Series controllers) |
 
 ## Tools
 
