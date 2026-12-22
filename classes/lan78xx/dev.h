@@ -48,7 +48,6 @@ void AbortRW(struct NepClassEth *ncp, struct BufMan *bufman, WORD error);
 struct Sana2PacketTypeStats *FindPacketTypeStats(struct NepClassEth *ncp, ULONG packettype);
 WORD AddMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *lower, UBYTE *upper);
 WORD DelMCastRange(struct NepClassEth *ncp, struct IOSana2Req *ioreq, UBYTE *lower, UBYTE *upper);
-void UpdateMulticastHash(struct NepClassEth *ncp);
 
 struct my_NSDeviceQueryResult {
     ULONG DevQueryFormat;           /* this is type 0               */

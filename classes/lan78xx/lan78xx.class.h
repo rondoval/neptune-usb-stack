@@ -151,7 +151,6 @@ struct NepClassEth {
     UBYTE ncp_MacAddress[ETHER_ADDR_SIZE];
     UBYTE ncp_ROMAddress[ETHER_ADDR_SIZE];
 
-    UBYTE ncp_MulticastArray[8];
     ULONG ncp_StateFlags;
 
     ULONG ncp_Retries;
