@@ -69,6 +69,14 @@ Neptune in it, build the ROM again with this release.
   "Endpoint ... was halted; cleared it.", where it added one per transfer without end: a USB disk
   adapter read through `usbraw.device` with no command sent added one every 20 ms. The line comes
   again once a transfer to that endpoint has worked.
+* **A USB port that over-current switched off gets its power back once the over-current ends.**
+  It stayed off until a reboot, or until its hub was plugged in again. A device that trips it again
+  within 10 seconds of getting power, such as a USB disk that draws more than a Raspberry Pi 5
+  gives its ports, waits longer each time before the power comes back: 1 second, then 2, 4 and so
+  on, up to a minute. The USB log says "Over-current at port ..." at the first trip and "... trips
+  over-current each time it gets power" when the wait reaches a minute, where it added a line at
+  every change the hub reported: about 400 a minute on a Raspberry Pi 5 whose USB power limit had
+  tripped. This concerns `hub.usbclass` and `hubss.usbclass`.
 
 ## For class authors
 

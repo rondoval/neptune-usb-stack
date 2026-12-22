@@ -16,6 +16,9 @@
 
 #include "common.h"
 #include "hubss.class.h"
+#include <proto/timer.h>
+
+#include "hub_overcurrent.h"
 
 /* Cross-class dispatch (evicting the USB2 twin of an SS device via the peer
  * hub's class): only the inline LVO macros - the clib prototype (2 args) would
@@ -623,6 +626,256 @@ static LONG nTakePortChange(struct NepClassHubSS *nch, UWORD port, struct UsbPor
 }
 /* \\\ */
 
+/* /// "nPowerPort()" */
+/**
+ * nPowerPort() - Switch a port's power on.
+ * @nch:  the hub
+ * @port: the port, 1 to nch_NumPorts
+ *
+ * Return: the request's error, 0 when it went through.
+ */
+static LONG nPowerPort(struct NepClassHubSS *nch, UWORD port)
+{
+    LONG ioerr;
+
+    psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_OTHER,
+                 USR_SET_FEATURE, UFS_PORT_POWER, (ULONG) port);
+    ioerr = psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
+    if(ioerr)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "PORT_POWER for port %ld failed: %s (%ld)",
+                       (ULONG) port, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+        KPRINTF(1, ("PORT_POWER for port %ld failed %ld!\n", port, ioerr));
+    }
+    return(ioerr);
+}
+/* \\\ */
+
+/* /// "nOcLog()" */
+/**
+ * nOcLog() - Log an over-current at a port, or at the hub, as nHocTrip() asks.
+ * @nch:  the hub
+ * @port: the port, or 0 for the hub
+ * @what: NHOC_LOG_TRIP, NHOC_LOG_REPEATS or NHOC_QUIET
+ */
+static void nOcLog(struct NepClassHubSS *nch, UWORD port, UBYTE what)
+{
+    struct PsdDevice *pd = port ? (nch->nch_Downstream)[port-1] : NULL;
+    STRPTR devname = (STRPTR) "no device";
+
+    if(what == NHOC_QUIET)
+    {
+        return;
+    }
+    if(pd)
+    {
+        psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
+        if(!devname) devname = devunknown;
+    }
+    if(what == NHOC_LOG_TRIP)
+    {
+        if(port)
+        {
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "Over-current at port %ld (%s)! The port is off until it ends.",
+                           (ULONG) port, devname);
+        } else {
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "Hub over-current! All its ports are off until it ends.");
+        }
+    }
+    else if(what == NHOC_LOG_REPEATS)
+    {
+        if(port)
+        {
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "Port %ld (%s) trips over-current each time it gets power: "
+                           "it gets power back once a minute.",
+                           (ULONG) port, devname);
+        } else {
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "The hub trips over-current each time its ports get power: "
+                           "they get power back once a minute.");
+        }
+    }
+}
+/* \\\ */
+
+/* /// "nOcPower()" */
+/**
+ * nOcPower() - Give a port, or all the hub's ports, power again after an over-current.
+ * @nch:  the hub
+ * @port: the port, or 0 for every port of the hub
+ *
+ * Opens the run's window (nHocPowered()) once the power is on, then gives the devices their
+ * power-on time.
+ */
+static void nOcPower(struct NepClassHubSS *nch, UWORD port)
+{
+    LONG ioerr = 0;
+    UWORD num;
+
+    if(port)
+    {
+        ioerr = nPowerPort(nch, port);
+    } else {
+        for(num = 1; num <= nch->nch_NumPorts; num++)
+        {
+            nPowerPort(nch, num);
+        }
+    }
+    if(!ioerr)
+    {
+        if(nch->nch_Oc)
+        {
+            nHocPowered(&nch->nch_Oc->nhs_Oc[port], nHocNow(nch->nch_Oc));
+        }
+        psdDelayMS((ULONG) nch->nch_PwrGoodTime + 15);
+    }
+}
+/* \\\ */
+
+/* /// "nOcStillOn()" */
+/**
+ * nOcStillOn() - Read whether a port, or the hub, still reports over-current.
+ * @nch:  the hub
+ * @port: the port, or 0 for the hub
+ *
+ * Return: TRUE when it does, or when the status could not be read.
+ */
+static BOOL nOcStillOn(struct NepClassHubSS *nch, UWORD port)
+{
+    struct UsbPortStatus uhps;
+    struct UsbHubStatus uhhs;
+    LONG ioerr;
+
+    if(!port)
+    {
+        psdPipeSetup(nch->nch_EP0Pipe, URTF_IN|URTF_CLASS|URTF_DEVICE,
+                     USR_GET_STATUS, 0, 0);
+        ioerr = psdDoPipe(nch->nch_EP0Pipe, &uhhs, sizeof(struct UsbHubStatus));
+        return(ioerr || (AROS_WORD2LE(uhhs.wHubStatus) & UHSF_OVER_CURRENT));
+    }
+    ioerr = nReadPortStatus(nch, port, &uhps);
+    return(ioerr || (uhps.wPortStatus & UPSF_PORT_OVER_CURRENT));
+}
+/* \\\ */
+
+/* /// "nOcRecover()" */
+/**
+ * nOcRecover() - Handle an over-current change of a port, or of the hub.
+ * @nch:    the hub
+ * @port:   the port, or 0 for the hub
+ * @tripped: whether the change is a trip: the status read with it reports over-current, or the
+ *           hub has switched the port off (an over-current that ended before the read)
+ * @still:  whether that status still reports over-current
+ *
+ * The recovery of USB 3.2 10.13.5.  The hub has switched the port off (all its ports, for its own
+ * over-current); the power comes back once the over-current ends: after a cool-down of 100 ms for
+ * a port and 500 ms for the hub, or else at the change the hub reports when it ends.  A change
+ * that is no trip is that end.  The hub's own change is acknowledged here (C_HUB_OVER_CURRENT); a
+ * port's was, by nTakePortChange().  When the power comes back, how long it waits and what is
+ * logged is hub_overcurrent.h's: a port that trips each time it gets power waits longer each time,
+ * up to a minute.
+ */
+static void nOcRecover(struct NepClassHubSS *nch, UWORD port, BOOL tripped, BOOL still)
+{
+    struct NepHubOcSet *set = nHocSetup(&nch->nch_Oc, nch->nch_NumPorts);
+    struct NepHubOc *oc = set ? &set->nhs_Oc[port] : NULL;
+
+    if(!port)
+    {
+        psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_DEVICE,
+                     USR_CLEAR_FEATURE, UFS_C_HUB_OVER_CURRENT, 0);
+        psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
+    }
+    if(tripped)
+    {
+        nOcLog(nch, port, oc ? nHocTrip(oc, nHocNow(set), set->nhs_TicksPS) : NHOC_LOG_TRIP);
+    }
+    if(still)
+    {
+        psdDelayMS(port ? 100 : 500);
+        if(nOcStillOn(nch, port))
+        {
+            return;
+        }
+    }
+    if(!oc || nHocEnded(oc, nHocNow(set), set->nhs_TicksPS))
+    {
+        nOcPower(nch, port);
+    } else {
+        nHocArm(set);
+    }
+}
+/* \\\ */
+
+/* /// "nOcPortChange()" */
+/**
+ * nOcPortChange() - Handle a port's over-current change, acknowledged by nTakePortChange().
+ * @nch:    the hub
+ * @port:   the port, 1 to nch_NumPorts
+ * @status: its wPortStatus, read with the change
+ *
+ * The hub switches a port off at an over-current (USB 3.2 10.13.5): a change on a port that is off
+ * is a trip, even when the over-current ended before the status was read.
+ */
+static void nOcPortChange(struct NepClassHubSS *nch, UWORD port, UWORD status)
+{
+    BOOL still = (status & UPSF_PORT_OVER_CURRENT) ? TRUE : FALSE;
+
+    nOcRecover(nch, port, still || !(status & UPSF_SS_PORT_POWER), still);
+}
+/* \\\ */
+
+/* /// "nOcHubChange()" */
+/**
+ * nOcHubChange() - Handle the hub's own over-current change.
+ * @nch:    the hub
+ * @status: its wHubStatus, read with the change
+ */
+static void nOcHubChange(struct NepClassHubSS *nch, UWORD status)
+{
+    BOOL still = (status & UHSF_OVER_CURRENT) ? TRUE : FALSE;
+
+    nOcRecover(nch, 0, still, still);
+}
+/* \\\ */
+
+/* /// "nOcDue()" */
+/**
+ * nOcDue() - Give power back to the ports whose wait has ended, when the timer has run out.
+ * @nch: the hub
+ *
+ * A port that reports over-current again stays off until it ends (nHocHeld()).  Sets the timer
+ * for the next one.
+ */
+static void nOcDue(struct NepClassHubSS *nch)
+{
+    struct NepHubOcSet *set = nch->nch_Oc;
+    UWORD num;
+
+    if(!nHocTimerBack(set))
+    {
+        return;
+    }
+    for(num = 0; num < set->nhs_Count; num++)
+    {
+        if(nHocIsDue(&set->nhs_Oc[num], nHocNow(set)))
+        {
+            if(nOcStillOn(nch, num))
+            {
+                nHocHeld(&set->nhs_Oc[num]);
+            } else {
+                nOcPower(nch, num);
+            }
+        }
+    }
+    nHocArm(set);
+}
+/* \\\ */
+
 /* /// "nDeviceAnswers()" */
 /* TRUE when a device still answers at its address */
 static BOOL nDeviceAnswers(struct NepClassHubSS *nch, struct PsdDevice *pd)
@@ -735,7 +988,8 @@ void nHubssTask() {
                    the asynchronous arms in usbDoMethodA() raise the flag again
                    before they signal us. */
                 nch->nch_Settling = FALSE;
-                sigs = Wait(sigmask);
+                /* with the timer of the ports that wait for their power */
+                sigs = Wait(sigmask | nHocTimerSig(nch->nch_Oc));
                 nch->nch_Settling = TRUE;
             }
 
@@ -743,6 +997,8 @@ void nHubssTask() {
                 nHandleHubMethod(nch, nhm);
                 ReplyMsg((struct Message *) nhm);
             }
+
+            nOcDue(nch);
 
             if(nch->nch_DisablePort) {
                 for(num = 1; num <= nch->nch_NumPorts; num++) {
@@ -824,30 +1080,9 @@ void nHubssTask() {
                             uhhs.wHubChange = AROS_WORD2LE(uhhs.wHubChange);
                             if(!ioerr)
                             {
-                                if(uhhs.wHubStatus & UHSF_OVER_CURRENT)
+                                if(uhhs.wHubChange & UHSF_OVER_CURRENT)
                                 {
-                                    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                                   "Hub over-current situation detected! Unpowering ALL ports!");
-                                    for(num = 1; num <= nch->nch_NumPorts; num++)
-                                    {
-                                        psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_OTHER,
-                                                     USR_CLEAR_FEATURE, UFS_PORT_POWER, (ULONG) num);
-                                        ioerr = psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
-                                        if(ioerr)
-                                        {
-                                            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                                           "PORT_POWER for port %ld failed: %s (%ld)",
-                                                           num, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                                            KPRINTF(1, ("PORT_POWER for port %ld failed %ld!\n", num, ioerr));
-                                        }
-
-                                        psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_OTHER,
-                                                     USR_CLEAR_FEATURE, UFS_C_PORT_OVER_CURRENT, (ULONG) num);
-                                        psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
-                                    }
-                                    psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_DEVICE,
-                                                 USR_CLEAR_FEATURE, UFS_C_HUB_OVER_CURRENT, 0);
-                                    psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
+                                    nOcHubChange(nch, uhhs.wHubStatus);
                                 }
                                 if(uhhs.wHubChange & UHSF_LOCAL_POWER_LOST)
                                 {
@@ -914,32 +1149,9 @@ void nHubssTask() {
                                 if(!ioerr)
                                 {
                                     pd = (nch->nch_Downstream)[num-1];
-                                    if(uhps.wPortStatus & UPSF_PORT_OVER_CURRENT)
+                                    if(uhps.wPortChange & UPCF_C_PORT_OVER_CURRENT)
                                     {
-                                        if(pd)
-                                        {
-                                            psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
-                                            if(!devname) devname = devunknown;
-                                        } else {
-                                            devname = "a ghost";
-                                        }
-                                        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                                       "Over-current situation detected with %s at port %ld! Unpowering port!",
-                                                       devname, num);
-                                        psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_OTHER,
-                                                     USR_CLEAR_FEATURE, UFS_PORT_POWER, (ULONG) num);
-                                        ioerr = psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
-                                        if(ioerr)
-                                        {
-                                            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                                           "PORT_POWER for port %ld failed: %s (%ld)",
-                                                           num, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                                            KPRINTF(1, ("PORT_POWER for port %ld failed %ld!\n", num, ioerr));
-                                        }
-
-                                        psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_OTHER,
-                                                     USR_CLEAR_FEATURE, UFS_C_PORT_OVER_CURRENT, (ULONG) num);
-                                        psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
+                                        nOcPortChange(nch, num, uhps.wPortStatus);
                                     }
                                     if(uhps.wPortChange & (UPCF_C_PORT_LINK_STATE | UPCF_C_PORT_CONFIG_ERROR))
                                     {
@@ -1357,13 +1569,7 @@ struct NepClassHubSS * nAllocHub(void) {
                                                 KPRINTF(2, ("Powering up ports...\n\n"));
 
                                                 for(num = 1; num <= nch->nch_NumPorts; num++) {
-                                                    psdPipeSetup(nch->nch_EP0Pipe, URTF_CLASS|URTF_OTHER, USR_SET_FEATURE, UFS_PORT_POWER, (ULONG) num);
-                                                    ioerr = psdDoPipe(nch->nch_EP0Pipe, NULL, 0);
-
-                                                    if(ioerr) {
-                                                        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname, "PORT_POWER for port %ld failed: %s (%ld)", num, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
-                                                        KPRINTF(1, ("PORT_POWER for port %ld failed %ld!\n", num, ioerr));
-                                                    }
+                                                    nPowerPort(nch, num);
                                                 }
                                                 psdDelayMS((ULONG) nch->nch_PwrGoodTime + 15);
 
@@ -1481,6 +1687,7 @@ void nFreeHub(struct NepClassHubSS *nch) {
         }
     }
 
+    nHocFree(&nch->nch_Oc);
     KPRINTF(1, ("FreePipes\n"));
     psdFreePipe(nch->nch_EP1Pipe);
     psdFreePipe(nch->nch_EP0Pipe);

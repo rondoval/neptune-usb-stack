@@ -50,6 +50,8 @@ struct NepClassHub
     BOOL                nch_IsRootHub;    /* Is this a Root Hub? */
     BOOL                nch_CtxHardware;  /* HCD runs the context lifecycle ABI: no default-address phase, skip the address-0 lock */
     UBYTE               nch_PortChanges[4]; /* Buffer for port changes */
+    struct NepHubOcSet *nch_Oc;           /* Over-current states and their timer
+                                             (hub_overcurrent.h), from the first over-current on */
     struct PsdDevice  **nch_Downstream;   /* Pointer to array of down stream device pointers */
 };
 
