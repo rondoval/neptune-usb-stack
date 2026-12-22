@@ -79,6 +79,9 @@ Neptune in it, build the ROM again with this release.
   tripped. This concerns `hub.usbclass` and `hubss.usbclass`.
 * **`USBEject` logs the drives it offers only when their number changes,** where it added a line
   each time any USB device came, went or was bound to a class.
+* **A USB Attached SCSI (UAS) drive that is unplugged or loses power while it reads or writes no
+  longer hangs the hub it was on.** That hub saw no device plugged into any of its ports again
+  until a reboot. This concerns `massstorage.usbclass`.
 
 ## For class authors
 

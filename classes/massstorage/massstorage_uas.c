@@ -557,8 +557,35 @@ static void nUasKillAllTags(struct NepClassMS *ncm)
     }
 }
 
-/* The escalation: reset the device and rebuild the engine on fresh endpoint
-   contexts. Degrades (never wedges) when the stack cannot reset. */
+/**
+ * nUasReleaseQuarantined() - Release every quarantined tag, without a device reset.
+ * @ncm: the unit
+ *
+ * The pre-quarantine behaviour: the tags are reusable again, and the hazard of a stale Sense IU
+ * for one of them is accepted rather than wedging the unit for good.
+ */
+static void nUasReleaseQuarantined(struct NepClassMS *ncm)
+{
+    MS_FOREACH_TAG(ncm, ut)
+    {
+        if(ut->ut_State == UTS_QUARANTINE)
+        {
+            nUasReleaseTag(ut);
+        }
+    }
+}
+
+/**
+ * nUasEscalateReset() - Reset the device when task management failed, and rebuild the engine.
+ * @ncm: the unit
+ *
+ * The engine is rebuilt on fresh endpoint contexts.  It degrades, never wedges: without a reset
+ * (an HCD or library without the op, or a reset that failed) the quarantined tags are released
+ * instead, and so they are once the unit is stopping (ncm_DenyRequests), as the bulk-only
+ * recovery does.  The reset is the hub task's to do (psdResetDevice() asks it for a port reset),
+ * and a hub task that removes the device waits for this task to end: the release has sent its
+ * Ctrl-C, which ends the wait for the hub's answer, but the main loop has taken it by then.
+ */
 static void nUasEscalateReset(struct NepClassMS *ncm)
 {
     if(ncm->ncm_UasTMArmed)
@@ -570,6 +597,14 @@ static void nUasEscalateReset(struct NepClassMS *ncm)
 
     /* psdResetDevice's contract: the caller owns quiescing its own traffic */
     nUasKillAllTags(ncm);
+
+    if(ncm->ncm_DenyRequests)
+    {
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "UAS task management failed while the unit stops; releasing its tags.");
+        nUasReleaseQuarantined(ncm);
+        return;
+    }
 
     psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                    "UAS task management failed; resetting device.");
@@ -589,18 +624,9 @@ static void nUasEscalateReset(struct NepClassMS *ncm)
         return;
     }
 
-    /* No reset available (an HCD or library without the op) or it failed:
-       fall back to the pre-quarantine behaviour - release the tags and accept
-       the stale-Sense-IU hazard rather than wedging the unit for good. */
     psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                    "Device reset unavailable; releasing quarantined UAS tags.");
-    MS_FOREACH_TAG(ncm, ut)
-    {
-        if(ut->ut_State == UTS_QUARANTINE)
-        {
-            nUasReleaseTag(ut);
-        }
-    }
+    nUasReleaseQuarantined(ncm);
 }
 
 /* Send ABORT TASK for the first quarantined tag. One TMF at a time; further
