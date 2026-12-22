@@ -1,6 +1,6 @@
 """The code gates over the suite's C and the policy header, by the class suites' shared gates
 (neptune_class/clstest/gates.py): complexity, duplication, kernel-doc. The class files are not gated here:
-the suite does not compile them."""
+the suite compiles only a few of their functions."""
 from clstest import gates as shared
 
 from harness import build
@@ -10,7 +10,7 @@ ALLOW_LIST = build.TESTS / 'complexity-allow.txt'
 
 def sources():
     """Every C file the gates cover."""
-    return sorted(build.HOST.glob('*.[ch]')) + [build.HEADER]
+    return sorted(build.HOST.rglob('*.[ch]')) + [build.HEADER]
 
 
 GATES = shared.CodeGates(sources, ALLOW_LIST)

@@ -43,6 +43,7 @@ struct NepClassHub
     ULONG               nch_Removable;    /* Bitmask for device removable */
     ULONG               nch_PowerCycle;   /* Bitmask of devices to powercycle */
     ULONG               nch_DisablePort;  /* Bitmask of devices to disable */
+    ULONG               nch_PortReadFailing; /* Bitmask of ports whose status read fails (nNotePortRead()) */
     BOOL                nch_IsSSHalf;     /* Own hub is the USB3/SS half of a physical hub */
     UBYTE              *nch_ContainerId;  /* Own BOS Container ID (16 bytes, library-owned) or NULL */
     BOOL                nch_ClassScan;    /* Flag to cause class scan */

@@ -625,32 +625,70 @@ static LONG nReadPortStatus(struct NepClassHub *nch, UWORD port, struct UsbPortS
 }
 /* \\\ */
 
+/* /// "nNotePortRead()" */
+/**
+ * nNotePortRead() - Log a port's status reads going wrong and coming right, once each.
+ * @nch:   the hub
+ * @port:  the port, 1 to nch_NumPorts
+ * @ioerr: how its status read ended: 0, or the error
+ *
+ * A port whose read failed is read again at each report of it (nTakePortChange()), as long as the
+ * hub does not answer: only the first failure of such a run goes into the log, and the read that
+ * ends it.
+ */
+static void nNotePortRead(struct NepClassHub *nch, UWORD port, LONG ioerr)
+{
+    ULONG bit = 1UL<<port;
+    BOOL failing = (nch->nch_PortReadFailing & bit) ? TRUE : FALSE;
+
+    if(ioerr && (!failing))
+    {
+        nch->nch_PortReadFailing |= bit;
+        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                       "Could not read the status of port %ld: %s (%ld). Trying again when the hub reports it.",
+                       (ULONG) port, psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
+    }
+    else if((!ioerr) && failing)
+    {
+        nch->nch_PortReadFailing &= ~bit;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                       "The status of port %ld can be read again.", (ULONG) port);
+    }
+}
+/* \\\ */
+
 /* /// "nTakePortChange()" */
-/* Read what changed at a port, acknowledge it, and say what the port is like now */
+/**
+ * nTakePortChange() - Read what changed at a port, acknowledge it, and say what the port is like now.
+ * @nch:  the hub
+ * @port: the port, 1 to nch_NumPorts
+ * @uhps: the port's status and changes
+ *
+ * A read that fails acknowledges nothing: the hub reports the port again as long as a change of it
+ * is unacknowledged (USB 2.0 11.12.4, USB 3.2 10.13.4), and that report is the retry.
+ *
+ * Return: 0, or how the read failed; then @uhps says nothing about the port
+ */
 static LONG nTakePortChange(struct NepClassHub *nch, UWORD port, struct UsbPortStatus *uhps)
 {
     struct UsbPortStatus now;
     LONG ioerr = nReadPortStatus(nch, port, uhps);
 
-    if(ioerr == UHIOERR_TIMEOUT)
+    nNotePortRead(nch, port, ioerr);
+    if(ioerr)
     {
-        /* a live hub that did not answer within the pipe's 1s NAK timeout is a
-           real transfer failure, not a disconnect: assume every change is
-           pending */
-        uhps->wPortStatus = 0;
-        uhps->wPortChange = 0xffff;
-        return(0);
+        return(ioerr);
     }
     nClearPortStatus(nch, port);
     /* A device that came or went between the read and the clear has lost its
        change bit to the clear, and the hub will not report it again: the status
        has to be one from after the clear. */
-    if((!ioerr) && (uhps->wPortChange & UPCF_C_PORT_CONNECTION) &&
+    if((uhps->wPortChange & UPCF_C_PORT_CONNECTION) &&
        (!nReadPortStatus(nch, port, &now)))
     {
         uhps->wPortStatus = now.wPortStatus;
     }
-    return(ioerr);
+    return(0);
 }
 /* \\\ */
 

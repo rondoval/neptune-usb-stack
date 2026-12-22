@@ -84,6 +84,13 @@ Neptune in it, build the ROM again with this release.
   over-current each time it gets power" when the wait reaches a minute, where it added a line at
   every change the hub reported: about 400 a minute on a Raspberry Pi 5 whose USB power limit had
   tripped. This concerns `hub.usbclass` and `hubss.usbclass`.
+* **A hub that is slow to say what changed at one of its ports no longer loses the device on it.**
+  A USB 2.0 hub dropped the device as unplugged, and it could stay gone until it was plugged in
+  again; a USB 3 hub set it up again from scratch, so a drive on it went away and came back. Both
+  logged an over-current that had not happened. A read of the port that failed in another way
+  cleared what had changed unseen, which could miss a device being plugged in. Now the port is
+  read again the next time the hub reports it, and the USB log says once that its status could
+  not be read, and once when it can be again. This concerns `hub.usbclass` and `hubss.usbclass`.
 * **`USBEject` logs the drives it offers only when their number changes,** where it added a line
   each time any USB device came, went or was bound to a class.
 * **A USB Attached SCSI (UAS) drive that is unplugged or loses power while it reads or writes no

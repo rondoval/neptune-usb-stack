@@ -1,8 +1,9 @@
 # hub tests
 
-The host suite of the over-current policy that `hub.usbclass` and `hubss.usbclass` share,
-`classes/hub_overcurrent.h`: when a port that over-current switched off gets its power back, and
-which of its trips go into the USB log. No Amiga is needed.
+The host suite of `hub.usbclass` and `hubss.usbclass`. It covers the over-current policy the two
+share, `classes/hub_overcurrent.h`: when a port that over-current switched off gets its power back,
+and which of its trips go into the USB log. It also covers how each class reads and acknowledges
+what changed at a port. No Amiga is needed.
 
 ```sh
 classes/hub/tests/run.sh host               # every tier below
@@ -24,8 +25,17 @@ milliseconds, turned into E-clock ticks at the script's rate (a PAL Amiga's by d
 `harness/policy.py` wraps the program for the tests, and `flap()` plays a device that trips its port
 a moment after each power-on.
 
-The class files are not compiled: they read the port status, switch the power and run the timer,
-and that part is tested on hardware.
+`host/ports/ports.c` is the port runner. It is built once for each class, with the class file's
+folds that read and acknowledge a port's status, `nTakePortChange()` and the folds it calls, by the
+shared whitebox build (`clstest/whitebox.py`) and its models. `host/ports/<class>/binding.h` names
+the class's binding. The runner plays the hub's control pipe: each GET_PORT_STATUS takes the
+script's next answer, a status or a failure, and each CLEAR_FEATURE succeeds. It prints the
+requests, what `nTakePortChange()` returns and the class's log lines. `harness/ports.py` wraps the
+program, and every test of the tier runs for both classes. The folds take the policy header without
+its timer part.
+
+The rest of the class files is not compiled: switching the power, running the timer and acting on
+a change are tested on hardware.
 
 `run.sh rev <commit>` runs the suite on the tree as it was at a commit, with today's tests.
 `run.sh rev <from>..<to>` runs it at `<from>` and at each commit after it that changes the class,
@@ -36,4 +46,5 @@ and lists the tests each commit makes pass or fail (`clstest/revision.py`).
 | Folder | Marker | What |
 |---|---|---|
 | `unit/test_policy.py` | `unit` | the first trip, the waits doubling to a minute at both E-clock rates, what is logged, a new run after 10 s of power, a port held at its time, the earliest due port, the hub's own run, and a property over any run of trips |
-| `unit/test_code_gates.py` | `gates` | complexity at most 10, no duplicated block, kernel-doc on every function; over the runner and the policy header |
+| `unit/test_ports.py` | `ports` | for each class: a status read that fails (timeout, NAK timeout, stall) acknowledges nothing; a run of failures logged once at its start and once at its end, a new run after a read that works, each port's run apart; a change read is acknowledged at its port; a connection change comes back with the status read after the clear |
+| `unit/test_code_gates.py` | `gates` | complexity at most 10, no duplicated block, kernel-doc on every function; over the runners and the policy header |
