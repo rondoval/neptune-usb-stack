@@ -3733,7 +3733,11 @@ static BOOL pClearFailedByUnplug(struct PsdDevice *pd, LONG ioerr)
    pCtxDoOpOnDevice() does.  The caller holds pd_ClearLock and a pipe of its
    own on the device, so the psdFreePipe() here cannot collect the device.
    Without a port or a pipe the mark goes all the same: the transfer goes out,
-   and a halt that still stands is marked again at its completion. */
+   and a halt that still stands is marked again at its completion.  A clear
+   that works is logged once per run of halts (pd_EpHaltLogged): an endpoint
+   that stalls every read, such as a Bulk-Only bridge's with no command sent,
+   would otherwise add a line to the log, which has no limit, for every
+   read. */
 static void pClearEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
 {
     struct MsgPort *mp = CreateMsgPort();
@@ -3741,6 +3745,7 @@ static void pClearEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
     LONG epnum = (LONG) PDEPHALT_EPNUM(bit);
     UWORD isin = (UWORD) PDEPHALT_ISIN(bit);
     LONG ioerr = UHIOERR_OUTOFMEMORY;
+    BOOL logged;
 
     if(pp) {
         psdSetAttrs(PGA_PIPE, pp,
@@ -3757,10 +3762,17 @@ static void pClearEpHalt(struct PsdBase *ps, struct PsdDevice *pd, UWORD bit)
     }
 
     if(!ioerr) {
-        psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                       "Endpoint %ld %s of %s (%s) was halted; cleared it.",
-                       epnum, isin ? "in" : "out", pd->pd_ProductStr,
-                       pStallOwnerName(pd, (UWORD) epnum, isin));
+        Forbid();
+        logged = (pd->pd_EpHaltLogged >> bit) & 1;
+        pd->pd_EpHaltLogged |= 1UL << bit;
+        Permit();
+        if(!logged) {
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "Endpoint %ld %s of %s (%s) was halted; cleared it. "
+                           "Halts that follow are not logged until it works again.",
+                           epnum, isin ? "in" : "out", pd->pd_ProductStr,
+                           pStallOwnerName(pd, (UWORD) epnum, isin));
+        }
         return;
     }
     if(ioerr == UHIOERR_TIMEOUT) {
@@ -6667,6 +6679,8 @@ static void pClearHaltBeforeTransfer(struct PsdPipe *pp, struct PsdBase *ps)
  * so it does not land under them.  EP0 protocol stalls
  * clear themselves on the next SETUP and iso endpoints have no halt state, so
  * both stay out; so do root hubs (HCD-emulated endpoints).
+ * A transfer that completes without an error ends the endpoint's run of
+ * halts: the next halt is logged again (pd_EpHaltLogged).
  * Non-blocking: runs on whatever task delivers the completion. */
 static void pMarkStalledPipe(struct PsdPipe *pp, struct PsdBase *ps)
 {
@@ -6676,6 +6690,16 @@ static void pMarkStalledPipe(struct PsdPipe *pp, struct PsdBase *ps)
     BOOL halted = (ioerr == UHIOERR_STALL) || (ioerr == UHIOERR_BABBLE) ||
                   (ioerr == UHIOERR_XACTERROR) || (ioerr == UHIOERR_SPLITERROR);
 
+    if(!ioerr && pep && pd->pd_EpHaltLogged) {
+        ULONG mask = PDEPHALT_MASK(pep->pep_EPNum, pep->pep_Direction);
+
+        if(pd->pd_EpHaltLogged & mask) {
+            Forbid();
+            pd->pd_EpHaltLogged &= ~mask;
+            Permit();
+        }
+        return;
+    }
     if(!halted || !pep || pp->pp_AbortPipe) {
         return;
     }

@@ -65,6 +65,10 @@ Neptune in it, build the ROM again with this release.
   switch to pause, where it lost packets in fast downloads. The network port built into a
   Raspberry Pi 3B+ uses the board's own address under Emu68, where it got a made-up one. Not yet
   tested with Neptune: we have no such adapter.
+* **A USB device that halts one of its endpoints on every transfer adds one line to the USB log,**
+  "Endpoint ... was halted; cleared it.", where it added one per transfer without end: a USB disk
+  adapter read through `usbraw.device` with no command sent added one every 20 ms. The line comes
+  again once a transfer to that endpoint has worked.
 
 ## For class authors
 

@@ -505,6 +505,13 @@ struct PsdDevice
                                              unlocked.  Portability: that peek assumes one CPU
                                              (an aligned ULONG load cannot tear) - SMP wants an
                                              atomic load. */
+    ULONG               pd_EpHaltLogged;  /* Endpoints whose run of halts has its line in the log
+                                             (pClearEpHalt), bits as pd_EpHaltMask: an endpoint
+                                             that halts on every transfer gets one line, not one
+                                             per clear.  Set with that line, dropped by a transfer
+                                             to the endpoint that completes without an error
+                                             (pMarkStalledPipe).  Writes under Forbid(), as
+                                             pd_EpHaltMask's. */
     struct SignalSemaphore pd_ClearLock;  /* Held while a CLEAR_FEATURE(ENDPOINT_HALT) of the library
                                              or of psdClearEndpointHalt() is on the wire, until it has
                                              completed: a task submitting to a marked endpoint
