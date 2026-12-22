@@ -125,6 +125,8 @@ jobs:
             tests: classes/arosx/tests
           - suite: bootkeyboard
             tests: classes/bootkeyboard/tests
+          - suite: hub
+            tests: classes/hub/tests
           - suite: rawwrap
             tests: classes/rawwrap/tests
           - suite: neptune.library
