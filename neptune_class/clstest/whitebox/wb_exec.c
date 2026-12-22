@@ -43,6 +43,7 @@ static ULONG pendingSignals;
 static ULONG allocatedSignals = SYSTEM_SIGNALS;
 static struct Task classTask;
 static ULONG wakeups;
+static ULONG forbidCount;
 static jmp_buf *rebootJump;
 static struct List devices;
 static struct List softInts;
@@ -405,6 +406,10 @@ VOID Insert(struct List *list, struct Node *node, struct Node *pred)
  */
 VOID Remove(struct Node *node)
 {
+    if(wbHooks()->wh_Removing)
+    {
+        wbHooks()->wh_Removing(node);
+    }
     node->ln_Pred->ln_Succ = node->ln_Succ;
     node->ln_Succ->ln_Pred = node->ln_Pred;
 }
@@ -447,17 +452,47 @@ VOID Enqueue(struct List *list, struct Node *node)
 }
 
 /**
- * Forbid() - Stop task switching: with one task, nothing to do.
+ * Forbid() - Stop task switching: with one task, nothing to stop; counted for wbForbidden().
  */
 VOID Forbid(VOID)
 {
+    forbidCount++;
 }
 
 /**
- * Permit() - Allow task switching again: with one task, nothing to do.
+ * Permit() - Allow task switching again, once as often as Forbid() stopped it.
+ *
+ * A Permit() with no Forbid() before it is a fault.
  */
 VOID Permit(VOID)
 {
+    if(!forbidCount)
+    {
+        wbFault("Permit() without a Forbid()");
+        return;
+    }
+    forbidCount--;
+}
+
+/**
+ * wbForbidden() - Whether the task runs inside Forbid(): no other task could run now.
+ *
+ * Return: TRUE between a Forbid() and its Permit()
+ */
+BOOL wbForbidden(void)
+{
+    return forbidCount > 0;
+}
+
+/**
+ * wbTaskEnded() - The task's function has returned: its Forbid() ends with it, as Exec ends it.
+ *
+ * A task that ends inside Forbid(), so its code stays until it is gone, is no
+ * fault; the next task the runner starts runs from no Forbid().
+ */
+void wbTaskEnded(void)
+{
+    forbidCount = 0;
 }
 
 /**
@@ -558,6 +593,10 @@ VOID ReplyMsg(struct Message *message)
  */
 VOID CopyMem(CONST_APTR source, APTR dest, ULONG size)
 {
+    if(wbHooks()->wh_Copying)
+    {
+        wbHooks()->wh_Copying(dest, size);
+    }
     memmove(dest, source, size);
 }
 

@@ -12,8 +12,10 @@
  * device's side of the bus.
  *
  * There is one task, the class's: Forbid() and Permit() have nothing to
- * exclude, and a signal is for that task whatever task it names. Everything
- * the models see goes to stdout, one line per event, for the suite to read.
+ * exclude, but the model counts them, so a runner can check that the task
+ * edits what other tasks also edit only inside them; a signal is for that
+ * task whatever task it names. Everything the models see goes to stdout, one
+ * line per event, for the suite to read.
  */
 
 #include "common.h"
@@ -37,16 +39,20 @@
 
 /**
  * struct WbHooks - What the runner does when a fold reaches outside itself.
- * @wh_Step:    Wait() found none of the signals it waits for: play the next
- *              step of the script; FALSE when the script is over
- * @wh_Replied: ReplyMsg() is about to move this message; NULL for nothing
- * @wh_Sent:    psdSendPipe() has armed this pipe; NULL for nothing
+ * @wh_Step:     Wait() found none of the signals it waits for: play the next
+ *               step of the script; FALSE when the script is over
+ * @wh_Replied:  ReplyMsg() is about to move this message; NULL for nothing
+ * @wh_Sent:     psdSendPipe() has armed this pipe; NULL for nothing
+ * @wh_Removing: Remove() is about to unlink this node; NULL for nothing
+ * @wh_Copying:  CopyMem() is about to write these octets; NULL for nothing
  */
 struct WbHooks
 {
     BOOL (*wh_Step)(void);
     void (*wh_Replied)(struct Message *message);
     void (*wh_Sent)(struct PsdPipe *pipe);
+    void (*wh_Removing)(struct Node *node);
+    void (*wh_Copying)(APTR dest, ULONG size);
 };
 
 /**
@@ -143,6 +149,8 @@ void wbCheckReleased(void);
 void wbSetReboot(jmp_buf *jump);
 void wbLowMemory(void);
 struct Task *wbTask(void);
+BOOL wbForbidden(void);
+void wbTaskEnded(void);
 void wbAddDevice(struct WbDevice *device, const char *name, void (*beginio)(struct IORequest *request));
 void wbInitPort(struct MsgPort *port, UBYTE flags);
 BOOL wbInList(const struct List *list, const struct Node *node);
