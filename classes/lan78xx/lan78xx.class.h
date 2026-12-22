@@ -64,6 +64,7 @@ struct NepEthDevBase {
 struct OpenWaiter {
     struct MinNode ow_Node;
     struct Task *ow_Task;
+    ULONG ow_SigMask;             /* the signal it waits on, its own */
 };
 
 #define ID_ABOUT 0x55555555

@@ -1551,7 +1551,8 @@ static BOOL lan78xx_pick_interface(struct NepClassEth *ncp)
     return (FALSE);
 }
 
-/* Release a devOpen() that waits for the station address. */
+/* Release every devOpen() that waits for the station address, each by its
+ * own signal (nWaitHwReady()). */
 static void lan78xx_hw_ready(struct NepClassEth *ncp)
 {
     struct OpenWaiter *ow;
@@ -1560,7 +1561,7 @@ static void lan78xx_hw_ready(struct NepClassEth *ncp)
     ncp->ncp_HwReady = TRUE;
     for (ow = (struct OpenWaiter *)ncp->ncp_OpenWaiters.mlh_Head; ow->ow_Node.mln_Succ;
          ow = (struct OpenWaiter *)ow->ow_Node.mln_Succ)
-        Signal(ow->ow_Task, SIGF_SINGLE);
+        Signal(ow->ow_Task, ow->ow_SigMask);
     ETH_UNLOCK(ncp);
 }
 

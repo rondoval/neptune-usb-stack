@@ -43,6 +43,14 @@ Neptune in it, build the ROM again with this release.
   `cdceth.usbclass`; an ASIX network adapter by `asixeth.usbclass` when `rawwrap.usbclass` is set
   to bind vendor-specific interfaces; an eGalax touch screen by `egalaxtouch.usbclass` where
   `bootmouse.usbclass` took it.
+* **USB network adapters with a Microchip LAN7800 or LAN7801 chip** (`lan78xx.usbclass`): a
+  program that opens one just after it is plugged in gets its real address, not an empty one;
+  requests sent to an adapter that has been unplugged are answered where they hung; an address
+  the TCP/IP stack sets is the one the adapter receives on; programs that ask are told when the
+  cable is plugged in or pulled, and get the speed the link runs at; the adapter asks the network
+  switch to pause, where it lost packets in fast downloads. The network port built into a
+  Raspberry Pi 3B+ uses the board's own address under Emu68, where it got a made-up one. Not yet
+  tested with Neptune: we have no such adapter.
 
 ## For class authors
 

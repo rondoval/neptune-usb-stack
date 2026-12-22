@@ -37,6 +37,43 @@ DEVBASETYPEPTR devInit(DEVBASETYPEPTR base asm("d0"), BPTR seglist asm("a0"), st
 #undef UtilityBase
 #define UtilityBase base->np_UtilityBase
 
+/* Bound but not initialised yet, a unit's MAC is still zero: wait until
+ * nInitHardware() is done. The opener waits on a signal of its own, not
+ * SIGF_SINGLE: ObtainSemaphore() waits on that one, and a second
+ * lan78xx_hw_ready() may signal a waiter that has woken already. FALSE if
+ * the task has no signal free. */
+static BOOL nWaitHwReady(struct NepClassEth *ncp)
+{
+    struct OpenWaiter ow;
+    BYTE sigbit;
+
+    ETH_LOCK(ncp);
+    if (ncp->ncp_HwReady) {
+        ETH_UNLOCK(ncp);
+        return (TRUE);
+    }
+    ETH_UNLOCK(ncp);
+    if ((sigbit = AllocSignal(-1)) < 0)
+        return (FALSE);
+
+    ow.ow_Task = FindTask(NULL);
+    ow.ow_SigMask = 1UL << sigbit;
+    ETH_LOCK(ncp);
+    while (!ncp->ncp_HwReady) {
+        AddTail((struct List *)&ncp->ncp_OpenWaiters, (struct Node *)&ow.ow_Node);
+        ETH_UNLOCK(ncp);
+        Wait(ow.ow_SigMask);
+        ETH_LOCK(ncp);
+        Remove((struct Node *)&ow.ow_Node);
+    }
+    ETH_UNLOCK(ncp);
+
+    /* a late second signal goes with the bit */
+    SetSignal(0, ow.ow_SigMask);
+    FreeSignal(sigbit);
+    return (TRUE);
+}
+
 DEVBASETYPEPTR (devOpen)(struct IOSana2Req * ioreq asm("a1"), ULONG unit asm("d0"), ULONG flags asm("d1"), struct NepEthDevBase * base asm("a6"))
 {
 
@@ -89,24 +126,12 @@ DEVBASETYPEPTR (devOpen)(struct IOSana2Req * ioreq asm("a1"), ULONG unit asm("d0
                 ioreq->ios2_Req.io_Error = IOERR_OPENFAIL;
             KPRINTF(20, ("devOpen: could not open unit!\n"));
             KPRINTF(1, ("devOpen: no matching unit %lu found for %s\n", unit, DEVNAME));
+        } else if (!nWaitHwReady(ncp)) {
+            KPRINTF(20, ("devOpen: no free signal to wait for unit %lu\n", unit));
         } else {
-            /* Bound but not initialised yet: the MAC is still zero. */
-            {
-                struct OpenWaiter ow;
-
-                ow.ow_Task = FindTask(NULL);
-                ETH_LOCK(ncp);
-                while (!ncp->ncp_HwReady) {
-                    SetSignal(0, SIGF_SINGLE);
-                    AddTail((struct List *)&ncp->ncp_OpenWaiters, (struct Node *)&ow.ow_Node);
-                    ETH_UNLOCK(ncp);
-                    Wait(SIGF_SINGLE);
-                    ETH_LOCK(ncp);
-                    Remove((struct Node *)&ow.ow_Node);
-                }
-                ncp->ncp_OpenFlags |= flags;
-                ETH_UNLOCK(ncp);
-            }
+            ETH_LOCK(ncp);
+            ncp->ncp_OpenFlags |= flags;
+            ETH_UNLOCK(ncp);
 
             /* Got taglist? (don't fail if not available!) */
             taglist = (struct TagItem *)ioreq->ios2_BufferManagement;
