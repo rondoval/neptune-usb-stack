@@ -655,8 +655,7 @@ static void nInWorked(struct NepClassRawWrap *ncp)
  * the drain never sees the transfer. The request it read into directly gets
  * IOERR_ABORTED here, unless the read queue still holds it (read-on-request
  * fills the queue's head in place): then whoever flushes the queue replies
- * it, once. Membership decides, not the buffer mode, which the prefs can
- * change while the transfer is in flight.
+ * it, once.
  */
 static void nStopRead(struct NepClassRawWrap *ncp)
 {
@@ -752,7 +751,7 @@ void nRawWrapTask()
                 else if(pp == ncp->ncp_EPInPipe)
                 {
                     ncp->ncp_ShortPktRead = FALSE;
-                    switch(ncp->ncp_CDC->cdc_InBufferMode)
+                    switch(ncp->ncp_BufMode)
                     {
                         case BUFMODE_NO:
                             if((ioreq = ncp->ncp_ReadPending))
@@ -836,7 +835,7 @@ void nRawWrapTask()
                     ncp->ncp_ReadPending = NULL;
                 }
             }
-            if((ncp->ncp_CDC->cdc_InBufferMode == BUFMODE_READAHEAD) &&
+            if((ncp->ncp_BufMode == BUFMODE_READAHEAD) &&
                (!(ncp->ncp_DenyRequests || ncp->ncp_ReadPending)))
             {
                 psdSendPipe(ncp->ncp_EPInPipe, &ncp->ncp_ReadBuffer[ncp->ncp_RBufWOffset], ncp->ncp_RBufChunk);
@@ -922,7 +921,7 @@ void nRawWrapTask()
                         break;
                 }
             }
-            switch(ncp->ncp_CDC->cdc_InBufferMode)
+            switch(ncp->ncp_BufMode)
             {
                 case BUFMODE_NO:
                     ioreq = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
@@ -992,7 +991,7 @@ void nRawWrapTask()
                             ioreq = (struct IOStdReq *) ncp->ncp_ReadQueue.lh_Head;
                             ncp->ncp_ShortPktRead = FALSE;
                         } else {
-                            if(ncp->ncp_CDC->cdc_InBufferMode == BUFMODE_READONREQ)
+                            if(ncp->ncp_BufMode == BUFMODE_READONREQ)
                             {
                                 if(len >= ncp->ncp_EPInMaxPktSize)
                                 {
@@ -1107,6 +1106,9 @@ struct NepClassRawWrap * nAllocRawWrap(void)
 
         ncp->ncp_ReadPending = NULL;
         ncp->ncp_WritePending = NULL;
+        /* The prefs change the setting at any time; the binding keeps the mode it began in, as it
+           keeps the ring's size and the NAK timeouts: the drain reads a transfer as its mode sent it */
+        ncp->ncp_BufMode = ncp->ncp_CDC->cdc_InBufferMode;
         /* The unit outlives its bindings: a run of failures of the last one is not this one's */
         ncp->ncp_InFailures = 0;
         /* A read into the buffer takes whole packets: a shorter one fails with

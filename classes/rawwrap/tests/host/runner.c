@@ -25,6 +25,9 @@
  *   device <n>            the device has n more octets to send
  *   fail <error> <count>  the next <count> IN transfers end in the error:
  *                         stall, naktimeout, or its number
+ *   prefs <name> <value>  a setting of "set" changed while the unit is bound,
+ *                         as the prefs GUI writes it into the binding's
+ *                         settings
  *   unbind                the binding goes away: CTRL-C to the task, as
  *                         the end of the script also does
  *   bind                  right after an unbind: the device is bound again
@@ -91,6 +94,8 @@ static BOOL streamBroken;
 static BOOL unbound;
 static char pushedLine[LINE_SIZE];
 static BOOL linePushed;
+
+static BOOL configure(const char *name, const char *value);
 
 /**
  * commandName() - Name a command, for a "reply" line.
@@ -376,6 +381,7 @@ static BOOL command(const char *line)
         { "flush", CMD_FLUSH }, { "reset", CMD_RESET }, { "clear", CMD_CLEAR }
     };
     char word[32];
+    char value[32];
     unsigned long number;
 
     if(sscanf(line, "read %lu", &number) == 1)
@@ -394,6 +400,10 @@ static BOOL command(const char *line)
     if(sscanf(line, "fail %31s %lu", word, &number) == 2)
     {
         return failWith(word, (ULONG) number);
+    }
+    if(sscanf(line, "prefs %31s %31s", word, value) == 2)
+    {
+        return configure(word, value);
     }
     for(ULONG i = 0; i < sizeof(plain) / sizeof(plain[0]); i++)
     {
@@ -453,7 +463,7 @@ static BOOL step(void)
 }
 
 /**
- * configure() - Carry out "set": one of the binding's settings.
+ * configure() - Carry out "set" or "prefs": one of the binding's settings.
  * @name:  the setting
  * @value: its value
  *
