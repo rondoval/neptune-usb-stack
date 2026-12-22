@@ -43,3 +43,13 @@ def test_without_a_buffer_each_failed_read_ends_in_an_error_and_the_run_logs_twi
     assert [reply.error for reply in run.replies()] == [IOERR_BADLENGTH] * 50 + [0]
     assert run.reply(50).actual == 10
     assert len(run.logs()) == 2
+
+
+@pytest.mark.unit
+def test_a_new_binding_counts_its_own_run_of_failures(unit):
+    run = unit.run('fail stall 5', 'unbind', 'bind', 'fail stall 3', 'device 10', 'read 10',
+                   settings=READ_AHEAD)
+    assert run.logs() == ['RawWrap receive failed: error 4 (4)',
+                          'RawWrap receive failed: error 4 (4)',
+                          'RawWrap receive failed 3 times in a row, now works again.']
+    assert run.streamed() == 10

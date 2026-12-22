@@ -1107,6 +1107,8 @@ struct NepClassRawWrap * nAllocRawWrap(void)
 
         ncp->ncp_ReadPending = NULL;
         ncp->ncp_WritePending = NULL;
+        /* The unit outlives its bindings: a run of failures of the last one is not this one's */
+        ncp->ncp_InFailures = 0;
         /* A read into the buffer takes whole packets: a shorter one fails with
            babble when the device sends a full packet (512 bytes at high speed).
            The ring keeps room for one such read past its write offset, plus the

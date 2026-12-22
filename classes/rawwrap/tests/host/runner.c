@@ -27,6 +27,11 @@
  *                         stall, naktimeout, or its number
  *   unbind                the binding goes away: CTRL-C to the task, as
  *                         the end of the script also does
+ *   bind                  right after an unbind: the device is bound again
+ *                         once the task has ended, to the unit the class
+ *                         kept for it, as it does for the same device and
+ *                         interface, with the same settings; a client then
+ *                         opens the unit again
  * Between script lines the bus runs first: an OUT transfer ends at once, an
  * IN transfer takes the next failure, or what the device has to send.
  *
@@ -546,7 +551,38 @@ static BOOL readSettings(void)
 }
 
 /**
+ * rebind() - After the task has ended: whether the script binds the unit again.
+ *
+ * A binding the class keeps the unit for starts the task on the unit as the
+ * last one left it; the runner's bus and clients carry on.
+ *
+ * Return: TRUE for a "bind" line, FALSE at the script's end; any other line
+ * ends the run with 2
+ */
+static BOOL rebind(void)
+{
+    char line[LINE_SIZE];
+
+    if(!nextLine(line))
+    {
+        return FALSE;
+    }
+    if(strcmp(line, "bind"))
+    {
+        fprintf(stderr, "runner: \"%s\" with no binding: only bind may follow unbind\n", line);
+        exit(2);
+    }
+    unbound = FALSE;
+    ncp->ncp_ReadySigTask = wbTask();
+    /* devOpen() lets requests in again, which the last task's end shut out */
+    ncp->ncp_DenyRequests = FALSE;
+    return TRUE;
+}
+
+/**
  * main() - Bind, run the class's task over the script on stdin, and check what it left behind.
+ *
+ * Each binding of the script runs the task once, and gives back all it took.
  *
  * Return: 0, or 2 for a script line the runner does not know
  */
@@ -559,7 +595,12 @@ int main(void)
         return 2;
     }
     wbSetHooks(&hooks);
-    nRawWrapTask();
+    do
+    {
+        nRawWrapTask();
+        wbCheckReleased();
+    }
+    while(rebind());
     for(ULONG i = 0; i < requestCount; i++)
     {
         if(!requests[i]->rq_Replied)
@@ -569,7 +610,6 @@ int main(void)
         free(requests[i]->rq_IO.io_Data);
         free(requests[i]);
     }
-    wbCheckReleased();
     wbOut("stream %u", streamRead);
     wbOut("end");
     free(ncp);
