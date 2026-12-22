@@ -163,8 +163,8 @@ configure_file("${PROJECT_SOURCE_DIR}/dist/ReadMe.in" "${PROJECT_BINARY_DIR}/Rea
 install(FILES "${PROJECT_BINARY_DIR}/ReadMe" DESTINATION .)
 
 # Licensing in the drawer root: LICENSE is the full AROS Public License text;
-# LEGAL records the primary license + third-party attributions (lan78xx ISC, the
-# mounter submodule, the GPL NeptuneUSB icon). The whole stack is one license, so a
+# LEGAL records the primary license + third-party attributions (lan78xx ISC, smsc95xx
+# BSD, the mounter submodule, the GPL NeptuneUSB icon). The whole stack is one license, so a
 # single pair of files at the root suffices (no per-component summary needed).
 install(FILES ${PROJECT_SOURCE_DIR}/LICENSE
               ${PROJECT_SOURCE_DIR}/LEGAL

@@ -12,6 +12,13 @@ Neptune in it, build the ROM again with this release.
   sticks and triggers. The Series controllers' Share button is not read, they do not rumble, and
   the Xbox Wireless Adapter is not supported. Not tested yet.
 
+## SMSC LAN95xx network adapters
+
+* **USB network adapters with an SMSC (now Microchip) LAN95xx chip work** through the new
+  `smsc95xx.usbclass`, which hands them to the TCP/IP stack as `usbsmsc95xx.device`: the LAN9500
+  and LAN9500A, LAN9505 and LAN9505A, LAN9512, LAN9514, LAN9530, LAN9730 and LAN89530. Not tested
+  yet.
+
 ## Bug fixes
 
 * **USB tethering (RNDIS, as Android phones offer it) no longer corrupts memory** when full-size
