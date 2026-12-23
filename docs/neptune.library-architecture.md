@@ -321,13 +321,16 @@ has allocated, placed (parent, port, speed) and reset, or in `psdEnumerateHardwa
    budget.
 
 - **Configured during enumeration**, deliberately: some devices misbehave unconfigured, and an
-  unconfigured device may draw only 100 mA. `psdSetDeviceConfig` disarms link power, puts each
-  interface of the configuration at alternate 0 (the device's default, USB 2.0 9.6.5), has the
-  backend replace the device's endpoints with the configuration's (`CONFIGURE_ENDPOINTS` with
-  `UHCD_CEF_REPLACE`; `DECONFIGURE` for configuration 0), sends the wire `SET_CONFIGURATION` and,
-  when the device refuses it, gives the backend the endpoints of the configuration it stays in. It
-  then arms remote wake when power saving is on, corrects the self-powered bit from `GET_STATUS`,
-  and arms link power (§5.10).
+  unconfigured device may draw only 100 mA. `psdSetDeviceConfig` disarms link power, has the
+  backend replace the device's endpoints with those of the configuration's interfaces at alternate 0
+  (the device's default, USB 2.0 9.6.5; `CONFIGURE_ENDPOINTS` with `UHCD_CEF_REPLACE`, `DECONFIGURE`
+  for configuration 0) and sends the wire `SET_CONFIGURATION`. Only once the device took it are the
+  alternates 0 the current ones in the tree: when the controller or the device refuses, the tree
+  still says what the device is at, and after the device's refusal the backend gets those endpoints
+  back. When that fails too, the device is unconfigured (the backend, configuration 0 on the wire
+  and the tree), so that the three agree and no endpoint holds bandwidth for nothing. It then arms
+  remote wake when power saving is on, corrects the self-powered bit from `GET_STATUS`, and arms
+  link power (§5.10).
 - **A hub's endpoints come last** on a context backend. The controller takes a hub's hub fields (hub
   bit, port count, TT think time, multi-TT) only from the slot's first Configure Endpoint (xHCI
   4.5.2), and they come from the hub descriptor, which a hub need answer only once it is configured

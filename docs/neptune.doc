@@ -2495,6 +2495,10 @@ psdClearEndpointHalt
         Locks the device for writing and wakes it if it is asleep. If you
         wait for a task that calls this, wait with psdBorrowLocksWait().
 
+        Since version 6.6, this does not switch an interface that is not in
+        the device's current configuration and returns FALSE, unless pp is
+        NULL.
+
    SEE ALSO
         psdGetAttrs(), psdBorrowLocksWait()
 
@@ -2583,7 +2587,9 @@ psdClearEndpointHalt
         alternate setting 0 afterwards, as the device is, also when cfgnum
         is the current configuration. A device that refuses the
         configuration stays in the one it was in, and the driver gets that
-        one's endpoints back. A cfgnum of 0 works with such a driver too.
+        one's endpoints back. If the driver cannot restore them, the device
+        is left unconfigured (DA_CurrConfig is 0). A cfgnum of 0 works with
+        such a driver too.
 
    SEE ALSO
         psdGetAttrs(), psdBorrowLocksWait()

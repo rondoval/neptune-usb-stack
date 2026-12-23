@@ -121,8 +121,11 @@ Neptune in it, build the ROM again with this release.
   the hooks of a handler that was freed. Calling `psdStopRTIso()` first, as every class in Neptune
   does, is still the way to stop a stream.
 * **`psdSetDeviceConfig()` puts every interface of the configuration at its alternate setting 0,**
-  as the device does, also when the configuration is the current one. When the device refuses the
-  configuration, the controller gets the endpoints of the configuration it stays in back.
+  as the device does, also when the configuration is the current one. When the device or the
+  controller refuses the configuration, the device keeps its configuration and its interfaces
+  their alternate settings. Transfers in flight may still be aborted. When `xhci.device` 6.x cannot
+  restore the old endpoints after a refusal by the device, the device is left unconfigured.
+  `psdSetAltInterface()` no longer switches an interface that is not in the current configuration.
   `psdSetDeviceConfig(pp, 0)` unconfigures the device on `xhci.device` 6.x, where it failed.
 * **`UCCA_Priority` ranks a class across the whole device.** The class scan offers a device to the
   classes one priority at a time: every unbound interface, in every configuration, then the device

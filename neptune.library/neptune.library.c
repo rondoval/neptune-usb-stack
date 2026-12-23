@@ -2126,6 +2126,15 @@ BOOL (psdSetAltInterface)(struct PsdPipe * pp asm("a1"), struct PsdInterface * p
         psdUnlockDevice(pd);
         return(TRUE);
     }
+    if(pp && (pc->pc_CfgNum != pd->pd_CurrCfg)) {
+        /* the device has no such interface now, and the controller would
+           reserve bandwidth for it */
+        psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                       "Cannot set interface %ld to alt %ld: configuration %ld of '%s' is not the current one.",
+                       ifnum, altnum, (ULONG) pc->pc_CfgNum, pd->pd_ProductStr);
+        psdUnlockDevice(pd);
+        return(FALSE);
+    }
     KPRINTF(1, ("really setting interface...\n"));
     BOOL endpointsDeferred = (pd->pd_Flags & PDFF_ENDPOINTSDEFERRED) ? TRUE : FALSE;
     /* the device's endpoints change: link power management is off meanwhile */
@@ -2773,7 +2782,7 @@ static LONG pLegacyUpdateEp0MaxPacket(struct PsdBase *ps, struct PsdPipe *pp)
     return(0);
 }
 
-static LONG pLegacyConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum)
+static LONG pLegacyConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum, BOOL defaults)
 {
     /* implicit on the legacy edge: the HCD infers endpoints per transfer */
     return(0);
@@ -3055,6 +3064,27 @@ static struct PsdConfig *pFindConfig(struct PsdDevice *pd, UWORD cfgnum)
 }
 
 /**
+ * pDefaultAlternate - the setting an interface has once its configuration is set
+ * @curif: the interface's current alternate, in pc_Interfaces
+ *
+ * That is always alternate 0 (USB 2.0 9.1.1.5, 9.6.5).
+ *
+ * Return: alternate 0; curif for an interface described without one.
+ */
+static struct PsdInterface *pDefaultAlternate(struct PsdInterface *curif)
+{
+    struct PsdInterface *altif = (struct PsdInterface *) curif->pif_AlterIfs.lh_Head;
+
+    while(curif->pif_Alternate && altif->pif_Node.ln_Succ) {
+        if(!altif->pif_Alternate) {
+            return(altif);
+        }
+        altif = (struct PsdInterface *) altif->pif_Node.ln_Succ;
+    }
+    return(curif);
+}
+
+/**
  * pForgetInterfaceTokens - forget the HCD's tokens and streams of an alternate's endpoints
  * @pif: the alternate setting
  *
@@ -3139,20 +3169,22 @@ static LONG pContextDeconfigure(struct PsdBase *ps, struct PsdPipe *pp)
  * @ps: library base
  * @pp: an EP0 pipe of the device
  * @cfgnum: the configuration value; 0 for none
+ * @defaults: TRUE for the endpoints of each interface's alternate 0, FALSE
+ *            for those of its current alternate
  *
  * The backend's half of a SET_CONFIGURATION: the HCD drops every endpoint
  * the device has (UHCD_CEF_REPLACE), those of the configuration before
- * included, and adds those of the current alternate of each of cfgnum's
- * interfaces. A failed op leaves the HCD's endpoints as they were, and their
- * tokens with them.
+ * included, and adds those of each of cfgnum's interfaces. A failed op leaves
+ * the HCD's endpoints as they were, and their tokens with them.
  *
  * Return: 0 or the UHIOERR_#? the op failed with; UHIOERR_BADPARAMS for a
  * configuration the device does not have.
  */
-static LONG pContextConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum)
+static LONG pContextConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum, BOOL defaults)
 {
     struct PsdDevice *pd = pp->pp_Device;
     struct PsdConfig *pc;
+    struct PsdInterface *curif;
     struct PsdInterface *pif;
     struct PsdEndpoint *pep;
     struct UhcdEndpointDesc *eds;
@@ -3167,11 +3199,10 @@ static LONG pContextConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, U
         return(UHIOERR_BADPARAMS);
     }
 
-    /* the currently selected alternate of each interface heads pc_Interfaces */
-    for(pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-        pif->pif_Node.ln_Succ;
-        pif = (struct PsdInterface *) pif->pif_Node.ln_Succ) {
-        cnt += pif->pif_NumEPs;
+    for(curif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
+        curif->pif_Node.ln_Succ;
+        curif = (struct PsdInterface *) curif->pif_Node.ln_Succ) {
+        cnt += (defaults ? pDefaultAlternate(curif) : curif)->pif_NumEPs;
     }
 
     eds = NULL;
@@ -3180,9 +3211,10 @@ static LONG pContextConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, U
             return(UHIOERR_OUTOFMEMORY);
         }
         cnt = 0;
-        for(pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-            pif->pif_Node.ln_Succ;
-            pif = (struct PsdInterface *) pif->pif_Node.ln_Succ) {
+        for(curif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
+            curif->pif_Node.ln_Succ;
+            curif = (struct PsdInterface *) curif->pif_Node.ln_Succ) {
+            pif = defaults ? pDefaultAlternate(curif) : curif;
             for(pep = (struct PsdEndpoint *) pif->pif_EPs.lh_Head;
                 pep->pep_Node.ln_Succ;
                 pep = (struct PsdEndpoint *) pep->pep_Node.ln_Succ) {
@@ -3207,9 +3239,10 @@ static LONG pContextConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, U
            deterministic walk as the fill above */
         pForgetEndpointTokens(pd);
         cnt = 0;
-        for(pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
-            pif->pif_Node.ln_Succ;
-            pif = (struct PsdInterface *) pif->pif_Node.ln_Succ) {
+        for(curif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
+            curif->pif_Node.ln_Succ;
+            curif = (struct PsdInterface *) curif->pif_Node.ln_Succ) {
+            pif = defaults ? pDefaultAlternate(curif) : curif;
             for(pep = (struct PsdEndpoint *) pif->pif_EPs.lh_Head;
                 pep->pep_Node.ln_Succ;
                 pep = (struct PsdEndpoint *) pep->pep_Node.ln_Succ) {
@@ -4216,12 +4249,13 @@ static BOOL pEndpointsWaitForHub(struct PsdDevice *pd)
     return((pd->pd_Hardware->phw_ContextBackend && (pd->pd_DevClass == HUB_CLASSCODE)) ? TRUE : FALSE);
 }
 
-/* The backend builds the endpoints of configuration cfgnum's current
-   alternates (context HCDs: Configure Endpoint; legacy: no-op). */
-static BOOL pConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum)
+/* The backend builds the endpoints of configuration cfgnum's interfaces, at
+   alternate 0 with defaults TRUE, else at their current alternates (context
+   HCDs: Configure Endpoint; legacy: no-op). */
+static BOOL pConfigureEndpoints(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum, BOOL defaults)
 {
     struct PsdDevice *pd = pp->pp_Device;
-    LONG ioerr = pd->pd_Hardware->phw_HCDOps->hop_ConfigureEndpoints(ps, pp, cfgnum);
+    LONG ioerr = pd->pd_Hardware->phw_HCDOps->hop_ConfigureEndpoints(ps, pp, cfgnum, defaults);
 
     if(ioerr) {
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
@@ -4240,7 +4274,7 @@ static BOOL pConfigureHubEndpoints(struct PsdBase *ps, struct PsdPipe *pp)
     struct PsdDevice *pd = pp->pp_Device;
 
     pd->pd_Hardware->phw_HCDOps->hop_UpdateHub(ps, pd);
-    if(!pConfigureEndpoints(ps, pp, pd->pd_CurrCfg)) {
+    if(!pConfigureEndpoints(ps, pp, pd->pd_CurrCfg, FALSE)) {
         return(FALSE);
     }
     pd->pd_Flags &= ~PDFF_ENDPOINTSDEFERRED;
@@ -4600,10 +4634,9 @@ LONG (psdSetAttrsA)(ULONG type asm("d0"), APTR psdstruct asm("a0"), struct TagIt
  * @ps: library base
  * @pc: the configuration
  *
- * Configuring a device sets its interfaces to their defaults (USB 2.0
- * 9.1.1.5), and an interface's default setting is always alternate 0 (9.6.5),
- * also when the configuration is the one the device is in already. An
- * interface described without an alternate 0 keeps its current one.
+ * For a device that has just taken the configuration, also when it is the one
+ * it was in already. An interface described without an alternate 0 keeps its
+ * current one.
  */
 static void pResetAlternates(struct PsdBase *ps, struct PsdConfig *pc)
 {
@@ -4614,14 +4647,10 @@ static void pResetAlternates(struct PsdBase *ps, struct PsdConfig *pc)
     while(curif->pif_Node.ln_Succ) {
         /* taken first: alternate 0 takes curif's place in the list */
         struct PsdInterface *next = (struct PsdInterface *) curif->pif_Node.ln_Succ;
-        struct PsdInterface *altif = (struct PsdInterface *) curif->pif_AlterIfs.lh_Head;
+        struct PsdInterface *altif = pDefaultAlternate(curif);
 
-        while(curif->pif_Alternate && altif->pif_Node.ln_Succ) {
-            if(!altif->pif_Alternate) {
-                pMakeAlternateCurrent(ps, curif, altif);
-                break;
-            }
-            altif = (struct PsdInterface *) altif->pif_Node.ln_Succ;
+        if(altif != curif) {
+            pMakeAlternateCurrent(ps, curif, altif);
         }
         curif = next;
     }
@@ -4640,9 +4669,12 @@ static void pResetAlternates(struct PsdBase *ps, struct PsdConfig *pc)
  *           reset has taken link power management off the device
  *
  * The backend builds the endpoints first, then SET_CONFIGURATION goes on the
- * wire. A device that refuses it stays in the configuration it was in, and
- * the backend gets that one's endpoints back. The interfaces of cfgnum stay
- * at alternate 0 then.
+ * wire. A device that refuses it stays in the configuration and at the
+ * alternates it was in, and the backend gets their endpoints back. So the
+ * interfaces of cfgnum go to alternate 0 here only once the device took it.
+ * When the backend cannot go back either, the device is unconfigured: the
+ * backend, the device and pd_CurrCfg then agree again, and the endpoints of
+ * the refused configuration hold no bandwidth.
  *
  * Return: TRUE if the device took the configuration.
  */
@@ -4657,16 +4689,13 @@ static BOOL pSetDeviceConfig(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnu
 
     if(!restore) {
         pLinkPowerOff(ps, pd, pp);
-        if((pc = pFindConfig(pd, cfgnum))) {
-            pResetAlternates(ps, pc);
-        }
     }
 
     /* backend builds the endpoint set first (context HCDs: Configure Endpoint;
        legacy: no-op) - the wire SET_CONFIGURATION follows. A hub's endpoints
        come after it instead (pEndpointsWaitForHub). */
     BOOL deferEndpoints = pEndpointsWaitForHub(pd);
-    if((!deferEndpoints) && (!pConfigureEndpoints(ps, pp, cfgnum))) {
+    if((!deferEndpoints) && (!pConfigureEndpoints(ps, pp, cfgnum, !restore))) {
         if(!restore) {
             pLinkPowerOn(ps, pd, pp);
         }
@@ -4678,6 +4707,9 @@ static BOOL pSetDeviceConfig(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnu
     ioerr = psdDoPipe(pp, NULL, 0);
     if(!ioerr) {
         pd->pd_CurrCfg = cfgnum;
+        if((!restore) && (pc = pFindConfig(pd, cfgnum))) {
+            pResetAlternates(ps, pc);
+        }
         if(deferEndpoints) {
             pd->pd_Flags |= PDFF_ENDPOINTSDEFERRED;
         }
@@ -4688,9 +4720,17 @@ static BOOL pSetDeviceConfig(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnu
                                 pd->pd_Hardware->phw_DevName, pd->pd_Hardware->phw_Unit, (ULONG)pd->pd_DevAddr,
                                 psdNumToStr(NTS_IOERR, ioerr, "unknown"), ioerr);
         KPRINTF(15, ("SET_CONFIGURATION failed %ld!\n", ioerr));
-        if(!deferEndpoints) {
-            /* the backend back to the configuration the device stays in */
-            pConfigureEndpoints(ps, pp, pd->pd_CurrCfg);
+        /* the backend back to the configuration the device stays in; with
+           restore it has those endpoints already */
+        if((!deferEndpoints) && (!restore) && (!pConfigureEndpoints(ps, pp, pd->pd_CurrCfg, FALSE))) {
+            psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
+                           "Could not go back to configuration %ld of '%s': unconfiguring it.",
+                           (ULONG) pd->pd_CurrCfg, pd->pd_ProductStr);
+            pd->pd_CurrCfg = 0;
+            pConfigureEndpoints(ps, pp, pd->pd_CurrCfg, FALSE);
+            psdPipeSetup(pp, URTF_STANDARD|URTF_DEVICE,
+                         USR_SET_CONFIGURATION, pd->pd_CurrCfg, 0);
+            psdDoPipe(pp, NULL, 0);
         }
     }
     // update direct link
@@ -12277,15 +12317,15 @@ void pDeviceTask()
 
 /* /// "pIsBound()" */
 /* TRUE when a class has the device, or an interface of its current
-   configuration.  Called with the base lock held. */
-static BOOL pIsBound(struct PsdDevice *pd)
+   configuration, pc.  Called with the base lock held. */
+static BOOL pIsBound(struct PsdDevice *pd, struct PsdConfig *pc)
 {
     struct PsdInterface *pif;
 
     if(pd->pd_DevBinding) {
         return TRUE;
     }
-    pif = (struct PsdInterface *) pd->pd_CurrentConfig->pc_Interfaces.lh_Head;
+    pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
     while(pif->pif_Node.ln_Succ) {
         if(pif->pif_IfBinding) {
             return TRUE;
@@ -12457,17 +12497,20 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
             struct PsdInterface *pif;
             BOOL doit = TRUE;
             IPTR suspendable;
+            /* read once: the device is not locked, and a configuration
+               switch in another task may leave it with none */
+            struct PsdConfig *pc = pd->pd_CurrentConfig;
 
             /* PDFF_CONFIGURED is set at descriptor parse; a failed
                SET_CONFIGURATION still leaves pd_CurrentConfig NULL */
-            if((pd->pd_DevClass == HUB_CLASSCODE) || (!pd->pd_CurrentConfig) ||
+            if((pd->pd_DevClass == HUB_CLASSCODE) || (!pc) ||
                ((pd->pd_Flags & (PDFF_CONFIGURED|PDFF_DEAD|PDFF_SUSPENDED|PDFF_APPBINDING|PDFF_DELEXPUNGE)) != PDFF_CONFIGURED)) {
                 continue;
             }
             if(pd->pd_NotifyCfg.ntc_NoAutoSuspend) {
                 continue; /* the user pinned this one awake */
             }
-            if(!pIsBound(pd)) {
+            if(!pIsBound(pd, pc)) {
                 continue; /* no class has taken it: see above */
             }
             if(pd->pd_Releasing) {
@@ -12482,7 +12525,7 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
                ((ps->ps_ActivityClock - pd->pd_LastActivity) <= ps->ps_GlobalCfg->pgc_SuspendTimeout)) {
                 continue;
             }
-            if(!((pd->pd_CurrentConfig->pc_Attr & USCAF_REMOTE_WAKEUP) && ps->ps_GlobalCfg->pgc_ForceSuspend)) {
+            if(!((pc->pc_Attr & USCAF_REMOTE_WAKEUP) && ps->ps_GlobalCfg->pgc_ForceSuspend)) {
                 if(pd->pd_DevBinding && ((puc = pd->pd_ClsBinding))) {
                     suspendable = 0;
                     usbGetAttrs(UGA_CLASS, NULL, UCCA_SupportsSuspend, &suspendable, TAG_END);
@@ -12490,7 +12533,7 @@ static void pIdleSuspendSweep(struct PsdBase *ps)
                         doit = FALSE;
                     }
                 }
-                pif = (struct PsdInterface *) pd->pd_CurrentConfig->pc_Interfaces.lh_Head;
+                pif = (struct PsdInterface *) pc->pc_Interfaces.lh_Head;
                 while(pif->pif_Node.ln_Succ) {
                     if(pif->pif_IfBinding && ((puc = pif->pif_ClsBinding))) {
                         suspendable = 0;

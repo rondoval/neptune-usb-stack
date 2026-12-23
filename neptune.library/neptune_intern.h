@@ -343,8 +343,9 @@ struct PsdHCDOps
     LONG (*hop_UpdateEp0MaxPacket)(struct PsdBase *ps, struct PsdPipe *pp);
     /* Called before the wire SET_CONFIGURATION for cfgnum; for a hub on a
        context backend after it, once the hub facts are known
-       (pEndpointsWaitForHub). Builds the current alternates' endpoints. */
-    LONG (*hop_ConfigureEndpoints)(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum);
+       (pEndpointsWaitForHub). Builds the endpoints of each interface's
+       alternate 0 with defaults TRUE, else of its current alternate. */
+    LONG (*hop_ConfigureEndpoints)(struct PsdBase *ps, struct PsdPipe *pp, UWORD cfgnum, BOOL defaults);
     /* Called before the wire SET_INTERFACE selecting pif in place of curif,
        the alternate of the same interface that is in force - and again with
        the two swapped when that request fails, to take the switch back.
