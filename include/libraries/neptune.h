@@ -347,6 +347,7 @@
 #define EHMB_DEVSUSPENDED 0x0e /* Param1 = pd */
 #define EHMB_DEVRESUMED   0x0f /* Param1 = pd */
 #define EHMB_DEVRECOVERY  0x10 /* Param1 = pd, identity only; Param2 = struct PsdDevRecovery * */
+#define EHMB_OVERCURRENT  0x11 /* Param1 = the hub's pd; Param2 = struct PsdOverCurrent * */
 
 /* EHMB_DEVRECOVERY is sent once for every dead or overdrawn device the stack
    handles (after EHMB_DEVICEDEAD / EHMB_DEVICELOWPW): what it did about it,
@@ -357,6 +358,13 @@
 #define EHRA_NONE         0 /* nothing done: the device needs attention */
 #define EHRA_POWERCYCLE   1 /* port power-cycled */
 #define EHRA_DISABLE      2 /* port disabled */
+
+/* EHMB_OVERCURRENT is sent by the hub classes when a hub reports that it has
+   switched a port, or all its ports, off for an over-current, once per line in
+   the error log: at the first trip and when the trips keep coming. This is
+   what the hub measured; EHMB_DEVICELOWPW is what the descriptors add up to. */
+#define POCF_REPEATS      0x0001 /* it trips each time it gets power */
+#define POCF_NOPOPUP      0x0002 /* the device at the port has DA_InhibitPopup set, and is no hub (hubs have it by default) */
 
 #define PDRF_DEAD         0x0001 /* the device stopped responding */
 #define PDRF_LOWPOWER     0x0002 /* the device draws more than its port supplies */
@@ -377,6 +385,7 @@
 #define EHMF_DEVSUSPENDED (1L<<EHMB_DEVSUSPENDED)
 #define EHMF_DEVRESUMED   (1L<<EHMB_DEVRESUMED)
 #define EHMF_DEVRECOVERY  (1L<<EHMB_DEVRECOVERY)
+#define EHMF_OVERCURRENT  (1L<<EHMB_OVERCURRENT)
 
 /* Configuration stuff */
 
@@ -566,6 +575,16 @@ struct PsdDevRecovery
     ULONG pdr_Action;                     /* EHRA_* */
     UWORD pdr_Flags;                      /* PDRF_*: what was wrong with the device */
     UBYTE pdr_ProductName[2];             /* its product name, NUL-terminated, as long as it needs */
+};
+
+/* Param2 of EHMB_OVERCURRENT. The sender's own, copied by psdSendEvent() into
+   each note, where it is valid until the note is replied: the device may be
+   gone by the time the note is read, as its port has no power. */
+struct PsdOverCurrent
+{
+    UWORD poc_Port;                       /* the hub's port, or 0 for all of them */
+    UWORD poc_Flags;                      /* POCF_* */
+    UBYTE poc_ProductName[128];           /* the device at the port, NUL-terminated, or empty */
 };
 
 #if defined(__GNUC__)

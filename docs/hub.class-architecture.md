@@ -175,8 +175,8 @@ stateDiagram-v2
 
 When EP1 completes, the task reads the change bitmap:
 
-- **Hub bit:** over-current unpowers all ports; a local-power change flips the hub between self-
-  and bus-powered and recalculates the stack's power budget.
+- **Hub bit:** the hub's own over-current is handled as a port's below, for all ports; a local-power
+  change flips the hub between self- and bus-powered and recalculates the stack's power budget.
 - **Port bits:** read and acknowledge the port's changes (`nTakePortChange`), then act on each one.
   After a connection change the status is read once more, behind the acknowledge (rule 10):
   - **disconnect:** free the device, send `EHMB_REMDEVICE`, clear the slot. A port that reads
@@ -187,7 +187,9 @@ When EP1 completes, the task reads the change bitmap:
   - **suspend change:** a remote wake-up resumes the device's bindings, under the device's lock, as
     a resume of it may be waiting for this very task (core doc §5.9); a port parked behind the
     stack's back is mirrored into the device's suspended flag;
-  - **over-current:** unpower that port.
+  - **over-current:** the hub has switched the port off. Log it, send `EHMB_OVERCURRENT`, which the
+    notifier shows, and give the port its power back once the over-current ends
+    (`classes/hub_overcurrent.h`: how long it waits, and which trips are told).
 - **EP1 timeout:** the hub itself is gone. The task marks its device disconnected and stops. On the
   way out it reports every child as disconnected without asking the hub anything (rule 5), then
   frees them.

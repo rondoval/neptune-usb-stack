@@ -791,9 +791,11 @@ flowchart TD
 
 **Events.** A subscriber registers a port and a mask (`psdAddEventHandler`); `psdSendEvent` puts a
 note to each matching port. Replies go to a `PA_IGNORE` port and are freed lazily at the next send.
-The sixteen event types cover hardware, devices, classes, bindings and error messages being added
+The seventeen event types cover hardware, devices, classes, bindings and error messages being added
 or removed, settings changes, a device turning dead, low-power, suspended or resumed, and the
-stack's handling of a dead or overdrawn one (`EHMB_DEVRECOVERY`). The
+stack's handling of a dead or overdrawn one (`EHMB_DEVRECOVERY`), and an over-current a hub reports
+(`EHMB_OVERCURRENT`, sent by the hub classes; `psdSendEvent` copies its `struct PsdOverCurrent` into
+each note, because the device at the port may be gone by the time the note is read). The
 hardware-, device- and class-removal events are sent just before the object is freed, so it is
 gone by the time a note is read: their parameter is an address for identity only (`neptune.h`).
 
@@ -813,7 +815,11 @@ needs MUI and datatypes, and exits when the last popup kind is switched off. It 
 per-device actions and plays the attach and detach sounds. It takes dead and overdrawn devices
 from `EHMB_DEVRECOVERY` alone, so each gets one popup, built from the note: a recovered device's
 says what was done, has no port buttons and outlives the device; one left alone offers Disable
-and Power-cycle Port, if it has a port.
+and Power-cycle Port, if it has a port. An over-current gets its popup from `EHMB_OVERCURRENT`, under
+the same settings as a dead device. Ports often share one power limit, so one device can switch off
+several, on other hubs too: they are lines of one message, which names no culprit, and a second message
+is for ports that keep tripping. It has no port buttons and outlives the devices (`pOverCurrentBox`).
+It ignores the close delay and stays until the user closes it: a USB mouse may have lost its power too.
 
 ### 5.14 Teardown
 

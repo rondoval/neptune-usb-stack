@@ -1,10 +1,10 @@
 /* hub_overcurrent.h - when a port of hub.usbclass or hubss.usbclass gets power back after an
- * over-current, which of its over-currents the log hears of, and the timer that brings the power
- * back.
+ * over-current, which of its over-currents the log hears of, the timer that brings the power back,
+ * and the event that tells the rest of the stack.
  *
- * Included after the class header and <proto/timer.h>: the timer part calls exec and timer.device.
- * NHOC_POLICY_ONLY leaves it out (the host test). The classes read the status, switch the power
- * and log.
+ * Included after the class header, <proto/neptune.h> and <proto/timer.h>: the timer part calls exec
+ * and timer.device, the event neptune.library. NHOC_POLICY_ONLY leaves both out (the host test).
+ * The classes read the status, switch the power and log.
  *
  * Over-current switches a port off (USB 2.0 11.12.5, USB 3.2 10.13.5); the port gets power back
  * once the over-current ends. A device that draws too much as soon as it has power trips the port
@@ -348,6 +348,40 @@ static inline BOOL nHocTimerBack(struct NepHubOcSet *set)
     WaitIO((struct IORequest *) set->nhs_TimerIO);
     set->nhs_TimerSent = FALSE;
     return TRUE;
+}
+
+/**
+ * nHocSendEvent() - Tell the stack's event handlers of an over-current that goes into the log.
+ * @ps: neptune.library
+ * @hub: the hub
+ * @port: the port, or 0 for the hub's own over-current
+ * @pd: the device at the port, or NULL
+ * @what: NHOC_LOG_TRIP or NHOC_LOG_REPEATS
+ *
+ * The device's name goes with the event: its port has no power, so the hub task may free it before
+ * a handler looks.
+ */
+static inline void nHocSendEvent(struct Library *ps, struct PsdDevice *hub, UWORD port, struct PsdDevice *pd,
+                                 UBYTE what)
+{
+    struct PsdOverCurrent poc;
+    STRPTR devname = NULL;
+    IPTR nopopup = FALSE;
+    IPTR devclass = 0;
+
+    if(pd)
+    {
+        psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, DA_InhibitPopup, &nopopup,
+                    DA_Class, &devclass, TAG_END);
+    }
+    if(devclass == HUB_CLASSCODE)
+    {
+        nopopup = FALSE; /* every hub has it set unless the user clears it */
+    }
+    poc.poc_Port = port;
+    poc.poc_Flags = ((what == NHOC_LOG_REPEATS) ? POCF_REPEATS : 0) | (nopopup ? POCF_NOPOPUP : 0);
+    psdSafeRawDoFmt(poc.poc_ProductName, sizeof(poc.poc_ProductName), (STRPTR) "%s", devname ? devname : (STRPTR) "");
+    psdSendEvent(EHMB_OVERCURRENT, hub, &poc);
 }
 
 #endif /* NHOC_POLICY_ONLY */

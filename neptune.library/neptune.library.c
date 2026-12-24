@@ -9681,7 +9681,10 @@ static void pSendEventWithData(struct PsdBase *ps, ULONG ehmt, APTR param1, APTR
 /* /// "psdSendEvent()" */
 void (psdSendEvent)(ULONG ehmt asm("d0"), APTR param1 asm("a0"), APTR param2 asm("a1"), struct PsdBase * ps asm("a6"))
 {
-    pSendEventWithData(ps, ehmt, param1, param2, NULL, 0);
+    /* its Param2 is the sender's, and may be gone before a note is read */
+    BOOL copy = (ehmt == EHMB_OVERCURRENT) && param2;
+
+    pSendEventWithData(ps, ehmt, param1, param2, copy ? param2 : NULL, copy ? sizeof(struct PsdOverCurrent) : 0);
 }
 /* \\\ */
 

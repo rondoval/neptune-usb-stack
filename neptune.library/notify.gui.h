@@ -16,7 +16,12 @@ struct PsdNotifyGadgets
     struct timeval      pog_TimeoutTime;  /* time at which the thing destroys itself */
     BOOL                pog_ShowMe;       /* popup window? */
     BOOL                pog_WaitBinding;  /* wait for class scan finished before popping up */
+    UWORD               pog_OverCurrent;  /* POGOC_*: a message about over-currents */
 };
+
+/* pog_OverCurrent */
+#define POGOC_TRIP    1 /* ports that a hub switched off */
+#define POGOC_REPEATS 2 /* ports that trip each time they get power */
 
 struct PsdNotifySound
 {
@@ -27,6 +32,7 @@ struct PsdNotifySound
 void pNotifyGUITaskCleanup(struct PsdBase *ps);
 void pEventHandler(struct PsdBase *ps);
 void pFreeNotifyGadgets(struct PsdBase *ps, struct PsdNotifyGadgets *pog);
+void pStartCloseDelay(struct PsdBase *ps, struct PsdNotifyGadgets *pog);
 struct PsdNotifyGadgets * pAllocNotifyGadgets(struct PsdBase *ps, STRPTR body, STRPTR *gad);
 STRPTR pBindingsString(struct PsdBase *ps, struct PsdDevice *pd);
 ULONG pCheckConfigurable(struct PsdBase *ps, struct PsdDevice *pd);

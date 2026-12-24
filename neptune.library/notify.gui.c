@@ -127,7 +127,7 @@ void pNotifyGUITask()
         return;
     }
 
-    ntf->nt_EventHandler = psdAddEventHandler(ntf->nt_MsgPort, EHMF_ADDDEVICE|EHMF_REMDEVICE|EHMF_ADDBINDING|EHMF_CONFIGCHG|EHMF_DEVRECOVERY);
+    ntf->nt_EventHandler = psdAddEventHandler(ntf->nt_MsgPort, EHMF_ADDDEVICE|EHMF_REMDEVICE|EHMF_ADDBINDING|EHMF_CONFIGCHG|EHMF_DEVRECOVERY|EHMF_OVERCURRENT);
     if(!ntf->nt_EventHandler)
     {
         KPRINTF(10, ("Couldn't add EventHandler.\n"));
@@ -780,6 +780,96 @@ struct PsdNotifyGadgets * pGenerateAddBox(struct PsdBase * ps, struct PsdDevice 
 }
 /* \\\ */
 
+/* /// "pOverCurrentBox()" */
+/* The popup for the over-currents that hubs report (EHMB_OVERCURRENT). Ports often
+   share one power limit, so one device that draws too much switches several off
+   at once, those of other hubs too: they are lines of one message, which names
+   no culprit, as no hub tells. A second message is for ports that keep tripping.
+   Both stay until the user closes them (pStartCloseDelay()).
+   It outlives the devices, which go away as their ports lose power, and offers
+   no port buttons: the hub class gives the ports their power back. Under the
+   PBase read lock. Returns TRUE if there is a popup to show. */
+static BOOL pOverCurrentBox(struct PsdBase * ps, struct PsdDevice *hub, struct PsdOverCurrent *poc)
+{
+    struct PsdNotify *ntf = &ps->ps_Notify;
+    struct PsdNotifyGadgets *pog;
+    UWORD kind = (poc->poc_Flags & POCF_REPEATS) ? POGOC_REPEATS : POGOC_TRIP;
+    STRPTR hubname = (STRPTR) "a hub";
+    STRPTR oldbody = NULL;
+    STRPTR line;
+    STRPTR body;
+    STRPTR gads[4] = { NULL, NULL, NULL, "OK" };
+
+    if((ps->ps_GlobalCfg->pgc_PopupDeviceNew < PGCP_ERROR) && (!ps->ps_GlobalCfg->pgc_PopupDeviceDeath))
+    {
+        return(FALSE);
+    }
+    if(poc->poc_Flags & POCF_NOPOPUP)
+    {
+        return(FALSE);
+    }
+    /* not the hub's ntc_InhibitPopup: every hub has it set unless the user clears it */
+    if(pIsDeviceStillValid(ps, hub) && hub->pd_ProductStr)
+    {
+        hubname = hub->pd_ProductStr;
+    }
+
+    if(!poc->poc_Port)
+    {
+        line = psdCopyStrFmt("\nall ports of %s", hubname);
+    }
+    else if(poc->poc_ProductName[0])
+    {
+        line = psdCopyStrFmt("\nport %ld of %s: \33b%s\33n", (ULONG) poc->poc_Port, hubname, poc->poc_ProductName);
+    } else {
+        line = psdCopyStrFmt("\nport %ld of %s", (ULONG) poc->poc_Port, hubname);
+    }
+    if(!line)
+    {
+        return(FALSE);
+    }
+
+    pog = (struct PsdNotifyGadgets *) ntf->nt_GadgetList.lh_Head;
+    while(pog->pog_Node.ln_Succ && (pog->pog_OverCurrent != kind))
+    {
+        pog = (struct PsdNotifyGadgets *) pog->pog_Node.ln_Succ;
+    }
+    if(pog->pog_Node.ln_Succ)
+    {
+        /* the message is up: add the port, unless it is there */
+        get(pog->pog_BodyObj, MUIA_Text_Contents, &oldbody);
+        if(!strstr(oldbody, line) && (body = psdCopyStrFmt("%s%s", oldbody, line)))
+        {
+            set(pog->pog_BodyObj, MUIA_Text_Contents, body);
+            psdFreeVec(body);
+        }
+        psdFreeVec(line);
+        return(TRUE);
+    }
+
+    body = psdCopyStrFmt("\33bWARNING: USB OVER-CURRENT!\33n\n\n%s\n%s",
+                         (kind == POGOC_REPEATS) ?
+                         "Too much power is drawn each time these ports\nget power. They get it back once a minute:" :
+                         "Too much power was drawn. These ports were\nswitched off, and get power again when that ends:", line);
+    psdFreeVec(line);
+    if(!body)
+    {
+        return(FALSE);
+    }
+    pog = pAllocNotifyGadgets(ps, body, gads);
+    psdFreeVec(body);
+    if(!pog)
+    {
+        return(FALSE);
+    }
+    pog->pog_OverCurrent = kind;
+    pStartCloseDelay(ps, pog);
+    DoMethod(pog->pog_GadgetObj[3], MUIM_Notify, MUIA_Pressed, FALSE,
+             ntf->nt_AppObj, 5, MUIM_Application_PushMethod, ntf->nt_NotifyObj, 2, MUIM_DevNotify_RemInfo, pog);
+    return(TRUE);
+}
+/* \\\ */
+
 /* /// "pEventHandler()" */
 void pEventHandler(struct PsdBase * ps)
 {
@@ -930,6 +1020,15 @@ void pEventHandler(struct PsdBase * ps)
                 DoMethod(pog->pog_GadgetObj[3], MUIM_Notify, MUIA_Pressed, FALSE,
                          ntf->nt_AppObj, 5, MUIM_Application_PushMethod, ntf->nt_NotifyObj, 2, MUIM_DevNotify_RemInfo, pog);
                 ntf->nt_OpenRequest = TRUE;
+                break;
+            }
+
+            case EHMB_OVERCURRENT:
+            {
+                if(pOverCurrentBox(ps, (struct PsdDevice *) pen->pen_Param1, (struct PsdOverCurrent *) pen->pen_Param2))
+                {
+                    ntf->nt_OpenRequest = TRUE;
+                }
                 break;
             }
 
@@ -1313,6 +1412,24 @@ void pDisableDevicePopup(struct PsdBase * ps, struct PsdDevice *pd)
 }
 /* \\\ */
 
+/* /// "pStartCloseDelay()" */
+/* Start the time after which a message closes itself: a day if it is not to.
+   One about over-currents is not to: a USB mouse may have lost its power as well,
+   and then nobody can press "Hold on" in time. */
+void pStartCloseDelay(struct PsdBase * ps, struct PsdNotifyGadgets *pog)
+{
+    struct PsdNotify *ntf = &ps->ps_Notify;
+
+    CurrentTime((ULONG *)&pog->pog_TimeoutTime.tv_secs, (ULONG *)&pog->pog_TimeoutTime.tv_micro);
+    if(ps->ps_GlobalCfg->pgc_PopupCloseDelay && (!ntf->nt_Sticky) && (!pog->pog_OverCurrent))
+    {
+        pog->pog_TimeoutTime.tv_secs += ps->ps_GlobalCfg->pgc_PopupCloseDelay;
+    } else {
+        pog->pog_TimeoutTime.tv_secs += 60*60*24;
+    }
+}
+/* \\\ */
+
 /* /// "pAllocNotifyGadgets()" */
 struct PsdNotifyGadgets * pAllocNotifyGadgets(struct PsdBase * ps, STRPTR body, STRPTR *gad)
 {
@@ -1378,13 +1495,7 @@ struct PsdNotifyGadgets * pAllocNotifyGadgets(struct PsdBase * ps, STRPTR body, 
         DoMethod(ntf->nt_GroupObj, OM_ADDMEMBER, pog->pog_GroupObj);
         DoMethod(ntf->nt_GroupObj, MUIM_Group_ExitChange);
         AddTail(&ntf->nt_GadgetList, &pog->pog_Node);
-        CurrentTime((ULONG *)&pog->pog_TimeoutTime.tv_secs, (ULONG *)&pog->pog_TimeoutTime.tv_micro);
-        if(ps->ps_GlobalCfg->pgc_PopupCloseDelay && (!ntf->nt_Sticky))
-        {
-            pog->pog_TimeoutTime.tv_secs += ps->ps_GlobalCfg->pgc_PopupCloseDelay;
-        } else {
-            pog->pog_TimeoutTime.tv_secs += 60*60*24;
-        }
+        pStartCloseDelay(ps, pog);
     }
     return(pog);
 }
@@ -1430,13 +1541,7 @@ IPTR DevNotifyDispatcher(struct IClass * cl asm("a0"), Object * obj asm("a2"), M
             pog = (struct PsdNotifyGadgets *) ntf->nt_GadgetList.lh_Head;
             while(pog->pog_Node.ln_Succ)
             {
-                CurrentTime((ULONG *)&pog->pog_TimeoutTime.tv_secs, (ULONG *)&pog->pog_TimeoutTime.tv_micro);
-                if(ps->ps_GlobalCfg->pgc_PopupCloseDelay && (!ntf->nt_Sticky))
-                {
-                    pog->pog_TimeoutTime.tv_secs += ps->ps_GlobalCfg->pgc_PopupCloseDelay;
-                } else {
-                    pog->pog_TimeoutTime.tv_secs += 60*60*24;
-                }
+                pStartCloseDelay(ps, pog);
                 pog = (struct PsdNotifyGadgets *) pog->pog_Node.ln_Succ;
             }
             return(0);

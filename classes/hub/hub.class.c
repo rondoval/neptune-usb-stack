@@ -720,7 +720,7 @@ static LONG nPowerPort(struct NepClassHub *nch, UWORD port)
 
 /* /// "nOcLog()" */
 /**
- * nOcLog() - Log an over-current at a port, or at the hub, as nHocTrip() asks.
+ * nOcLog() - Log an over-current at a port, or at the hub, as nHocTrip() asks, and send its event.
  * @nch:  the hub
  * @port: the port, or 0 for the hub
  * @what: NHOC_LOG_TRIP, NHOC_LOG_REPEATS or NHOC_QUIET
@@ -765,6 +765,7 @@ static void nOcLog(struct NepClassHub *nch, UWORD port, UBYTE what)
                            "they get power back once a minute.");
         }
     }
+    nHocSendEvent(ps, nch->nch_Device, port, pd, what);
 }
 /* \\\ */
 
@@ -1593,6 +1594,7 @@ struct NepClassHub * nAllocHub(void)
                                         {
                                             psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                                                            "Hub over-current situation detected! Resolve this first!");
+                                            nHocSendEvent(ps, nch->nch_Device, 0, NULL, NHOC_LOG_TRIP);
                                             //overcurrent = TRUE;
                                         }
 
