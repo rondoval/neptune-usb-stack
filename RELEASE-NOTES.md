@@ -91,6 +91,11 @@ Neptune in it, build the ROM again with this release.
   cleared what had changed unseen, which could miss a device being plugged in. Now the port is
   read again the next time the hub reports it, and the USB log says once that its status could
   not be read, and once when it can be again. This concerns `hub.usbclass` and `hubss.usbclass`.
+* **The power needs of USB 3 devices are counted in full.** A device running at USB 3 speed states them
+  in steps of 8 mA, and Neptune read steps of 2 mA: a disk that asks for 896 mA was shown and counted
+  as 224 mA. A USB 3 port now counts as giving such a device 900 mA, or 150 mA on a hub without a
+  power supply of its own, where the USB 2 limits of 500 and 100 mA were used. The low power warning
+  therefore appears for USB 3 devices that ask for more than their port gives.
 * **`USBEject` logs the drives it offers only when their number changes,** where it added a line
   each time any USB device came, went or was bound to a class.
 * **A USB Attached SCSI (UAS) drive that is unplugged or loses power while it reads or writes no

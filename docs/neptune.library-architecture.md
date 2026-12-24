@@ -713,7 +713,10 @@ live in the device's popup chunk (`struct PsdNotifyCfg`) in Neptune USB's per-de
   Hubs are never auto-suspended (hub doc §6, rule 7).
 - **Power budget** (`psdCalculatePower`), the electrical side: after every enumeration, free and
   power-information change, each root's supply is distributed down the tree; an overdrawn device is
-  flagged low-power with `EHMB_DEVICELOWPW`, and the flag clears when the budget recovers.
+  flagged low-power with `EHMB_DEVICELOWPW`, and the flag clears when the budget recovers. The units
+  and limits go by the device's own speed (`pConfigMaxPower`, `pPortSupply`): `bMaxPower` counts 2 mA,
+  or 8 mA at SuperSpeed; a powered port gives 500 mA, or 900 mA; a bus-powered hub's port 100 mA, or
+  150 mA.
 
 ### 5.11 Device reset and safe eject
 

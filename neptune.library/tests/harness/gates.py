@@ -11,7 +11,7 @@ ALLOW_LIST = build.TESTS / 'complexity-allow.txt'
 
 def sources():
     """Every C file the gates cover."""
-    return (sorted(build.HOST.glob('*.[ch]')) + whitebox.library_models() +
+    return (sorted(build.HOST.rglob('*.[ch]')) + whitebox.library_models() +
             sorted(whitebox.LIBRARY_SHIMS.rglob('*.h')))
 
 

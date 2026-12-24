@@ -6477,6 +6477,26 @@ struct PsdHardware * (psdAddHardware)(STRPTR name asm("a0"), ULONG unit asm("d0"
 }
 /* \\\ */
 
+/* /// "pPortSupply()" */
+/* What a port supplies, in mA. A port with its own power supply gives a
+   configured device five unit loads of 100 mA (USB 2.0 7.2.1), or six of 150 mA
+   at SuperSpeed (USB 3.2 11.4.1); a port of a bus-powered hub gives one. */
+#define PORT_MA             500
+#define PORT_MA_SS          900
+#define PORT_MA_BUSPWD      100
+#define PORT_MA_BUSPWD_SS   150
+
+/* The most the port a device is on supplies to it, in mA. By the device's speed,
+   not the hub's: a USB 2 device on a USB 3 port keeps to the USB 2 limits. */
+static UWORD pPortSupply(const struct PsdDevice *pd, BOOL selfpwd)
+{
+    if(pd->pd_Flags & PDFF_SUPERSPEED) {
+        return(selfpwd ? PORT_MA_SS : PORT_MA_BUSPWD_SS);
+    }
+    return(selfpwd ? PORT_MA : PORT_MA_BUSPWD);
+}
+/* \\\ */
+
 /* /// "psdCalculatePower()" */
 void (psdCalculatePower)(struct PsdHardware * phw asm("a0"), struct PsdBase * ps asm("a6"))
 {
@@ -6490,7 +6510,7 @@ void (psdCalculatePower)(struct PsdHardware * phw asm("a0"), struct PsdBase * ps
         if(!pd->pd_Hub) {
             roothub = pd;
             roothub->pd_PowerDrain = 0;
-            roothub->pd_PowerSupply = 500;
+            roothub->pd_PowerSupply = pPortSupply(roothub, TRUE);
 
             /* calculate drain */
             pPowerRecurseDrain(ps, roothub);
@@ -11215,6 +11235,15 @@ void pUpdateGlobalCfg(struct PsdBase * ps, struct PsdIFFContext *pic)
 
 /* *** Misc (non library functions) ***/
 
+/* /// "pConfigMaxPower()" */
+/* What a configuration draws from the bus, in mA: bMaxPower counts 2 mA units,
+   and 8 mA units on a device running at SuperSpeed (USB 3.2 9.6.3) */
+static UWORD pConfigMaxPower(const struct PsdDevice *pd, UBYTE maxpower)
+{
+    return(maxpower * ((pd->pd_Flags & PDFF_SUPERSPEED) ? 8 : 2));
+}
+/* \\\ */
+
 /* /// "pGetDevConfig()" */
 BOOL pGetDevConfig(struct PsdPipe *pp)
 {
@@ -11295,7 +11324,7 @@ BOOL pGetDevConfig(struct PsdPipe *pp)
                                 pc->pc_NumIfs = usc->bNumInterfaces;
                                 pc->pc_CfgNum = usc->bConfigurationValue;
                                 pc->pc_Attr   = usc->bmAttributes;
-                                pc->pc_MaxPower = usc->bMaxPower<<1;
+                                pc->pc_MaxPower = pConfigMaxPower(pd, usc->bMaxPower);
                                 pc->pc_CfgStr = 0;
                                 KPRINTF(1, ("  Config %ld\n", pc->pc_CfgNum));
                                 if(usc->iConfiguration) {
@@ -11657,7 +11686,7 @@ ULONG pPowerRecurseDrain(struct PsdBase * ps, struct PsdDevice *pd)
 {
     struct PsdDevice *nextpd;
     struct PsdConfig *pc;
-    UWORD maxdrain = 666;
+    UWORD maxdrain;
     UWORD childdrain;
     BOOL selfpwd = TRUE;
     pd->pd_PowerDrain = 0;
@@ -11679,7 +11708,6 @@ ULONG pPowerRecurseDrain(struct PsdBase * ps, struct PsdDevice *pd)
             }
             return(pd->pd_PowerDrain);
         }
-        maxdrain = selfpwd ? 500 : 100;
     }
 
     /* examine children */
@@ -11687,6 +11715,7 @@ ULONG pPowerRecurseDrain(struct PsdBase * ps, struct PsdDevice *pd)
     while(nextpd->pd_Node.ln_Succ) {
         if(nextpd->pd_Hub == pd) {
             childdrain = pPowerRecurseDrain(ps, nextpd);
+            maxdrain = pPortSupply(nextpd, selfpwd);
             // limit the drain to the maximum power suckage
             pd->pd_PowerDrain += (childdrain > maxdrain) ? maxdrain : childdrain;
         }
@@ -11709,7 +11738,8 @@ void pPowerRecurseSupply(struct PsdBase * ps, struct PsdDevice *pd)
     struct PsdDevice *nextpd;
     struct PsdConfig *pc;
     UWORD ports = 0;
-    UWORD supply = 666;
+    UWORD totalsupply = 0; /* what the ports in use supply together */
+    UWORD share = 0; /* a bus-powered hub's: what is left for each port in use */
     BOOL selfpwd = TRUE;
 
     /* look at config */
@@ -11723,30 +11753,28 @@ void pPowerRecurseSupply(struct PsdBase * ps, struct PsdDevice *pd)
     while(nextpd->pd_Node.ln_Succ) {
         if(nextpd->pd_Hub == pd) { // this device is a child of us (we're a hub!)
             ports++;
+            totalsupply += pPortSupply(nextpd, selfpwd);
         }
         nextpd = (struct PsdDevice *) nextpd->pd_Node.ln_Succ;
     }
 
     /* look at config */
     if(selfpwd) {
+        // each downstream port gets the full monty
         if(pc) {
-            pd->pd_PowerSupply = ports ? 500*ports + pc->pc_MaxPower : pc->pc_MaxPower;
+            // its own supply feeds the ports; it may draw pc_MaxPower from the bus as well
+            pd->pd_PowerSupply = totalsupply + pc->pc_MaxPower;
         }
-        supply = 500; // each downstream port gets the full monty
     } else {
         // the parent hub has already set the amount of supply for this port
         if(pd->pd_PowerSupply >= pc->pc_MaxPower) {
             // the downstream ports get the remaining divided attention
             if(ports) {
                 // avoid division by zero
-                supply = (pd->pd_PowerSupply - pc->pc_MaxPower) / ports;
-                if(supply > 100) {
-                    // limit to 100 mA per port
-                    supply = 100;
-                }
+                share = (pd->pd_PowerSupply - pc->pc_MaxPower) / ports;
             }
         } else {
-            supply = 1; // bad luck, out of power
+            share = 1; // bad luck, out of power
         }
     }
 
@@ -11756,7 +11784,10 @@ void pPowerRecurseSupply(struct PsdBase * ps, struct PsdDevice *pd)
         nextpd = (struct PsdDevice *) pd->pd_Hardware->phw_Devices.lh_Head;
         while(nextpd->pd_Node.ln_Succ) {
             if(nextpd->pd_Hub == pd) {
-                nextpd->pd_PowerSupply = supply;
+                nextpd->pd_PowerSupply = pPortSupply(nextpd, selfpwd);
+                if(!selfpwd && (nextpd->pd_PowerSupply > share)) {
+                    nextpd->pd_PowerSupply = share;
+                }
                 pPowerRecurseSupply(ps, nextpd);
             }
             nextpd = (struct PsdDevice *) nextpd->pd_Node.ln_Succ;

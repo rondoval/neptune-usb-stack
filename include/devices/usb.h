@@ -157,7 +157,7 @@ struct UsbStdCfgDesc
     UBYTE bConfigurationValue; /* Value to use as an argument to the SetConfiguration() request */
     UBYTE iConfiguration;      /* Index of string descriptor describing this configuration */
     UBYTE bmAttributes;        /* Configuration characteristics */
-    UBYTE bMaxPower;           /* Maximum power consumption of the USB device (2mA units) */
+    UBYTE bMaxPower;           /* Maximum power consumption of the USB device (2mA units, 8mA at SuperSpeed) */
 };
 
 /* Flags for bmAttributes */
