@@ -332,6 +332,12 @@ whenever the Command IU was delivered and no Sense IU naming its tag came back (
 another tag counts as none). Reusing that tag would let the old command's Sense IU land in the next
 command's status transfer, so the tag is quarantined and `nUasProcessQuarantine` runs the ladder:
 
+0. After a **transaction error** (`UHIOERR_XACTERROR` in `ut_IOErr`) it goes straight to the device
+   reset of step 3. Such a drive can answer an ABORT TASK and still serve no command afterwards (the
+   ASMedia ASM1153E does). An unplugged drive
+   fails its transfers the same way, so `nRecoveryVerdict` first gives the hub `UNPLUG_REPORT_MS` to
+   report the unplug; if the drive is gone, the tags are only released.
+
 1. **ABORT TASK** Task Management IU for one quarantined tag at a time, carrying the reserved TM
    stream id. Without a reserved id the engine **borrows** a tag: it waits until every other tag is
    idle and lends one (never the target). At queue depth 1 there is nothing to lend, so it goes
@@ -361,7 +367,7 @@ link's ceiling (~400 MB/s).
 | | BOT | CBI / CB | UAS |
 |---|---|---|---|
 | Stall | data or CSW stall: accepted, the library clears it, continue to (or re-read) the status; CBW stall: clear bulk IN, resend | data and status stalls accepted, the library clears them; ADSC stall: `nBulkClear`, resend | a pipe error like any other: tag quarantined |
-| Transfer failure | `nBulkReset`: class reset (once the drive refuses it, never again on that device), then clear both bulk halts; a reset request or clear that runs into the NAK timeout, or fails with a transaction error while the drive is still connected, means the drive has hung: port reset (`nPortResetRecovery`, below) | `nBulkReset` with the CBI command-block reset | tag quarantined, ABORT TASK ladder (§5.6) |
+| Transfer failure | `nBulkReset`: class reset (once the drive refuses it, never again on that device), then clear both bulk halts; a reset request or clear that runs into the NAK timeout, or fails with a transaction error while the drive is still connected, means the drive has hung: port reset (`nPortResetRecovery`, below) | `nBulkReset` with the CBI command-block reset | tag quarantined; after a transaction error a device reset, else the ABORT TASK ladder (§5.6) |
 | NAK timeout | treated as any failure: reset, then the one autoretry | same | host-side kill, so quarantine |
 | Command retry | one, if the caller set the autoretry flag; not on NOT READY or ILLEGAL REQUEST sense | one, if requested | one, on UNIT ATTENTION only |
 | Device gone | `ncm_DenyRequests` or a CBW timeout ends the command as a phase error, no reset | same | `nUasClaimTag` bails when the engine is gone |

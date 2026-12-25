@@ -45,22 +45,13 @@ LONG nClearEndpointHaltMsg(struct NepClassMS *ncm, UWORD epnum, BOOL is_in)
 /* \\\ */
 
 /* /// "nRecoveryVerdict()" */
-/* What a recovery request's result says about the drive. */
-enum MSRecovery
-{
-    MSREC_DONE,    /* the request worked */
-    MSREC_REFUSED, /* the drive answered, and refused it */
-    MSREC_HUNG,    /* the drive takes nothing more: a port reset is due */
-    MSREC_GONE     /* the drive has been unplugged */
-};
-
 /* An unplugged drive fails its requests with transaction errors as well,
    until its hub reports it gone: how long the hub is given to report it
    before such an error counts as a hung drive. */
 #define UNPLUG_REPORT_MS 500
 
 /**
- * nRecoveryVerdict - classify the result of a reset or halt clear
+ * nRecoveryVerdict - classify the result of a reset, a halt clear or a UAS transfer
  * @ncm: the unit
  * @ioerr: the request's error, 0 if it worked
  *
@@ -71,7 +62,7 @@ enum MSRecovery
  *
  * Return: the verdict
  */
-static enum MSRecovery nRecoveryVerdict(struct NepClassMS *ncm, LONG ioerr)
+enum MSRecovery nRecoveryVerdict(struct NepClassMS *ncm, LONG ioerr)
 {
     IPTR connected = FALSE;
 

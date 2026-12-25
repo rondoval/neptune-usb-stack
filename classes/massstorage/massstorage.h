@@ -165,7 +165,7 @@ struct UasTag
     BOOL                ut_DataArmed;     /* data pipe reply outstanding */
     BOOL                ut_AbortReq;      /* devAbortIO wants this request dead */
     BOOL                ut_Failed;        /* chunk failed; finalize once fully reaped */
-    LONG                ut_IOErr;         /* first pipe error of the failed chunk */
+    LONG                ut_IOErr;         /* first pipe error of the failed command, 0 = none */
     BOOL                ut_IsRead;
     /* device-side ownership of the current chunk: the Command IU reached the
        device (ut_CmdSent) and no Sense IU has closed it (ut_StatusSeen).

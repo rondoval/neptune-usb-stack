@@ -668,7 +668,8 @@ except for a hub, where it comes first (§9).
 * **Device-side abort (UAS Task Management).** Killing a transfer host-side does not tell the
   *device* to drop the command, so the stack quarantines the UAS tag and sends an ABORT TASK Task
   Management IU; only the Response IU releases the tag for reuse. When the TMF itself is refused or
-  times out the stack escalates to `NSCMD_USB_RESET_DEVICE` (below), which is why that op exists.
+  times out, or the command died of a transaction error (no TMF is sent then), the stack escalates to
+  `NSCMD_USB_RESET_DEVICE` (below), which is why that op exists.
   This is entirely a stack-side protocol - the HCD sees ordinary transfers on the command and
   status pipes - but it is the reason the driver must never silently recycle a stream ring's state
   behind an abort.

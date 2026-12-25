@@ -108,6 +108,10 @@ Neptune in it, build the ROM again with this release.
 * **A USB Attached SCSI (UAS) drive that is unplugged or loses power while it reads or writes no
   longer hangs the hub it was on.** That hub saw no device plugged into any of its ports again
   until a reboot. This concerns `massstorage.usbclass`.
+* **A UAS drive is back sooner after a transfer that failed on a bad connection.** Neptune resets
+  the drive at once. It first asked the drive to drop the command, and an ASMedia ASM1153E that had
+  lost packets then answered nothing for up to three quarters of a minute. This concerns
+  `massstorage.usbclass`.
 * **A USB device switched to another of its configurations no longer keeps the endpoints of the
   one before** (with `xhci.device` 6.9). Neptune switches a device to its next configuration when
   no class takes the first. The controller kept the old configuration's endpoints, and the USB

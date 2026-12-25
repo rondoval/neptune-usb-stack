@@ -22,7 +22,7 @@ extern const STRPTR libname;
  *   2. Tag lifecycle          free list, retire, quarantine
  *   3. Chunk submit/complete  one chunk on the wire, and its reply
  *   4. Reaping                collect replies, process abort flags
- *   5. Task management        the ABORT TASK ladder
+ *   5. Recovery               the ABORT TASK ladder, the device reset
  *   6. Engine pump            idle probe and the drain barrier
  *   7. Dispatcher interface   what nMSTask's FIFO drain calls
  *   8. Synchronous path       nScsiDirect on a tag of its own
@@ -519,13 +519,18 @@ void nUasReapTags(struct NepClassMS *ncm)
 
 /*
  *----------------------------------------------------------------------------
- * 5. Task Management: releasing a quarantined tag
+ * 5. Recovery: releasing a quarantined tag
  *----------------------------------------------------------------------------
  * A tag killed host-side while the device still owns its command cannot be
  * reused until the device is told to drop that task - otherwise the old
  * command's Sense IU lands in the reused tag's fresh status transfer. The
  * ladder is: ABORT TASK TMF -> (on refusal/timeout) device reset -> (if the
  * stack cannot reset) degrade to the pre-quarantine behaviour.
+ *
+ * A command that died of a transaction error skips the ABORT TASK: packets
+ * were lost on the wire for good, and a drive can be left waiting for them. It
+ * may even answer the ABORT TASK and still serve no command afterwards (the
+ * ASMedia ASM1153E does), so only the device reset is certain to help.
  */
 
 static struct UasTag * nUasQuarantinedTag(struct NepClassMS *ncm)
@@ -576,8 +581,9 @@ static void nUasReleaseQuarantined(struct NepClassMS *ncm)
 }
 
 /**
- * nUasEscalateReset() - Reset the device when task management failed, and rebuild the engine.
+ * nUasEscalateReset() - Reset the device when nothing less helps, and rebuild the engine.
  * @ncm: the unit
+ * @why: what went wrong, for the log: "UAS <why>; ..."
  *
  * The engine is rebuilt on fresh endpoint contexts.  It degrades, never wedges: without a reset
  * (an HCD or library without the op, or a reset that failed) the quarantined tags are released
@@ -586,7 +592,7 @@ static void nUasReleaseQuarantined(struct NepClassMS *ncm)
  * and a hub task that removes the device waits for this task to end: the release has sent its
  * Ctrl-C, which ends the wait for the hub's answer, but the main loop has taken it by then.
  */
-static void nUasEscalateReset(struct NepClassMS *ncm)
+static void nUasEscalateReset(struct NepClassMS *ncm, const char *why)
 {
     if(ncm->ncm_UasTMArmed)
     {
@@ -601,13 +607,13 @@ static void nUasEscalateReset(struct NepClassMS *ncm)
     if(ncm->ncm_DenyRequests)
     {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                       "UAS task management failed while the unit stops; releasing its tags.");
+                       "UAS %s while the unit stops; releasing its tags.", (STRPTR) why);
         nUasReleaseQuarantined(ncm);
         return;
     }
 
     psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                   "UAS task management failed; resetting device.");
+                   "UAS %s; resetting device.", (STRPTR) why);
 
     if(psdResetDevice(ncm->ncm_Device))
     {
@@ -628,6 +634,40 @@ static void nUasEscalateReset(struct NepClassMS *ncm)
                    "Device reset unavailable; releasing quarantined UAS tags.");
     nUasReleaseQuarantined(ncm);
 }
+
+/* TRUE if a quarantined tag's command died of a transaction error. */
+static BOOL nUasTransactionFailed(struct NepClassMS *ncm)
+{
+    MS_FOREACH_TAG(ncm, ut)
+    {
+        if((ut->ut_State == UTS_QUARANTINE) && (ut->ut_IOErr == UHIOERR_XACTERROR))
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/**
+ * nUasRecoverTransaction() - Recover from a transaction error: reset the device at once.
+ * @ncm: the unit
+ *
+ * The transfers of an unplugged drive fail with transaction errors too, and there is no port
+ * left to reset then: nRecoveryVerdict() gives the hub time to report the unplug first.  The
+ * tags are only released in that case, for the unit is about to go.
+ */
+static void nUasRecoverTransaction(struct NepClassMS *ncm)
+{
+    if(!ncm->ncm_DenyRequests && (nRecoveryVerdict(ncm, UHIOERR_XACTERROR) == MSREC_GONE))
+    {
+        nUasReleaseQuarantined(ncm);
+        return;
+    }
+    nUasEscalateReset(ncm, "transfer ended in a transaction error");
+}
+
+/* The reason nUasEscalateReset() logs when the ABORT TASK ladder is at its end. */
+static const char uas_tmf_failed[] = "task management failed";
 
 /* Send ABORT TASK for the first quarantined tag. One TMF at a time; further
    quarantined tags queue behind it. */
@@ -672,7 +712,7 @@ static void nUasIssueTMF(struct NepClassMS *ncm)
         if(!lend)
         {
             /* queue depth 1: no second tag to carry the TM IU */
-            nUasEscalateReset(ncm);
+            nUasEscalateReset(ncm, uas_tmf_failed);
             return;
         }
         tmpipe = lend->ut_StatusPipe;
@@ -698,7 +738,7 @@ static void nUasIssueTMF(struct NepClassMS *ncm)
         psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
                        "UAS ABORT TASK IU failed: " MS_IOERR_FMT,
                        MS_IOERR_ARGS(ioerr));
-        nUasEscalateReset(ncm);
+        nUasEscalateReset(ncm, uas_tmf_failed);
         return;
     }
 
@@ -730,7 +770,7 @@ static void nUasReapTMF(struct NepClassMS *ncm)
                        "UAS ABORT TASK for tag %ld failed: " MS_IOERR_FMT,
                        (ULONG) ncm->ncm_UasTMTargetTag,
                        MS_IOERR_ARGS(ioerr));
-        nUasEscalateReset(ncm);
+        nUasEscalateReset(ncm, uas_tmf_failed);
         return;
     }
 
@@ -746,7 +786,7 @@ static void nUasReapTMF(struct NepClassMS *ncm)
                        "UAS ABORT TASK for tag %ld refused (IU 0x%02lx, response 0x%02lx)",
                        (ULONG) ncm->ncm_UasTMTargetTag,
                        (ULONG) nUasIUId(ncm->ncm_UasTMBuf, actual), (ULONG) code);
-        nUasEscalateReset(ncm);
+        nUasEscalateReset(ncm, uas_tmf_failed);
         return;
     }
 
@@ -764,8 +804,9 @@ static void nUasReapTMF(struct NepClassMS *ncm)
     ncm->ncm_UasTMTargetTag = 0;
 }
 
-/* Drive the quarantine state machine: collect a finished TMF, start the next
-   one. Runs in the unit task, from the main loop and from the drain. */
+/* Drive the quarantine state machine: collect a finished TMF, then reset the
+   device after a transaction error, or start the next TMF. Runs in the unit
+   task, from the main loop and from the drain. */
 void nUasProcessQuarantine(struct NepClassMS *ncm)
 {
     if(!ncm->ncm_UasQueueDepth)
@@ -773,6 +814,11 @@ void nUasProcessQuarantine(struct NepClassMS *ncm)
         return;
     }
     nUasReapTMF(ncm);
+    if(nUasTransactionFailed(ncm))
+    {
+        nUasRecoverTransaction(ncm);
+        return;
+    }
     nUasIssueTMF(ncm);
 }
 
@@ -975,6 +1021,7 @@ static struct UasTag * nUasClaimTag(struct NepClassMS *ncm)
     ut->ut_Offset = 0;
     ut->ut_AbortReq = FALSE;
     ut->ut_Failed = FALSE;
+    ut->ut_IOErr = 0;
     ut->ut_CmdSent = FALSE;
     ut->ut_StatusSeen = FALSE;
     return ut;
@@ -1000,8 +1047,44 @@ static LONG nUasSyncFailed(struct NepClassMS *ncm, struct UasTag *ut,
     psdAddErrorMsg(RETURN_ERROR, (STRPTR) libname,
                    "UAS %s transfer failed: " MS_IOERR_FMT,
                    (STRPTR) phase, MS_IOERR_ARGS(ioerr));
+    ut->ut_IOErr = ioerr; /* a quarantined tag's recovery goes by it */
     nUasFinalizeTag(ncm, ut, 0); /* no ioreq: releases or quarantines */
     return ioerr;
+}
+
+/* TRUE if this armed transfer has already come back with a transaction error. */
+static BOOL nUasPipeTransactionFailed(struct NepClassMS *ncm, struct PsdPipe *pp)
+{
+    return psdCheckPipe(pp) && (psdGetPipeError(pp) == UHIOERR_XACTERROR);
+}
+
+/**
+ * nUasWaitStatus() - Wait for a synchronous command's status transfer.
+ * @ncm:        the unit
+ * @statuspipe: the armed status pipe
+ * @datapipe:   the armed data pipe, NULL for a command without data
+ *
+ * After a transaction error on the data pipe the drive may never send a status. The status
+ * transfer is aborted then, rather than left to run into its NAK timeout.
+ *
+ * Return: the status transfer's error
+ */
+static LONG nUasWaitStatus(struct NepClassMS *ncm, struct PsdPipe *statuspipe,
+                           struct PsdPipe *datapipe)
+{
+    ULONG sigs = 0;
+
+    while(!psdCheckPipe(statuspipe))
+    {
+        if(datapipe && nUasPipeTransactionFailed(ncm, datapipe))
+        {
+            psdAbortPipe(statuspipe);
+            break;
+        }
+        sigs |= Wait(1L<<ncm->ncm_TaskMsgPort->mp_SigBit);
+    }
+    SetSignal(sigs, sigs); /* the port is shared: a sibling tag's reply may have raised it */
+    return psdWaitPipe(statuspipe);
 }
 
 static LONG nUasDoCommand(struct NepClassMS *ncm, const UBYTE *cdb, UWORD cdb_len,
@@ -1042,7 +1125,7 @@ static LONG nUasDoCommand(struct NepClassMS *ncm, const UBYTE *cdb, UWORD cdb_le
 
     /* The status decides the data phase: the device sends it after the data,
        or instead of it when it rejects the command. */
-    ioerr = psdWaitPipe(statuspipe);
+    ioerr = nUasWaitStatus(ncm, statuspipe, data_len ? datapipe : NULL);
 
     LONG dataerr = 0;
 
@@ -1061,6 +1144,11 @@ static LONG nUasDoCommand(struct NepClassMS *ncm, const UBYTE *cdb, UWORD cdb_le
     }
     if(!nUasErrForgiven(ioerr))
     {
+        if(data_len && (psdGetPipeError(datapipe) == UHIOERR_XACTERROR))
+        {
+            /* the data transfer is why there is no status */
+            return nUasSyncFailed(ncm, ut, "data", UHIOERR_XACTERROR);
+        }
         return nUasSyncFailed(ncm, ut, "status IU", ioerr);
     }
 

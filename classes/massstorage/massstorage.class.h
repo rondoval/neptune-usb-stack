@@ -104,6 +104,17 @@ void nUasReapTags(struct NepClassMS *ncm);
 void nUasProcessQuarantine(struct NepClassMS *ncm);
 void nUasDrainTags(struct NepClassMS *ncm);
 BOOL nUasTagsIdle(struct NepClassMS *ncm); /* TRUE = no tag in flight (non-UAS: always) */
+
+/* What a recovery request's result says about the drive. */
+enum MSRecovery
+{
+    MSREC_DONE,    /* the request worked */
+    MSREC_REFUSED, /* the drive answered, and refused it */
+    MSREC_HUNG,    /* the drive takes nothing more: a port reset is due */
+    MSREC_GONE     /* the drive has been unplugged */
+};
+
+enum MSRecovery nRecoveryVerdict(struct NepClassMS *ncm, LONG ioerr);
 LONG nBulkReset(struct NepClassMS *ncm);
 LONG nBulkClear(struct NepClassMS *ncm);
 LONG nClearEndpointHalt(struct NepClassMS *ncm, UWORD epnum, BOOL is_in);
