@@ -4,8 +4,8 @@
  * static inlines (no shared .c). The output backend is chosen at build time by
  * cmake/NeptuneDebug.cmake (NEPTUNE_DEBUG_BACKEND):
  *
- *   pistorm : RawDoFmt -> *(UBYTE*)0xdeadbeef, which Emu68/PiStorm traps and prints
- *             on the Pi console. No debug.lib.                       (default)
+ *   pistorm : RawDoFmt -> Emu68's debug port, whose bytes Emu68/PiStorm prints on
+ *             the Pi console. No debug.lib.                          (default)
  *   serial  : RawDoFmt -> KPutChar (debug.lib) -> serial @ 9600.     (-DDEBUG_SERIAL)
  *   off      : DEBUG undefined -> all logging compiled out.
  *
@@ -35,23 +35,54 @@
 #include <proto/exec.h>
 #ifdef DEBUG_SERIAL
 #include <clib/debug_protos.h>   /* KPutChar (debug.lib); NDK has no <proto/debug.h> */
+#else
+#include <proto/devicetree.h>    /* Emu68's device tree, which names its debug port */
 #endif
 
 #ifndef DB_LEVEL
 #define DB_LEVEL 1
 #endif
 
-/* RawDoFmt byte sink: data in d0, our putChData (NULL) in a3 - same ABI as
- * neptune.library.c's pPutChar(). volatile keeps the MMIO store from being elided. */
-static inline void nep_putch(UBYTE data asm("d0"), APTR dummy asm("a3"))
+/* What the byte sink writes to, for RawDoFmt's putChData. With the pistorm backend it is
+ * Emu68's debug port, the one-cell property debug-port of /emu68/diag in its device tree.
+ * An Emu68 that does not name it has it at NEP_DEBUG_PORT_DEFAULT. Asked for each line, as a
+ * module in the Kickstart has no writable data to keep it in. */
+#ifdef DEBUG_SERIAL
+static inline APTR nep_debug_port(void)
 {
-    (void)dummy;
+    return NULL;                 /* KPutChar needs none */
+}
+#else
+#define NEP_DEBUG_PORT_DEFAULT 0xdeadbeefUL
+
+static inline APTR nep_debug_port(void)
+{
+    ULONG port = NEP_DEBUG_PORT_DEFAULT;
+    APTR DeviceTreeBase = OpenResource((CONST_STRPTR)"devicetree.resource");
+    APTR key = DeviceTreeBase ? DT_OpenKey((CONST_STRPTR)"/emu68/diag") : NULL;
+
+    if (key)
+    {
+        APTR prop = DT_FindProperty(key, (CONST_STRPTR)"debug-port");
+        if (prop && DT_GetPropLen(prop) >= sizeof(port))
+            port = *(const ULONG *)DT_GetPropValue(prop);
+        DT_CloseKey(key);
+    }
+    return (APTR)port;
+}
+#endif
+
+/* RawDoFmt byte sink: data in d0, nep_debug_port() in a3 - same ABI as
+ * neptune.library.c's pPutChar(). volatile keeps the MMIO store from being elided. */
+static inline void nep_putch(UBYTE data asm("d0"), APTR port asm("a3"))
+{
     if (data != 0)
     {
 #ifdef DEBUG_SERIAL
+        (void)port;
         KPutChar(data);
 #else
-        *(volatile UBYTE *)0xdeadbeef = data;
+        *(volatile UBYTE *)port = data;
 #endif
     }
 }
@@ -62,7 +93,7 @@ static inline void nep_kprintf(const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    RawDoFmt((CONST_STRPTR)fmt, (APTR)args, (APTR)nep_putch, NULL);
+    RawDoFmt((CONST_STRPTR)fmt, (APTR)args, (APTR)nep_putch, nep_debug_port());
     va_end(args);
 }
 
