@@ -1,6 +1,7 @@
 # neptune.library tests
 
-The host suite of `neptune.library`, so far its class scan and its power budget. The class scan,
+The host suite of `neptune.library`, so far its class scan and its power budget, and of the stack's debug
+output, `include/debug.h`. The class scan,
 `psdHubClassScan()`: which class gets a device and its interfaces, by the classes' binding priorities, the
 user's forced bindings and the bindings already made. The power budget, `psdCalculatePower()`: what each
 device is given and draws, and which are low on power. No Amiga is needed.
@@ -35,6 +36,10 @@ for the tests.
 The power budget has a program of its own: `host/power/power.c` builds a tree of devices from a script and
 prints each one's budget, and `harness/power.py` wraps it.
 
+The debug output has one more, and it needs vamos and docker: `m68k/debugport.c` includes the unchanged
+`include/debug.h`, records its writes to the ports and plays the device tree. `harness/debugport.py` builds it
+in the toolchain image and runs it. Without the tools its tests fail.
+
 `run.sh rev <commit>` runs the suite on the library as it was at a commit, with today's tests: an older one
 shows which tests fail on it. `run.sh rev <from>..<to>` runs it at `<from>` and at each commit after it that
 changes the library, and lists the tests each commit makes pass or fail (`clstest/revision.py`).
@@ -44,4 +49,5 @@ changes the library, and lists the tests each commit makes pass or fail (`clstes
 | Folder | Marker | What |
 |---|---|---|
 | `unit/` | `unit` | which class gets a device or an interface: by binding priority, interfaces before the device, forced interface and device bindings, a bound configuration kept, configuration and alternate switches, a refused configuration or alternate; the power budget at USB 2 speeds and at SuperSpeed |
+| `unit/test_debug_output.py` | `m68k` | what a debug print writes to the ports of Emu68's log: whole strings up to the buffer's size, or single bytes on an Emu68 without a port for strings and with the stack in Chip RAM |
 | `unit/test_code_gates.py` | `gates` | complexity at most 10, no duplicated block, kernel-doc on every function; over the runner and the shared models (the library file is tested as it is) |

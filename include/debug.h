@@ -4,8 +4,8 @@
  * static inlines (no shared .c). The output backend is chosen at build time by
  * cmake/NeptuneDebug.cmake (NEPTUNE_DEBUG_BACKEND):
  *
- *   pistorm : RawDoFmt -> Emu68's debug port, whose bytes Emu68/PiStorm prints on
- *             the Pi console. No debug.lib.                          (default)
+ *   pistorm : RawDoFmt -> Emu68's log on the Pi console, as whole strings or, on an
+ *             Emu68 without a port for them, byte by byte. No debug.lib. (default)
  *   serial  : RawDoFmt -> KPutChar (debug.lib) -> serial @ 9600.     (-DDEBUG_SERIAL)
  *   off      : DEBUG undefined -> all logging compiled out.
  *
@@ -14,7 +14,7 @@
  * level is the message priority (1 = trace ... 200 = critical) and DB_LEVEL (default
  * 1 = show all) comes from cmake via NEPTUNE_DEBUG_LEVEL. The call-site API is
  * unchanged from the old per-component debug.h's; only the output path changed
- * (debug.lib KPrintF -> exec RawDoFmt + a switchable byte sink).
+ * (debug.lib KPrintF -> exec RawDoFmt + a switchable sink).
  */
 #ifndef NEPTUNE_DEBUG_H
 #define NEPTUNE_DEBUG_H
@@ -36,56 +36,136 @@
 #ifdef DEBUG_SERIAL
 #include <clib/debug_protos.h>   /* KPutChar (debug.lib); NDK has no <proto/debug.h> */
 #else
-#include <proto/devicetree.h>    /* Emu68's device tree, which names its debug port */
+#include <proto/devicetree.h>    /* Emu68's device tree, which names the ports of its log */
 #endif
 
 #ifndef DB_LEVEL
 #define DB_LEVEL 1
 #endif
 
-/* What the byte sink writes to, for RawDoFmt's putChData. With the pistorm backend it is
- * Emu68's debug port, the one-cell property debug-port of /emu68/diag in its device tree.
- * An Emu68 that does not name it has it at NEP_DEBUG_PORT_DEFAULT. Asked for each line, as a
- * module in the Kickstart has no writable data to keep it in. */
 #ifdef DEBUG_SERIAL
-static inline APTR nep_debug_port(void)
-{
-    return NULL;                 /* KPutChar needs none */
-}
-#else
-#define NEP_DEBUG_PORT_DEFAULT 0xdeadbeefUL
 
-static inline APTR nep_debug_port(void)
-{
-    ULONG port = NEP_DEBUG_PORT_DEFAULT;
-    APTR DeviceTreeBase = OpenResource((CONST_STRPTR)"devicetree.resource");
-    APTR key = DeviceTreeBase ? DT_OpenKey((CONST_STRPTR)"/emu68/diag") : NULL;
-
-    if (key)
-    {
-        APTR prop = DT_FindProperty(key, (CONST_STRPTR)"debug-port");
-        if (prop && DT_GetPropLen(prop) >= sizeof(port))
-            port = *(const ULONG *)DT_GetPropValue(prop);
-        DT_CloseKey(key);
-    }
-    return (APTR)port;
-}
-#endif
-
-/* RawDoFmt byte sink: data in d0, nep_debug_port() in a3 - same ABI as
- * neptune.library.c's pPutChar(). volatile keeps the MMIO store from being elided. */
+/* RawDoFmt byte sink: data in d0 - same ABI as neptune.library.c's pPutChar(). */
 static inline void nep_putch(UBYTE data asm("d0"), APTR port asm("a3"))
 {
     if (data != 0)
     {
-#ifdef DEBUG_SERIAL
         (void)port;
         KPutChar(data);
-#else
-        *(volatile UBYTE *)port = data;
-#endif
     }
 }
+
+/* The formatter behind nep_kprintf(), for a printer that has its arguments in a va_list. */
+static inline void nep_vkprintf(const char *fmt, va_list args)
+{
+    RawDoFmt((CONST_STRPTR)fmt, (APTR)args, (APTR)nep_putch, NULL);
+}
+
+#else /* pistorm */
+
+/* Emu68's log has two ports, both named in /emu68/diag of its device tree. Every write to one is
+ * an exception in Emu68. "debug-port" takes one byte per write; an Emu68 that does not name it has
+ * it at NEP_DEBUG_PORT_DEFAULT. "putmsg-addr", which only a newer Emu68 has, takes the address of a
+ * string: one write prints all of it, and no other output gets in between.
+ *
+ * Emu68 reads the string while it handles the exception. Chip RAM is behind the Amiga's bus, so
+ * each read there would be an exception inside the first one, which Emu68 does not support: with
+ * the stack in Chip RAM, as an interrupt's may be, the text goes to debug-port.
+ *
+ * emu68-common's debugline.h (in emu68-driver-stack) does the same for the drivers: fix a fault in both. */
+#define NEP_DEBUG_PORT_DEFAULT 0xdeadbeefUL
+
+/* The buffer, with the final NUL. Emu68 prints a string with interrupts disabled: a full buffer
+ * holds them off for 13 ms at 115200 baud. */
+#define NEP_DEBUG_LINE_BYTES 128
+
+/* The accesses that a test replaces (neptune.library/tests/m68k/debugport.c). */
+#ifndef NEP_DEBUG_WRITE_BYTE
+#define NEP_DEBUG_WRITE_BYTE(port, data) (*(volatile UBYTE *)(port) = (data))
+#define NEP_DEBUG_WRITE_STRING(port, text) (*(volatile ULONG *)(port) = (ULONG)(text))
+/* The end of the 24-bit address space, which is the Amiga's bus. All RAM above it is the Pi's. */
+#define NEP_DEBUG_PI_RAM_START 0x01000000UL
+#endif
+
+/* The text of one print, on its stack: a module in the Kickstart has no writable data. */
+struct nep_debug_line
+{
+    APTR ndl_BytePort;                    /* debug-port */
+    APTR ndl_StringPort;                  /* putmsg-addr; NULL: write bytes */
+    ULONG ndl_Length;                     /* characters in ndl_Text */
+    char ndl_Text[NEP_DEBUG_LINE_BYTES];  /* not written yet; no NUL behind them */
+};
+
+/* Read a one-cell property of a device tree node, or return missing. */
+static inline APTR nep_debug_cell(APTR DeviceTreeBase, APTR key, CONST_STRPTR name, ULONG missing)
+{
+    APTR prop = DT_FindProperty(key, name);
+
+    if (prop && DT_GetPropLen(prop) >= sizeof(ULONG))
+        return (APTR)*(const ULONG *)DT_GetPropValue(prop);
+    return (APTR)missing;
+}
+
+/* Start an empty line and find its port. Asked for each line, as there is nowhere to keep it. */
+static inline void nep_debug_begin(struct nep_debug_line *line)
+{
+    APTR DeviceTreeBase = OpenResource((CONST_STRPTR)"devicetree.resource");
+    APTR key = DeviceTreeBase ? DT_OpenKey((CONST_STRPTR)"/emu68/diag") : NULL;
+
+    line->ndl_BytePort = (APTR)NEP_DEBUG_PORT_DEFAULT;
+    line->ndl_StringPort = NULL;
+    line->ndl_Length = 0;
+    if (key)
+    {
+        line->ndl_BytePort = nep_debug_cell(DeviceTreeBase, key, (CONST_STRPTR)"debug-port", NEP_DEBUG_PORT_DEFAULT);
+        if ((ULONG)line >= NEP_DEBUG_PI_RAM_START)
+            line->ndl_StringPort = nep_debug_cell(DeviceTreeBase, key, (CONST_STRPTR)"putmsg-addr", 0);
+        DT_CloseKey(key);
+    }
+}
+
+/* Write the collected text to the string port. */
+static inline void nep_debug_flush(struct nep_debug_line *line)
+{
+    if (line->ndl_Length != 0)
+    {
+        line->ndl_Text[line->ndl_Length] = 0;
+        /* Emu68 reads the text during the write, which the compiler does not know: the first
+         * barrier has it stored before the write, the second keeps the next piece behind it. */
+        asm volatile("" : : "r"(line->ndl_Text) : "memory");
+        NEP_DEBUG_WRITE_STRING(line->ndl_StringPort, line->ndl_Text);
+        asm volatile("" : : "r"(line->ndl_Text) : "memory");
+        line->ndl_Length = 0;
+    }
+}
+
+/* RawDoFmt sink: data in d0, the line in a3 - same ABI as neptune.library.c's pPutChar(). */
+static inline void nep_putch(UBYTE data asm("d0"), struct nep_debug_line *line asm("a3"))
+{
+    if (data != 0)
+    {
+        if (line->ndl_StringPort)
+        {
+            line->ndl_Text[line->ndl_Length++] = (char)data;
+            if (line->ndl_Length == NEP_DEBUG_LINE_BYTES - 1)
+                nep_debug_flush(line);
+        }
+        else
+            NEP_DEBUG_WRITE_BYTE(line->ndl_BytePort, data);
+    }
+}
+
+/* The formatter behind nep_kprintf(), for a printer that has its arguments in a va_list. */
+static inline void nep_vkprintf(const char *fmt, va_list args)
+{
+    struct nep_debug_line line;
+
+    nep_debug_begin(&line);
+    RawDoFmt((CONST_STRPTR)fmt, (APTR)args, (APTR)nep_putch, &line);
+    nep_debug_flush(&line);
+}
+
+#endif /* DEBUG_SERIAL */
 
 /* Shared formatter. %p is NOT supported by exec RawDoFmt - debug call sites use
  * %08lx for pointers instead (see the build's %p migration). */
@@ -93,7 +173,7 @@ static inline void nep_kprintf(const char *fmt, ...)
 {
     va_list args;
     va_start(args, fmt);
-    RawDoFmt((CONST_STRPTR)fmt, (APTR)args, (APTR)nep_putch, nep_debug_port());
+    nep_vkprintf(fmt, args);
     va_end(args);
 }
 
