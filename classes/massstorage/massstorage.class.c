@@ -2443,12 +2443,23 @@ UBYTE * nGetModePage(struct NepClassMS *ncm, UBYTE page)
 /* \\\ */
 
 /* /// "nGetBlockSize()" */
+/* the block sizes a medium can have: a power of two from 256 bytes to 64 KB,
+   and a CD's raw sector sizes. Anything else is not an answer to READ CAPACITY */
+static BOOL nBlockSizeOk(ULONG size)
+{
+    if((size >= 2048) && (size <= 2448))
+    {
+        return TRUE;
+    }
+    return (size >= 256) && (size <= 65536) && !(size & (size - 1));
+}
+
 LONG nGetBlockSize(struct NepClassMS *ncm)
 {
     UBYTE cmd10[10];
     struct SCSICmd scsicmd;
     UBYTE sensedata[18];
-    ULONG capacity[2];
+    ULONG capacity[2] = { 0, 0 };
     LONG ioerr;
 
     scsicmd.scsi_Data = (UWORD *) capacity;
@@ -2471,7 +2482,12 @@ LONG nGetBlockSize(struct NepClassMS *ncm)
     cmd10[7] = 0;
     cmd10[8] = 0;
     cmd10[9] = 0;
-    if((ioerr = nScsiDirect(ncm, &scsicmd)))
+    ioerr = nScsiDirect(ncm, &scsicmd);
+    if((!ioerr) && ((scsicmd.scsi_Actual < sizeof(capacity)) || (!nBlockSizeOk(AROS_BE2LONG(capacity[1])))))
+    {
+        ioerr = HFERR_BadStatus;
+    }
+    if(ioerr)
     {
         psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
                        "SCSI_READ_CAPACITY failed: %ld",
