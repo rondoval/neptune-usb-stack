@@ -12188,7 +12188,9 @@ void pEventHandlerTask()
                                         (!ps->ps_GlobalCfg->pgc_PopupDeviceGone)) {
                                     startnotify = FALSE; // no windows wanted, so no notifier
                                 }
-                                if(startnotify) {
+                                /* On ROM boots dos.library can open before CreateNewProcTags
+                                   is ready. Wait for the notifier's screen on the usual tick. */
+                                if(startnotify && pOpenDOS(ps) && pNotifyScreenReady()) {
                                     struct PsdNotify *ntf = &ps->ps_Notify;
 
                                     ntf->nt_ReadySignal = SIGB_SINGLE;

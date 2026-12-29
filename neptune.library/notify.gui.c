@@ -50,6 +50,36 @@ static inline struct Library *_notify_mui_base(void)
 
 #include <stdarg.h>
 
+static BOOL hasWorkbenchScreen(struct Library *IntuitionBase)
+{
+    struct List *scrlist = LockPubScreenList();
+    struct PubScreenNode *pubscr = (struct PubScreenNode *)scrlist->lh_Head;
+    BOOL ready = FALSE;
+
+    while(pubscr->psn_Node.ln_Succ) {
+        if(strcmp(pubscr->psn_Node.ln_Name, "Workbench") == 0) {
+            ready = pubscr->psn_Screen != NULL;
+            break;
+        }
+        pubscr = (struct PubScreenNode *)pubscr->psn_Node.ln_Succ;
+    }
+    UnlockPubScreenList();
+
+    return ready;
+}
+
+BOOL pNotifyScreenReady(void)
+{
+    struct Library *intuition = OpenLibrary("intuition.library", 39);
+    if(!intuition) {
+        return FALSE;
+    }
+
+    BOOL ready = hasWorkbenchScreen(intuition);
+    CloseLibrary(intuition);
+    return ready;
+}
+
 #define MUIMasterBase ntf->nt_MUIBase
 #define DataTypesBase ntf->nt_DTBase
 #define IntuitionBase ntf->nt_IntBase
@@ -60,9 +90,6 @@ void pNotifyGUITask()
     struct Task *thistask;
     struct PsdBase * ps;
     struct PsdNotify *ntf;
-    struct List *scrlist;
-    struct PubScreenNode *pubscr;
-    BOOL hasworkbench = FALSE;
 
     thistask = FindTask(NULL);
 
@@ -80,23 +107,8 @@ void pNotifyGUITask()
         return;
     }
 
-    scrlist = LockPubScreenList();
-    pubscr = (struct PubScreenNode *) scrlist->lh_Head;
-    while(pubscr->psn_Node.ln_Succ)
-    {
-        if(strcmp(pubscr->psn_Node.ln_Name, "Workbench") == 0)
-        {
-            if(pubscr->psn_Screen)
-            {
-                hasworkbench = TRUE;
-            }
-            break;
-        }
-        pubscr = (struct PubScreenNode *) pubscr->psn_Node.ln_Succ;
-    }
-    UnlockPubScreenList();
-
-    if(!hasworkbench)
+    /* The screen can close between the event task's check and our startup. */
+    if(!hasWorkbenchScreen(IntuitionBase))
     {
         KPRINTF(10, ("No screen open yet.\n"));
         pNotifyGUITaskCleanup(ps);
