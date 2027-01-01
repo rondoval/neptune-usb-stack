@@ -5,130 +5,70 @@ Everything in this archive reports version **6.6**, followed by the CPU it was b
 **Upgrading from 6.5:** run the installer and restart the Amiga. If your Kickstart ROM has
 Neptune in it, build the ROM again with this release.
 
-## Xbox One and Xbox Series controllers
+## New features
 
-* **Xbox One and Xbox Series controllers work on a USB cable** through `arosx.usbclass`, as Xbox
-  360 controllers do: programs that read controllers through `arosx.library` get the same buttons,
-  sticks and triggers. The Series controllers' Share button is not read, they do not rumble, and
-  the Xbox Wireless Adapter is not supported. Not tested yet.
-
-## SMSC LAN95xx network adapters
-
-* **USB network adapters with an SMSC (now Microchip) LAN95xx chip work** through the new
-  `smsc95xx.usbclass`, which hands them to the TCP/IP stack as `usbsmsc95xx.device`: the LAN9500
-  and LAN9500A, LAN9505 and LAN9505A, LAN9512, LAN9514, LAN9530, LAN9730 and LAN89530. Not tested
+* **Xbox One and Xbox Series controllers work on a USB cable,** as Xbox 360 controllers do. The
+  Share button and rumble do not work, and the Xbox Wireless Adapter is not supported. Not tested
   yet.
+* **USB network adapters with an SMSC (now Microchip) LAN95xx chip work:** LAN9500(A), LAN9505(A),
+  LAN9512, LAN9514, LAN9530, LAN9730 and LAN89530. Select `usbsmsc95xx.device` in your TCP/IP
+  stack. Not tested yet.
+* **A window tells when a hub reports an over-current,** that is, when USB devices draw too much
+  power. It lists the ports that were switched off.
 
 ## Bug fixes
 
-* **USB tethering (RNDIS, as Android phones offer it) no longer corrupts memory** when full-size
-  packets are sent or received, and copes with devices that run one packet straight into the
-  next. This was a fault in `rndis.usbclass`.
-* **A USB MIDI device that is unplugged and plugged back in carries MIDI again** in the programs
-  linked to it, without linking them again. Programs can also link to a MIDI device before it is
-  plugged in. This concerns `camdusbmidi.usbclass`.
-* **USB keyboards during boot and in the Early Startup menu,** and any keyboard set to
-  `bootkeyboard.usbclass`: a released modifier key is reported as released, two keys pressed at the
-  same moment both arrive, holding more keys than the keyboard can report no longer releases and
-  repeats them, and a keyboard with large reports no longer corrupts memory.
-* **Ctrl-Amiga-Amiga on a USB keyboard warns every program that asked to be warned before a
-  reset,** as the Amiga's own keyboard does. Only the first of them was warned, so a file system
-  such as PFS3 could lose the writes it still held. This concerns `hid.usbclass` and
-  `bootkeyboard.usbclass`.
-* **A USB HID device whose report map carries a reserved item as padding** is no longer refused.
-  This concerns `hid.usbclass`.
-* **A partition whose RDB entry has no usable geometry is skipped with a warning** instead of being
-  mounted. The warning in the USB log names the unit and points to HDToolBox.
-* **USB devices used through `usbraw.device`** (`rawwrap.usbclass`): reads that keep timing out no
-  longer add a line each to the USB log, flushing or resetting a unit no longer crashes, clearing
-  it no longer cuts the next read short, and reading from a high-speed device no longer loses data
-  or overwrites memory. Changing a unit's buffer mode in its settings while the device is plugged
-  in no longer crashes: the new mode applies when the device is plugged in again. With read-ahead,
-  a program that reads more slowly than the device sends no longer loses data: the device waits
-  while the buffer is full. A read waiting when the device stalls or goes away ends with an error,
-  where it could end with no data and no error; a NAK timeout still ends it short. What the device
-  had sent when a read was flushed, reset, or cut off by a timeout or a stall is no longer dropped.
-  A program that aborts a read or a write just as the class handles it can no longer have it
-  answered twice or break the class's queue of requests.
-* **`USBSonixcam` shows every image the camera sends.** It lost at least every other one, because
-  it saw the end of an image only once the next one had begun.
-* **cAMIra and other VHI programs get a picture when the USB bus has no room for the size they ask
-  for,** in the largest smaller size that fits, where they got an error. A size can need more than
-  the camera's connection carries, or more than is left beside other devices streaming on the same
-  USB controller. This concerns `neptune.vhi`.
-* **Ctrl-C ends a VHI program's wait for a camera picture at once,** and the program sees it
-  straight away. A picture that did not come held the program for up to 5 seconds. This concerns
-  `neptune.vhi`.
-* **A USB device goes to the class made for it when a more general class would also take it.** A
-  device that offers both RNDIS and CDC Ethernet, as Linux USB gadgets do, is driven by
-  `cdceth.usbclass`; an ASIX network adapter by `asixeth.usbclass` when `rawwrap.usbclass` is set
-  to bind vendor-specific interfaces; an eGalax touch screen by `egalaxtouch.usbclass` where
-  `bootmouse.usbclass` took it.
-* **USB network adapters with a Microchip LAN7800 or LAN7801 chip** (`lan78xx.usbclass`): a
-  program that opens one just after it is plugged in gets its real address, not an empty one;
-  requests sent to an adapter that has been unplugged are answered where they hung; an address
-  the TCP/IP stack sets is the one the adapter receives on; programs that ask are told when the
-  cable is plugged in or pulled, and get the speed the link runs at; the adapter asks the network
-  switch to pause, where it lost packets in fast downloads. The network port built into a
-  Raspberry Pi 3B+ uses the board's own address under Emu68, where it got a made-up one. Not yet
-  tested with Neptune: we have no such adapter.
-* **A USB device that halts one of its endpoints on every transfer adds one line to the USB log,**
-  "Endpoint ... was halted; cleared it.", where it added one per transfer without end: a USB disk
-  adapter read through `usbraw.device` with no command sent added one every 20 ms. The line comes
-  again once a transfer to that endpoint has worked.
-* **A USB port that over-current switched off gets its power back once the over-current ends.**
-  It stayed off until a reboot, or until its hub was plugged in again. A device that trips it again
-  within 10 seconds of getting power, such as a USB disk that draws more than a Raspberry Pi 5
-  gives its ports, waits longer each time before the power comes back: 1 second, then 2, 4 and so
-  on, up to a minute. The USB log says "Over-current at port ..." at the first trip and "... trips
-  over-current each time it gets power" when the wait reaches a minute, where it added a line at
-  every change the hub reported: about 400 a minute on a Raspberry Pi 5 whose USB power limit had
-  tripped. This concerns `hub.usbclass` and `hubss.usbclass`.
-* **A window tells when a hub reports an over-current.** It lists the ports that were switched off, each
-  with its hub and the device on it, and comes up together with the two log lines above. Which device
-  drew too much it cannot say: ports often share one power limit, as on a Raspberry Pi 5, where one
-  USB disk switches off all of them. Only the log told before. The window stays until you close it,
-  whatever the close delay in the settings, as the mouse may have lost its power too. It appears
-  under the same settings as the warning about a dead device, and not for a device whose popups are
-  switched off.
-* **A hub that is slow to say what changed at one of its ports no longer loses the device on it.**
-  A USB 2.0 hub dropped the device as unplugged, and it could stay gone until it was plugged in
-  again; a USB 3 hub set it up again from scratch, so a drive on it went away and came back. Both
-  logged an over-current that had not happened. A read of the port that failed in another way
-  cleared what had changed unseen, which could miss a device being plugged in. Now the port is
-  read again the next time the hub reports it, and the USB log says once that its status could
-  not be read, and once when it can be again. This concerns `hub.usbclass` and `hubss.usbclass`.
-* **A USB 3 port whose link keeps failing is reset 5 times, then left alone** until a link works there
-  again, and the USB log suggests checking the cable or the device. `hubss.usbclass` went on resetting
-  it about once a second for ever, which filled the log and made USB sound on the same controller
-  drop out.
-* **The power needs of USB 3 devices are counted in full.** A device running at USB 3 speed states them
-  in steps of 8 mA, and Neptune read steps of 2 mA: a disk that asks for 896 mA was shown and counted
-  as 224 mA. A USB 3 port now counts as giving such a device 900 mA, or 150 mA on a hub without a
-  power supply of its own, where the USB 2 limits of 500 and 100 mA were used. The low power warning
-  therefore appears for USB 3 devices that ask for more than their port gives.
-* **`USBEject` logs the drives it offers only when their number changes,** where it added a line
-  each time any USB device came, went or was bound to a class.
-* **A USB Attached SCSI (UAS) drive that is unplugged or loses power while it reads or writes no
-  longer hangs the hub it was on.** That hub saw no device plugged into any of its ports again
-  until a reboot. This concerns `massstorage.usbclass`.
-* **A UAS drive is back sooner after a transfer that failed on a bad connection.** Neptune resets
-  the drive at once. It first asked the drive to drop the command, and an ASMedia ASM1153E that had
-  lost packets then answered nothing for up to three quarters of a minute. This concerns
-  `massstorage.usbclass`.
-* **A USB device switched to another of its configurations no longer keeps the endpoints of the
-  one before** (with `xhci.device` 6.9). Neptune switches a device to its next configuration when
-  no class takes the first. The controller kept the old configuration's endpoints, and the USB
-  bandwidth set aside for them, which other devices on the same controller then could not use.
-* **A USB 3 device that starts streaming no longer keeps power-saving settings that do not suit
-  the stream.** Neptune set up a USB 3 device's link power saving once, when the device was
-  configured. When a program then switched the device to a setting that streams audio or video,
-  its link could still enter power-saving states that take longer to leave than the stream allows
-  between packets, which USB 3 does not permit.
-* **A class that sets a device's configuration again can switch the device's settings as
-  before.** Setting a configuration puts a USB device's interfaces back at their first settings,
-  but Neptune went on listing the settings from before. A request for one of those was answered
-  as done without reaching the device, which stayed at its first setting.
+**Keyboards and restarting**
+
+* **Ctrl-Amiga-Amiga on a USB keyboard no longer loses the last writes to a disk.** All programs are
+  warned before the reset now, as with the Amiga's own keyboard.
+* **USB keyboards in the Early Startup menu** no longer leave a modifier key stuck or lose one of
+  two keys pressed together.
+
+**Drives**
+
+* **A fast USB 3.0 drive (UAS) that is unplugged while it works no longer blocks its hub** until a
+  restart.
+* **A UAS drive is back sooner after a bad connection.** It could take up to three quarters of a
+  minute.
+* **A partition with unusable geometry is no longer mounted.** The USB log names the drive.
+
+**Hubs and power**
+
+* **A port that was switched off by an over-current gets its power back** when the over-current
+  ends. It used to stay off until a restart.
+* **A slow hub no longer loses a device** that is still plugged in.
+* **A USB 3.0 port with a bad connection is given up after 5 attempts.** Neptune used to try for
+  ever, which disturbed USB sound on the same controller. The USB log suggests to check the cable.
+* **The power that USB 3.0 devices ask for is shown in full.** It was shown as a quarter. The low
+  power warning can therefore appear for devices that had none before.
+
+**Network**
+
+* **USB tethering with Android phones (RNDIS) no longer corrupts memory.**
+* **USB network adapters with a Microchip LAN7800 or LAN7801 chip** lose fewer packets in fast
+  downloads, report a cable that is plugged in or pulled, and no longer hang a program when they are
+  unplugged. Not tested yet.
+
+**Sound, MIDI and video**
+
+* **A USB MIDI device that is plugged back in works again** in the programs that use it.
+* **cAMIra and other VHI programs get a smaller picture instead of an error** when the USB bus has
+  no room for the size they ask for. Ctrl-C stops them at once.
+* **`USBSonixcam` shows every image the camera sends.** It lost at least every other one.
+* **USB 3.0 devices that stream sound or video** no longer enter power-saving states that are too
+  slow for them.
+
+**Other devices**
+
+* **A device goes to the class made for it** when a more general class would also take it. This
+  helps Linux USB gadgets, ASIX network adapters and eGalax touch screens.
+* **Devices used through `usbraw.device`** no longer lose data, hang or crash the Amiga when a read
+  is cut short or cancelled.
+* **Some keyboards, mice and controllers that were refused now work.**
+* **A device that Neptune switches to another configuration** no longer keeps the USB bandwidth of
+  the one before (with `xhci.device` 6.9).
+* **The USB log no longer fills up** with the same line from a faulty device or from `USBEject`.
 
 ## For class authors
 

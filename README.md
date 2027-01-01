@@ -14,7 +14,7 @@ Neptune.
 ## What you get
 
 - **Plug and play** - devices appear and disappear as you connect them.
-- **31 USB class drivers** - input, storage, networking, serial, printing, audio, MIDI and
+- **32 USB class drivers** - input, storage, networking, serial, printing, audio, MIDI and
   video ([list](#class-drivers)).
 - **USB 3.0 SuperSpeed** - SuperSpeed hubs, and UAS mass storage with several commands in
   flight.
@@ -37,7 +37,7 @@ The *host-controller driver* for your USB hardware is not included - see
 - A **68020 or better**; no FPU needed.
 - A **USB host-controller driver**, such as `xhci.device` 6.x or `xhci-legacy.device` 5.x
   from the [Emu68 driver stack](https://github.com/rondoval/emu68-driver-stack) (PiStorm/Emu68
-  on a Raspberry Pi 4 or CM4).
+  on a Raspberry Pi 4, CM4 or Pi 5).
 - **Installer 43.3 or newer** (OS 3.5 and later have it; Aminet `util/misc/Installer-43_3.lha`).
 - **MUI 3.8 or newer** and a 640×480 screen, only for Neptune USB, the class settings
   windows and the USBVideo window.
