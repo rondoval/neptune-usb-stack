@@ -5,7 +5,9 @@
   (NHOC_POLICY_ONLY);
 - the port runner of each class: tests/host/ports/ports.c with the folds of the class file that read and
   acknowledge what changed at a port, by clstest.whitebox, and the shared host models. The folds take the
-  policy header without its timer part, too: they do not use it.
+  policy header without its timer part, too: they do not use it;
+- the link runner: tests/host/link/link.c with the folds of hubss.class.c that recover a port whose SuperSpeed
+  link failed, built the same way.
 
 The compiler's flags, the NDK headers and the toolchain image are the shared harness's
 (neptune_class/clstest): the NDK headers are copied once out of the image (HUB_NDK_INCLUDE names another copy
@@ -33,6 +35,12 @@ PORT_ENTRY = ['nTakePortChange()']
 # the classes the port runner is built for: the folder and file of each
 PORT_CLASSES = ['hub', 'hubss']
 
+LINK = HOST / 'link'
+LINK_PRELUDE = 'link_prelude.h'
+# the link runner's folds, and those of them it calls that are static in the class file
+LINK_FOLDS = PORT_FOLDS + ['nWarmResetPort()', 'nConfigurePort()', 'nRecoverLink()', 'nFollowLink()']
+LINK_ENTRY = ['nTakePortChange()', 'nFollowLink()']
+
 
 def runner_sources():
     """The runner's C."""
@@ -58,4 +66,11 @@ def ports_program(name):
     names = [fold for fold in PORT_FOLDS if fold in available]
     return whitebox.program(OUT / f'ports-{name}' / 'runner', class_file, names, [PORTS / 'ports.c'], OUT,
                             PORTS_PRELUDE, external=PORT_ENTRY, include_dirs=[PORTS / name, CLASSES],
+                            fold_flags=['-DNHOC_POLICY_ONLY'])
+
+
+def link_program():
+    """Build the link runner if anything changed, and return its path."""
+    return whitebox.program(OUT / 'link' / 'runner', CLASSES / 'hubss' / 'hubss.class.c', LINK_FOLDS,
+                            [LINK / 'link.c'], OUT, LINK_PRELUDE, external=LINK_ENTRY, include_dirs=[PORTS, CLASSES],
                             fold_flags=['-DNHOC_POLICY_ONLY'])

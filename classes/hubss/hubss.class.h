@@ -13,6 +13,8 @@
 
 #include <devices/usb_hub.h>
 
+#define LINK_RESET_TRIES 5  /* warm resets in a row for a port whose link stays failed (nch_LinkTries) */
+
 
 struct NepHubSSBase {
     struct Library          nh_Library;       /* standard */
@@ -63,6 +65,8 @@ struct NepClassHubSS {
     BOOL                    nch_IsRootHub;    /* Is this a Root Hub? */
 
     UBYTE                   nch_PortChanges[4]; /* Buffer for port changes */
+    UBYTE                   nch_LinkTries[32];  /* Warm resets in a row of each port that
+                                                   nch_PortChanges has a bit for (nRecoverLink()) */
     struct NepHubOcSet      *nch_Oc;            /* Over-current states and their timer
                                                    (hub_overcurrent.h), from the first
                                                    over-current on */

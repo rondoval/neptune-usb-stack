@@ -22,3 +22,10 @@ def ports(request):
     build.PORT_CLASSES."""
     from harness.ports import Ports
     return Ports(build.ports_program(request.param))
+
+
+@pytest.fixture(scope='session')
+def link():
+    """hubss.usbclass's link runner, built if needed, behind the Ports wrapper, which runs its scripts as well."""
+    from harness.ports import Ports
+    return Ports(build.link_program())

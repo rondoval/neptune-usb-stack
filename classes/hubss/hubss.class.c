@@ -957,6 +957,102 @@ static BOOL nDeviceLeftPort(struct NepClassHubSS *nch, struct PsdDevice *pd, UWO
 }
 /* \\\ */
 
+/* /// "nRecoverLink()" */
+/**
+ * nRecoverLink() - Warm-reset a port whose link failed, and set its device up again.
+ * @nch:  the hub
+ * @port: the port, 1 to nch_NumPorts
+ * @uhps: the port's status and changes; its connection change is taken out when it is dealt with
+ *
+ * The link cannot retrain itself: only a warm reset clears SS.Inactive or Compliance. It returns
+ * the device to the default state, so the old device is torn down and enumerated anew.
+ *
+ * A link that cannot work (a bad cable, a faulty device) fails again after each reset, and the hub
+ * reports that as a new change: after LINK_RESET_TRIES resets in a row the port is left as it is.
+ * nFollowLink() and nConfigurePort() say when the count starts again.
+ */
+static void nRecoverLink(struct NepClassHubSS *nch, UWORD port, struct UsbPortStatus *uhps)
+{
+    UBYTE tries = nch->nch_LinkTries[port];
+    struct PsdDevice *pd = (nch->nch_Downstream)[port-1];
+    STRPTR devname = NULL;
+
+    if(pd)
+    {
+        psdSetAttrs(PGA_DEVICE, pd, DA_IsConnected, FALSE, TAG_END);
+        psdFreeDevice(pd);
+        psdSendEvent(EHMB_REMDEVICE, pd, NULL);
+        (nch->nch_Downstream)[port-1] = NULL;
+    }
+    if(tries >= LINK_RESET_TRIES)
+    {
+        if(tries == LINK_RESET_TRIES)
+        {
+            nch->nch_LinkTries[port] = tries + 1; /* told */
+            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                           "The link on port %ld still fails after %ld warm resets, giving up. "
+                           "Maybe the USB cable or the device is bad?",
+                           (ULONG) port, (ULONG) LINK_RESET_TRIES);
+        }
+        /* enumerating would reset the port, too, and so start it all over */
+        uhps->wPortChange &= ~UPCF_C_PORT_CONNECTION;
+        return;
+    }
+    nch->nch_LinkTries[port] = tries + 1;
+    psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
+                   "Link error (state %ld) on port %ld, warm-resetting.",
+                   (ULONG) ((uhps->wPortStatus & UPSF_SS_PORT_LINK_STATE) >> UPSS_SS_PORT_LINK_STATE),
+                   (ULONG) port);
+    nWarmResetPort(nch, port);
+    nClearPortStatus(nch, port);
+    /* nConfigurePort re-reads status, no-ops if unplugged */
+    if(((nch->nch_Downstream)[port-1] = pd = nConfigurePort(nch, port)))
+    {
+        psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
+        if(!devname) devname = devunknown;
+        psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
+                       "Device '%s' at port %ld recovered.",
+                       devname, (ULONG) port);
+        psdClassScan();
+        /* a connection change from before the reset is not about this device */
+        uhps->wPortChange &= ~UPCF_C_PORT_CONNECTION;
+    }
+}
+/* \\\ */
+
+/* /// "nFollowLink()" */
+/**
+ * nFollowLink() - Recover a port whose link failed, and note one whose link works.
+ * @nch:  the hub
+ * @port: the port, 1 to nch_NumPorts
+ * @uhps: the port's status and changes, from nTakePortChange()
+ *
+ * A new connection or a link that came to U0 gives the port all its warm resets again. A
+ * disconnect does not: a link that keeps failing may drop and come back by itself.
+ *
+ * Return: TRUE when the link had failed; the port's device may then be another one, or gone
+ */
+static BOOL nFollowLink(struct NepClassHubSS *nch, UWORD port, struct UsbPortStatus *uhps)
+{
+    UWORD pls = (uhps->wPortStatus & UPSF_SS_PORT_LINK_STATE) >> UPSS_SS_PORT_LINK_STATE;
+    BOOL dead = (pls == UPLS_SS_INACTIVE) || (pls == UPLS_COMPLIANCE);
+
+    if((uhps->wPortChange & UPCF_C_PORT_CONFIG_ERROR) ||
+       ((uhps->wPortChange & UPCF_C_PORT_LINK_STATE) && dead))
+    {
+        nRecoverLink(nch, port, uhps);
+        return(TRUE);
+    }
+    if(((uhps->wPortChange & UPCF_C_PORT_LINK_STATE) && (pls == UPLS_U0)) ||
+       ((uhps->wPortChange & UPCF_C_PORT_CONNECTION) &&
+        (uhps->wPortStatus & UPSF_PORT_CONNECTION) && (!dead)))
+    {
+        nch->nch_LinkTries[port] = 0;
+    }
+    return(FALSE);
+}
+/* \\\ */
+
 /* /// "nHubssTask()" */
 void nHubssTask() {
 
@@ -1192,45 +1288,15 @@ void nHubssTask() {
                                     {
                                         nOcPortChange(nch, num, uhps.wPortStatus);
                                     }
-                                    if(uhps.wPortChange & (UPCF_C_PORT_LINK_STATE | UPCF_C_PORT_CONFIG_ERROR))
+                                    if(nFollowLink(nch, num, &uhps))
+                                    {
+                                        pd = (nch->nch_Downstream)[num-1];
+                                    }
+                                    else if(uhps.wPortChange & UPCF_C_PORT_LINK_STATE)
                                     {
                                         UWORD pls = (uhps.wPortStatus & UPSF_SS_PORT_LINK_STATE)
                                                     >> UPSS_SS_PORT_LINK_STATE;
-                                        if((uhps.wPortChange & UPCF_C_PORT_CONFIG_ERROR) ||
-                                           (pls == UPLS_SS_INACTIVE) || (pls == UPLS_COMPLIANCE))
-                                        {
-                                            /* The downstream link failed and cannot retrain itself;
-                                               only a warm reset clears SS.Inactive/Compliance, and it
-                                               returns the device to the default state, so tear the old
-                                               device down and re-enumerate. */
-                                            psdAddErrorMsg(RETURN_WARN, (STRPTR) libname,
-                                                           "Link error (state %ld) on port %ld, warm-resetting.",
-                                                           (ULONG) pls, num);
-                                            if(pd)
-                                            {
-                                                psdSetAttrs(PGA_DEVICE, pd, DA_IsConnected, FALSE, TAG_END);
-                                                psdFreeDevice(pd);
-                                                psdSendEvent(EHMB_REMDEVICE, pd, NULL);
-                                                (nch->nch_Downstream)[num-1] = NULL;
-                                                pd = NULL;
-                                            }
-                                            nWarmResetPort(nch, num);
-                                            nClearPortStatus(nch, num);
-                                            /* nConfigurePort re-reads status, no-ops if unplugged */
-                                            if(((nch->nch_Downstream)[num-1] = pd = nConfigurePort(nch, num)))
-                                            {
-                                                psdGetAttrs(PGA_DEVICE, pd, DA_ProductName, &devname, TAG_END);
-                                                if(!devname) devname = devunknown;
-                                                psdAddErrorMsg(RETURN_OK, (STRPTR) libname,
-                                                               "Device '%s' at port %ld recovered.",
-                                                               devname, num);
-                                                psdClassScan();
-                                                /* a connection change from before the reset
-                                                   is not about this device */
-                                                uhps.wPortChange &= ~UPCF_C_PORT_CONNECTION;
-                                            }
-                                        }
-                                        else if((pls == UPLS_U0) && pd)
+                                        if((pls == UPLS_U0) && pd)
                                         {
                                             IPTR oldsusp = 0;
                                             /* a resume of it may be waiting for this task
@@ -1878,6 +1944,7 @@ LONG nWarmResetPort(struct NepClassHubSS *nch, UWORD port)
     }
     return ioerr;
 }
+/* \\\ */
 
 
 /* /// "nConfigurePort()" */
@@ -1974,6 +2041,8 @@ struct PsdDevice * nConfigurePort(struct NepClassHubSS *nch, UWORD port)
                                     KPRINTF(2, ("  Device successfully added!\n"));
                                     psdFreePipe(pp);
                                     psdUnlockDevice(pd);
+                                    /* the link works: all its warm resets again (nRecoverLink()) */
+                                    nch->nch_LinkTries[port] = 0;
                                     psdSendEvent(EHMB_ADDDEVICE, pd, NULL);
                                     nNotifyPeerTwinEvict(nch, port);
                                     return pd;
@@ -2017,6 +2086,7 @@ struct PsdDevice * nConfigurePort(struct NepClassHubSS *nch, UWORD port)
 
     return NULL;
 }
+/* \\\ */
 
 
 /* /// "nHandleHubMethod()" */

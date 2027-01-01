@@ -98,6 +98,10 @@ Neptune in it, build the ROM again with this release.
   cleared what had changed unseen, which could miss a device being plugged in. Now the port is
   read again the next time the hub reports it, and the USB log says once that its status could
   not be read, and once when it can be again. This concerns `hub.usbclass` and `hubss.usbclass`.
+* **A USB 3 port whose link keeps failing is reset 5 times, then left alone** until a link works there
+  again, and the USB log suggests checking the cable or the device. `hubss.usbclass` went on resetting
+  it about once a second for ever, which filled the log and made USB sound on the same controller
+  drop out.
 * **The power needs of USB 3 devices are counted in full.** A device running at USB 3 speed states them
   in steps of 8 mA, and Neptune read steps of 2 mA: a disk that asks for 896 mA was shown and counted
   as 224 mA. A USB 3 port now counts as giving such a device 900 mA, or 150 mA on a hub without a

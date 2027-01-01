@@ -44,8 +44,8 @@ through the toolchain image and vamos, on m68k, and binds every fixture through 
 a simulated device. Its documents are in `docs/usbaudio2/`: "design §n" in its comments is
 `design.md` there, "arch §n" `architecture.md`, "tests §n" `test-strategy.md`. CI runs it as `audio2-host-tests`.
 `arosx`, `bootkeyboard` and `rawwrap` have whitebox suites (`classes/<class>/tests/run.sh host`), and so have
-the hub classes' port status reads (`classes/hub/tests`, beside the over-current policy): `clstest/whitebox.py`
-compiles named functions out of the unchanged class file, by their fold markers, against host models of Exec
+the hub classes' port status reads and `hubss`'s link recovery (`classes/hub/tests`, beside the
+over-current policy): `clstest/whitebox.py` compiles named functions out of the unchanged class file, by their fold markers, against host models of Exec
 and neptune.library (`clstest/whitebox/`) that fault on a broken rule, and a runner in the suite's `host/`
 plays a script through them; CI runs them as `whitebox-host-tests`. A class leaves that tier when its logic
 moves into pure and ports files of its own; the tier grows one class at a time, toward a suite for

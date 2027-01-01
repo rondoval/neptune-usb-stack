@@ -111,7 +111,7 @@ plain port reset; this function never issues a warm reset (§5.3).
 ### 5.3 Link-state events and warm reset
 
 The hot-plug handler adds one branch to the hub class's. When the link state changes or a port
-reports a configuration error:
+reports a configuration error (`nFollowLink` picks out the failures, `nRecoverLink` handles them):
 
 ```mermaid
 flowchart TD
@@ -121,13 +121,27 @@ flowchart TD
     D -->|"U3"| S["port parked: mirror into the suspended flag"]
     D -->|"U1, U2, Recovery, Resume"| N["normal link power management: nothing to do"]
     W --> W1["free the child device"]
-    W1 --> W2["nWarmResetPort"]
+    W1 --> T{"resets in a row"}
+    T -->|"fewer than LINK_RESET_TRIES"| W2["nWarmResetPort"]
+    T -->|"LINK_RESET_TRIES"| G["log it once, leave the port alone"]
     W2 --> W3["nConfigurePort: enumerate again, class scan"]
 ```
 
 A warm reset is the only way out of SS.Inactive or Compliance, and it returns the device to its
 default state. The old device object is therefore freed first and the device enumerated again;
 the warm reset is a recovery path, not a retry inside `nConfigurePort` (rule 1).
+
+A link that cannot work, with a bad cable or a faulty device, fails again after each warm reset, and
+the hub reports that as a new change. So `nch_LinkTries` counts each port's warm resets in a row: after
+`LINK_RESET_TRIES` (5, as Linux's `PORT_RESET_TRIES`) the port is left as it is, with one log line that
+names the cable and the device as suspects (rule 5). The count starts again when the link works:
+
+- a connection change on a port that is connected, its link not failed;
+- a link state change to U0;
+- a device enumerated at the port (`nConfigurePort`), which a mended link leads to. Its acknowledge
+  clears the connection change, so there is no report of the first kind.
+
+A disconnect does not start it again: a link that keeps failing may drop and come back by itself.
 
 A connection change is handled as in the hub class, replugged devices included (hub doc §5.3, rule 10).
 A SuperSpeed port enables itself for whatever is plugged in, so the enable bit says little here: unless
@@ -156,6 +170,11 @@ The shared rules are listed in hub doc §6. In addition:
    `hub.usbclass` already does for that case.
 4. **The pairing helpers for the USB 2.0 half are present but inert here** - this class is always
    the SuperSpeed half. They stay for parity with `hub.usbclass`.
+5. **Warm resets in a row are limited, and a port given up is not reset in any other way.** A reset
+   changes the link state, so a reset at every change never ends: about one a second, each with a log
+   line. A root port's reset also holds up `xhci.device`'s only task, and USB sound on the same
+   controller lost 40 % of its packets. The report that gives a port up drops its connection change,
+   too, as `nConfigurePort` would reset the port again.
 
 ---
 
