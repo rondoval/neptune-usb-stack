@@ -93,8 +93,7 @@ Installing newer ones on the Amiga alone changes nothing.
 **It starts, but USB does not work.** Look at the list the script printed: `pcie.library`,
 `bcm2711-pcie.hostbridge` and `xhci.device` must all be in it. If they are, open Neptune USB (the settings program in
 `SYS:Prefs`) and read its log. `No xhci.device unit found` means the driver did not start. The
-usual reason is a driver from the `-rangeops` archive on an Emu68 that does not support it; use
-the plain driver archive.
+usual reason is an Emu68 that is too old for it: the driver stack 3.0.0 needs Emu68 26.0 or newer.
 
 **A USB drive works, but is not in the boot menu.** The drive must be partitioned the Amiga way
 (RDB) and its partition marked bootable. For a CD, check that you added `ODFileSystem`.
