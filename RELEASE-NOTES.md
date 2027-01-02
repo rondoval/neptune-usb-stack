@@ -32,6 +32,8 @@ Neptune in it, build the ROM again with this release.
 * **A UAS drive is back sooner after a bad connection.** It could take up to three quarters of a
   minute.
 * **A partition with unusable geometry is no longer mounted.** The USB log names the drive.
+* **Ejecting a FAT drive no longer leaves its filesystem running** with fat95 4.0 or newer. Every
+  eject cost a little memory until a restart.
 
 **Hubs and power**
 

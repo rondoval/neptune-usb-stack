@@ -503,6 +503,14 @@ flowchart TD
   (`kdn_Volume`, compared only); once that volume is listed but another handler's
   (`HOLD_ADOPTED`), the node is let go without `ACTION_DIE` (`nAbandonHandler`): inhibited, the
   handler stays idle until the next reboot. `ncm_HasMounted` clears only when nothing is kept.
+- **fat95 dies only when it is not inhibited.** From 4.0 on it refuses `ACTION_DIE` with
+  `ERROR_OBJECT_IN_USE` while inhibited, and it would stay behind with `usbscsi.device` open. Let go
+  on its own, it would read the medium and mount the volume again. It does not when an `ACTION_DIE`
+  is already waiting on its port, so `nRetireHandler`, here and in safe eject, sends it the end of
+  the inhibit and a second `ACTION_DIE` under one `Forbid()` (`nDieUninhibited`). Only after that
+  refusal, and only on a node with a DosType fat95 is mounted with (`nIsFATNode`): another
+  filesystem let go would read a medium that is leaving or gone. fat95 before 4.0 answers
+  `DOSFALSE` with no error, and ends: that is not a refusal.
 
 ### 5.9 Safe eject
 

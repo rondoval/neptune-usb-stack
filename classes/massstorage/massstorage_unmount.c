@@ -44,6 +44,10 @@ extern const STRPTR libname;
 /* past the last DE_* index any filesystem uses: an environment that claims a
    table this large is not one */
 #define ENVEC_TABLESIZE_LIMIT   32
+/* fat95's own DosTypes for exFAT volumes (6.0 and newer): EXF and a partition
+   number in the low byte */
+#define DOSTYPE_FAT95_EXFAT     0x45584600
+#define DOSTYPE_FAMILY_MASK     0xffffff00
 /* room for "Volume (DEVICE:)" in an eject's veto message */
 #define BUSYNAME_LENGTH         64
 
@@ -109,6 +113,34 @@ static BOOL nBstrEquals(const UBYTE *bstr, const char *name)
 }
 /* \\\ */
 
+/* /// "nRealStartup()" */
+/**
+ * nRealStartup() - Get a DOS device's startup message, if it has one.
+ * @startup: the device's dol_Startup or dn_Startup.
+ *
+ * Any DOS device may be asked about, whoever mounted it, so neither the
+ * message nor its environment is taken on trust.
+ *
+ * Return: the startup message, its environment usable; NULL if there is none.
+ */
+static struct FileSysStartupMsg *nRealStartup(BPTR startup)
+{
+    struct FileSysStartupMsg *fssm = BADDR(startup);
+
+    if((ULONG) fssm <= STARTUP_POINTER_MIN)
+    {
+        return NULL;
+    }
+    struct DosEnvec *environment = BADDR(fssm->fssm_Environ);
+    if(!TypeOfMem(environment) ||
+       (environment->de_TableSize == 0) || (environment->de_TableSize >= ENVEC_TABLESIZE_LIMIT))
+    {
+        return NULL;
+    }
+    return fssm;
+}
+/* \\\ */
+
 /* /// "nDosEntryMatches()" */
 /**
  * nDosEntryMatches() - Tell whether a DOS device rides a unit.
@@ -123,16 +155,14 @@ static BOOL nBstrEquals(const UBYTE *bstr, const char *name)
  */
 static BOOL nDosEntryMatches(struct NepClassMS *ncm, struct DosList *list)
 {
-    struct FileSysStartupMsg *fssm = BADDR(list->dol_misc.dol_handler.dol_Startup);
+    struct FileSysStartupMsg *fssm = nRealStartup((BPTR) list->dol_misc.dol_handler.dol_Startup);
 
-    if((ULONG) fssm <= STARTUP_POINTER_MIN)
+    if(!fssm)
     {
         return FALSE;
     }
-    struct DosEnvec *environment = BADDR(fssm->fssm_Environ);
     UBYTE *device = BADDR(fssm->fssm_Device);
-    if(!TypeOfMem(environment) || !TypeOfMem(device) ||
-       (environment->de_TableSize == 0) || (environment->de_TableSize >= ENVEC_TABLESIZE_LIMIT))
+    if(!TypeOfMem(device))
     {
         return FALSE;
     }
@@ -401,34 +431,36 @@ static void nRemoveDosNode(struct NepClassMS *ncm, struct DeviceNode *node)
 
 /* /// "nIsFATNode()" */
 /**
- * nIsFATNode() - Tell whether a DOS device has the DosType the unit's FAT
- * partitions are mounted with.
+ * nIsFATNode() - Tell whether a DOS device has a DosType that fat95 is
+ * mounted with.
  * @ncm: the unit the node rides on.
  * @node: the node; in the DOS list or out of it.
  *
- * That DosType is the device's cdc_FATDosType, which the mounter gives its
- * FAT partitions. It does not say which handler runs: one registered in
- * FileSystem.resource for the DosType comes before cdc_FATFSName (fat95 by
- * default), and a partition of an RDB may carry the DosType as well. The
- * startup must be a real one, as for nDosEntryMatches().
+ * That is the device's cdc_FATDosType, which the mounter gives its FAT
+ * partitions, or one of fat95's own for exFAT, which the user can set for
+ * exFAT partitions. The default for those, FATX, is exFATFileSystem's and not
+ * meant here. A DosType does not say which handler runs: one registered in
+ * FileSystem.resource for it comes before the file in the settings
+ * (cdc_FATFSName, fat95 by default), and a partition of an RDB may carry it
+ * as well.
  *
- * Return: TRUE if the node's environment has that DosType.
+ * Return: TRUE if the node's environment has such a DosType.
  */
 static BOOL nIsFATNode(struct NepClassMS *ncm, struct DeviceNode *node)
 {
-    struct FileSysStartupMsg *fssm = BADDR(node->dn_Startup);
+    struct FileSysStartupMsg *fssm = nRealStartup(node->dn_Startup);
 
-    if((ULONG) fssm <= STARTUP_POINTER_MIN)
+    if(!fssm)
     {
         return FALSE;
     }
     struct DosEnvec *environment = BADDR(fssm->fssm_Environ);
-    if(!TypeOfMem(environment) ||
-       (environment->de_TableSize < DE_DOSTYPE) || (environment->de_TableSize >= ENVEC_TABLESIZE_LIMIT))
+    if(environment->de_TableSize < DE_DOSTYPE)
     {
         return FALSE;
     }
-    return environment->de_DosType == ncm->ncm_CDC->cdc_FATDosType;
+    return (environment->de_DosType == ncm->ncm_CDC->cdc_FATDosType) ||
+           ((environment->de_DosType & DOSTYPE_FAMILY_MASK) == DOSTYPE_FAT95_EXFAT);
 }
 /* \\\ */
 
@@ -515,11 +547,15 @@ static BOOL nDieUninhibited(struct NepMSBase *nh, struct DeviceNode *node, BOOL 
  * There is nobody left to veto for, so a refusal changes nothing here but
  * the log. A never-accessed handler has no process, and gets no packet.
  *
- * A handler may refuse ACTION_DIE, and fat95 does while it is inhibited (5.1
- * measured, 4.2 by its source): it answered ERROR_OBJECT_IN_USE, and every
- * eject left one fat95 process behind, inhibited and out of the DOS list, with
- * usbscsi.device still open. Such a handler of one of the unit's FAT devices
- * (nIsFATNode()) is let go and told to die in one step (nDieUninhibited()).
+ * Only an answer of DOSFALSE with an error is a refusal: fat95 before 4.0
+ * answers DOSFALSE with no error, and ends.
+ *
+ * A handler may refuse ACTION_DIE, and fat95 does while it is inhibited (from
+ * 4.0 on by its source, 5.1 measured): it answered ERROR_OBJECT_IN_USE, and
+ * every eject left one fat95 process behind, inhibited and out of the DOS
+ * list, with usbscsi.device still open. Such a handler of one of the unit's
+ * FAT devices (nIsFATNode()) is let go and told to die in one step
+ * (nDieUninhibited()).
  * Only those, and only after that answer: any other filesystem let go would
  * read a medium that an eject is taking away, or that is gone already
  * (nUnmountPartition()). A handler that still refuses - it holds locks, or
@@ -551,7 +587,7 @@ static void nRetireHandler(struct NepClassMS *ncm, struct DeviceNode *node, BOOL
                     DoPkt(node->dn_Task, ACTION_INHIBIT, DOSTRUE, 0, 0, 0, 0);
                 }
             }
-            if(!died)
+            if(!died && error)
             {
                 /* a warning only where this file knows the handler can end */
                 psdAddErrorMsg(tried ? RETURN_WARN : RETURN_OK, (STRPTR) libname,
