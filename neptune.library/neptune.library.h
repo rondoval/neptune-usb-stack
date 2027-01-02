@@ -137,6 +137,7 @@ void pGetTTInfo(struct PsdDevice *pd, UWORD *ttHubAddr, UWORD *ttHubPort, UWORD 
 #define psdAddErrorMsg0(level, origin, fmtstr) psdAddErrorMsgA(level, origin, fmtstr, NULL)
 
 void pDeviceTask();
+BOOL pNotifyScreenReady(void);
 void pNotifyGUITask();
 void pEventHandlerTask();
 
