@@ -43,6 +43,27 @@
 
 static const char hciDescription[] = "Bluetooth controllers for a host stack, as " HCI_DEVICE_NAME;
 
+/*
+ * The USB vendor IDs under which controllers with the vendor class code are
+ * sold: Broadcom's own and those of the makers that use its chips.
+ */
+static const UWORD hciVendorClassIds[] =
+{
+    0x0489, /* Foxconn / Hon Hai */
+    0x04CA, /* Lite-On */
+    0x050D, /* Belkin */
+    0x05AC, /* Apple */
+    0x0930, /* Toshiba */
+    0x0A5C, /* Broadcom */
+    0x0B05, /* ASUS */
+    0x0BB4, /* HTC */
+    0x105B, /* Foxconn International */
+    0x13D3, /* IMC Networks */
+    0x413C  /* Dell */
+};
+
+#define HCI_VENDOR_CLASS_IDS (sizeof(hciVendorClassIds) / sizeof(hciVendorClassIds[0]))
+
 /**
  * libInit() - Set the class base up and make bthci.device.
  * @base: the base, cleared by MakeLibrary().
@@ -212,6 +233,24 @@ static struct NepHciUnit *usbForceInterfaceBinding(struct NepHciBase *base, APTR
 }
 
 /**
+ * hciVendorClassKnown() - Whether a vendor's controllers use the vendor class code.
+ * @vendor: the device's USB vendor ID.
+ *
+ * Return: TRUE for a vendor in hciVendorClassIds.
+ */
+static BOOL hciVendorClassKnown(IPTR vendor)
+{
+    for(ULONG index = 0; index < HCI_VENDOR_CLASS_IDS; index++)
+    {
+        if(hciVendorClassIds[index] == vendor)
+        {
+            return TRUE;
+        }
+    }
+    return FALSE;
+}
+
+/**
  * usbAttemptInterfaceBinding() - Bind an interface if it is a Bluetooth controller's HCI interface.
  * @base: the class base.
  * @interface: the interface offered (struct PsdInterface).
@@ -221,24 +260,35 @@ static struct NepHciUnit *usbForceInterfaceBinding(struct NepHciBase *base, APTR
  * vendor ID and under the ID of whoever sells them (an ASUS USB-BT400 is
  * 0B05:17CB); and the interface must have its three endpoints.
  *
+ * Under the vendor class code, the subclass and protocol mean what each
+ * vendor chose, and adapters of other kinds can have the same endpoints. So
+ * that code is taken only from the vendors in hciVendorClassIds; the user
+ * can force the class on a controller of another one.
+ *
  * Return: the unit, or NULL when the interface is not ours or the bind declined.
  */
 static struct NepHciUnit *usbAttemptInterfaceBinding(struct NepHciBase *base, APTR interface)
 {
     struct ExecBase *SysBase = base->nh_SysBase;
     struct Library *ps = OpenLibrary(NEPTUNENAME, NEPTUNE_LIB_MIN_VERSION);
+    APTR config = NULL;
+    APTR device = NULL;
     IPTR code = 0;
     IPTR subclass = 0;
     IPTR protocol = 0;
+    IPTR vendor = 0;
 
     if(!ps)
     {
         return NULL;
     }
     psdGetAttrs(PGA_INTERFACE, interface, IFA_Class, &code, IFA_SubClass, &subclass, IFA_Protocol, &protocol,
-                TAG_END);
-    /* the Bluetooth class code, or the vendor code in its place, whoever the vendor */
-    BOOL hciClass = code == BLUETOOTH_CLASSCODE || code == HCI_VENDOR_CLASSCODE;
+                IFA_Config, &config, TAG_END);
+    psdGetAttrs(PGA_CONFIG, config, CA_Device, &device, TAG_END);
+    psdGetAttrs(PGA_DEVICE, device, DA_VendorID, &vendor, TAG_END);
+    /* the Bluetooth class code, or the vendor code in its place from a vendor known to use it */
+    BOOL hciClass = code == BLUETOOTH_CLASSCODE ||
+                    (code == HCI_VENDOR_CLASSCODE && hciVendorClassKnown(vendor));
     /* the HCI interface: the RF controller's programming interface */
     BOOL hciInterface = hciClass &&
                         subclass == BLUETOOTH_RF_SUBCLASS &&

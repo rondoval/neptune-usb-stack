@@ -66,6 +66,8 @@ Neptune in it, build the ROM again with this release.
 * **Devices used through `usbraw.device`** no longer lose data, hang or crash the Amiga when a read
   is cut short or cancelled.
 * **Some keyboards, mice and controllers that were refused now work.**
+* **Bluetooth dongles with a Broadcom chip that are sold under another maker's name are recognised,**
+  for example the ASUS USB-BT400.
 * **A device that Neptune switches to another configuration** no longer keeps the USB bandwidth of
   the one before (with `xhci.device` 6.9).
 * **The USB log no longer fills up** with the same line from a faulty device or from `USBEject`.
